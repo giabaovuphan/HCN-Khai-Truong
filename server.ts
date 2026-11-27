@@ -1,0 +1,2230 @@
+import 'dotenv/config';
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
+import express from 'express';
+import type { Request, Response, NextFunction } from 'express';
+import { createRequire } from 'node:module';
+import Database from 'better-sqlite3';
+import type { PushSubscription as WebPushSubscription } from 'web-push';
+import type * as WebPushNS from 'web-push';
+import { createServer as createViteServer } from 'vite';
+
+const require = createRequire(import.meta.url);
+const webpush = require('web-push') as typeof WebPushNS;
+import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
+import {
+  isAllowedGoogleMapsUrl,
+  isPrivateOrReservedIp,
+  sanitizeSafeHttpUrl,
+} from './src/lib/securityUtils.ts';
+import { normalizeVapidSubject } from './src/server/pushConfig.ts';
+import { verifyCronSecret } from './src/server/cronAuth.ts';
+import type {
+  AppNotification,
+  Assignment,
+  ConfirmationStatus,
+  NotificationType,
+  OpeningEvent,
+  OpeningStatus,
+  SessionCapabilities,
+  UserProfile,
+  UserRole,
+  WorkSession,
+} from './src/shared/types.ts';
+
+const PORT = Number(process.env.PORT || 3000);
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DB_PATH = path.join(DATA_DIR, 'app.db');
+
+function readServerAppVersion(): string {
+  try {
+    const pkgRaw = fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8');
+    const parsed = JSON.parse(pkgRaw) as { version?: string };
+    return typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '2.8.12';
+  } catch {
+    return '2.8.12';
+  }
+}
+
+const SERVER_APP_VERSION = readServerAppVersion();
+
+const BOOTSTRAP_ADMIN_EMAIL = (
+  process.env.BOOTSTRAP_ADMIN_EMAIL || 'giabao.vuphan@gmail.com'
+)
+  .trim()
+  .toLowerCase();
+
+interface FirebaseTokenClaims {
+  sub: string;
+  uid: string;
+  email: string;
+  email_verified: boolean;
+  aud: string;
+  iss: string;
+  exp: number;
+  iat: number;
+}
+
+interface MemberAccessContext {
+  isActive: boolean;
+  role: UserRole;
+  staffId: string | null;
+}
+
+interface AuthedRequest extends Request {
+  firebaseClaims?: FirebaseTokenClaims;
+  firebaseToken?: string;
+  memberAccess?: MemberAccessContext;
+}
+
+let cachedCerts: Record<string, string> = {};
+let certsExpiresAt = 0;
+
+async function getFirebasePublicCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (now < certsExpiresAt && Object.keys(cachedCerts).length > 0) {
+    return cachedCerts;
+  }
+
+  const resp = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
+  if (!resp.ok) {
+    throw new Error('Failed to fetch Firebase public keys');
+  }
+  const certs = (await resp.json()) as Record<string, string>;
+  const cacheControl = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
+  cachedCerts = certs;
+  certsExpiresAt = now + maxAgeSec * 1000;
+  return certs;
+}
+
+function base64UrlDecode(segment: string): Buffer {
+  const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const pad = normalized.length % 4;
+  const padded = pad === 0 ? normalized : normalized + '='.repeat(4 - pad);
+  return Buffer.from(padded, 'base64');
+}
+
+async function verifyFirebaseIdToken(token: string): Promise<FirebaseTokenClaims | null> {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+
+  try {
+    const [headerB64, payloadB64, sigB64] = parts;
+    const header = JSON.parse(base64UrlDecode(headerB64).toString('utf8')) as {
+      alg?: string;
+      kid?: string;
+    };
+    if (header.alg !== 'RS256' || !header.kid) return null;
+
+    const certs = await getFirebasePublicCerts();
+    const cert = certs[header.kid];
+    if (!cert) return null;
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${headerB64}.${payloadB64}`);
+    verifier.end();
+    const validSig = verifier.verify(cert, base64UrlDecode(sigB64));
+    if (!validSig) return null;
+
+    const claims = JSON.parse(base64UrlDecode(payloadB64).toString('utf8')) as Partial<FirebaseTokenClaims>;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const projectId = firebaseConfig.projectId;
+
+    if (
+      !claims.sub ||
+      claims.aud !== projectId ||
+      claims.iss !== `https://securetoken.google.com/${projectId}` ||
+      !claims.exp ||
+      claims.exp <= nowSec ||
+      !claims.iat ||
+      claims.iat > nowSec + 300 ||
+      claims.email_verified !== true ||
+      !claims.email
+    ) {
+      return null;
+    }
+
+    return {
+      sub: claims.sub,
+      uid: claims.sub,
+      email: String(claims.email).toLowerCase(),
+      email_verified: true,
+      aud: claims.aud,
+      iss: claims.iss,
+      exp: claims.exp,
+      iat: claims.iat,
+    };
+  } catch {
+    return null;
+  }
+}
+
+const memberAccessCache = new Map<string, { access: MemberAccessContext; expiresAt: number }>();
+
+async function resolveMemberAccess(
+  claims: FirebaseTokenClaims,
+  token: string,
+  bypassCache = false
+): Promise<MemberAccessContext | null> {
+  const isBootstrap = claims.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
+  if (bypassCache) {
+    memberAccessCache.delete(claims.uid);
+  }
+  const cached = memberAccessCache.get(claims.uid);
+  if (!bypassCache && cached && cached.expiresAt > Date.now()) {
+    return cached.access;
+  }
+
+  let docStaffId: string | null = null;
+  try {
+    const projectId = firebaseConfig.projectId;
+    const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/databases/${encodeURIComponent(dbId)}/documents/members/${encodeURIComponent(claims.uid)}`;
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(5000),
+    });
+
+    if (resp.ok) {
+      const docJson = (await resp.json()) as {
+        fields?: {
+          isActive?: { booleanValue?: boolean };
+          role?: { stringValue?: string };
+          staffId?: { stringValue?: string };
+        };
+      };
+      const isActive = docJson.fields?.isActive?.booleanValue === true;
+      const rawRole = docJson.fields?.role?.stringValue;
+      let role: UserRole =
+        rawRole === 'admin' || rawRole === 'manager' || rawRole === 'staff' ? rawRole : 'staff';
+      docStaffId = docJson.fields?.staffId?.stringValue || null;
+
+      if (!isBootstrap && isActive && role !== 'admin') {
+        try {
+          const adminUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+            projectId
+          )}/databases/${encodeURIComponent(dbId)}/documents/admins/${encodeURIComponent(claims.uid)}`;
+          const adminResp = await fetch(adminUrl, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: AbortSignal.timeout(3000),
+          });
+          if (adminResp.ok) {
+            role = 'admin';
+          }
+        } catch {
+          // Non-fatal fallback to member role
+        }
+      }
+
+      const access: MemberAccessContext = isBootstrap
+        ? { isActive: true, role: 'admin', staffId: docStaffId }
+        : { isActive, role, staffId: docStaffId };
+      memberAccessCache.set(claims.uid, { access, expiresAt: Date.now() + 15_000 });
+      return access;
+    }
+
+    if (resp.status === 404) {
+      const access: MemberAccessContext = isBootstrap
+        ? { isActive: true, role: 'admin', staffId: null }
+        : { isActive: false, role: 'staff', staffId: null };
+      memberAccessCache.set(claims.uid, { access, expiresAt: Date.now() + 15_000 });
+      return access;
+    }
+  } catch {
+    if (!isBootstrap) return null;
+  }
+
+  if (isBootstrap) {
+    const fallback: MemberAccessContext = { isActive: true, role: 'admin', staffId: docStaffId };
+    memberAccessCache.set(claims.uid, { access: fallback, expiresAt: Date.now() + 15_000 });
+    return fallback;
+  }
+
+  return null;
+}
+
+async function requireFirebaseAuth(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (!token) {
+    res.status(401).json({ error: 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn.' });
+    return;
+  }
+
+  const claims = await verifyFirebaseIdToken(token);
+  if (!claims) {
+    res.status(401).json({ error: 'Không thể xác thực phiên Firebase.' });
+    return;
+  }
+
+  req.firebaseClaims = claims;
+  req.firebaseToken = token;
+  next();
+}
+
+async function requireActiveMember(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
+  if (!req.firebaseClaims || !req.firebaseToken) {
+    res.status(401).json({ error: 'Phiên đăng nhập không hợp lệ.' });
+    return;
+  }
+  const access = await resolveMemberAccess(req.firebaseClaims, req.firebaseToken);
+  if (!access || !access.isActive) {
+    res.status(403).json({ error: 'Tài khoản chưa được kích hoạt trong hệ thống.' });
+    return;
+  }
+  req.memberAccess = access;
+  next();
+}
+
+async function requireManagerOrAdmin(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
+  if (!req.firebaseClaims || !req.firebaseToken) {
+    res.status(401).json({ error: 'Phiên đăng nhập không hợp lệ.' });
+    return;
+  }
+  const access = await resolveMemberAccess(req.firebaseClaims, req.firebaseToken);
+  if (!access || !access.isActive) {
+    res.status(403).json({ error: 'Tài khoản chưa được kích hoạt trong hệ thống.' });
+    return;
+  }
+  if (access.role !== 'admin' && access.role !== 'manager') {
+    res.status(403).json({ error: 'Chỉ Quản trị viên hoặc Điều phối mới có quyền thực hiện thao tác này.' });
+    return;
+  }
+  req.memberAccess = access;
+  next();
+}
+
+function createRateLimiter(maxRequests: number, windowMs: number) {
+  const hits = new Map<string, number[]>();
+  return (req: AuthedRequest, res: Response, next: NextFunction): void => {
+    const key = req.firebaseClaims?.uid || req.ip || 'anon';
+    const now = Date.now();
+    const cutoff = now - windowMs;
+    const timestamps = (hits.get(key) || []).filter((t) => t > cutoff);
+    if (timestamps.length >= maxRequests) {
+      res.status(429).json({ error: 'Bạn thao tác quá nhanh, vui lòng thử lại sau ít giây.' });
+      return;
+    }
+    timestamps.push(now);
+    hits.set(key, timestamps);
+    if (hits.size > 500) {
+      for (const [k, v] of hits.entries()) {
+        if (v.length === 0 || v[v.length - 1] <= cutoff) {
+          hits.delete(k);
+        }
+      }
+    }
+    next();
+  };
+}
+
+function readLegacySqliteSnapshot(): {
+  hasData: boolean;
+  users: UserProfile[];
+  openings: OpeningEvent[];
+  assignments: Assignment[];
+  notifications: AppNotification[];
+} {
+  if (!fs.existsSync(DB_PATH)) {
+    return { hasData: false, users: [], openings: [], assignments: [], notifications: [] };
+  }
+
+  let sqliteDb: Database.Database | null = null;
+  try {
+    sqliteDb = new Database(DB_PATH, { readonly: true });
+    const tables = sqliteDb
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+      .all() as { name: string }[];
+    const tableSet = new Set(tables.map((t) => t.name));
+    if (!tableSet.has('users') || !tableSet.has('openings') || !tableSet.has('assignments')) {
+      return { hasData: false, users: [], openings: [], assignments: [], notifications: [] };
+    }
+
+    const userRows = sqliteDb
+      .prepare(
+        'SELECT id, internal_name, username, role, phone, department, is_active, created_at FROM users ORDER BY role ASC, internal_name ASC'
+      )
+      .all() as Record<string, unknown>[];
+    const openingRows = sqliteDb
+      .prepare('SELECT * FROM openings ORDER BY start_date ASC, created_at DESC')
+      .all() as Record<string, unknown>[];
+    const assignmentRows = sqliteDb
+      .prepare('SELECT * FROM assignments ORDER BY work_date ASC, session ASC')
+      .all() as Record<string, unknown>[];
+    const notificationRows = tableSet.has('notifications')
+      ? (sqliteDb.prepare('SELECT * FROM notifications ORDER BY created_at DESC LIMIT 200').all() as Record<
+          string,
+          unknown
+        >[])
+      : [];
+
+    const users: UserProfile[] = userRows.map((row) => ({
+      id: String(row.id),
+      internalName: String(row.internal_name),
+      username: String(row.username),
+      role: row.role as UserRole,
+      phone: String(row.phone || ''),
+      department: String(row.department || ''),
+      isActive: Number(row.is_active) === 1,
+      createdAt: String(row.created_at),
+    }));
+
+    const openings: OpeningEvent[] = openingRows.map((row) => ({
+      id: String(row.id),
+      customerName: String(row.customer_name),
+      locationName: String(row.location_name),
+      address: String(row.address),
+      lat: row.lat !== null && row.lat !== undefined ? Number(row.lat) : null,
+      lng: row.lng !== null && row.lng !== undefined ? Number(row.lng) : null,
+      mapsUrl: String(row.maps_url || ''),
+      startDate: String(row.start_date),
+      endDate: String(row.end_date),
+      notes: String(row.notes || ''),
+      status: row.status as OpeningStatus,
+      createdBy: String(row.created_by),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    }));
+
+    const assignments: Assignment[] = assignmentRows.map((row) => ({
+      id: String(row.id),
+      openingId: String(row.opening_id),
+      userId: String(row.user_id),
+      workDate: String(row.work_date),
+      session: row.session as WorkSession,
+      confirmationStatus: row.confirmation_status as ConfirmationStatus,
+      busyNote: String(row.busy_note || ''),
+      updatedAt: String(row.updated_at),
+    }));
+
+    const notifications: AppNotification[] = notificationRows.map((row) => ({
+      id: String(row.id),
+      recipientUserId: String(row.recipient_user_id),
+      actorUserId: row.actor_user_id ? String(row.actor_user_id) : null,
+      openingId: row.opening_id ? String(row.opening_id) : null,
+      type: row.type as NotificationType,
+      title: String(row.title),
+      message: String(row.message),
+      requiresConfirmation: Number(row.requires_confirmation) === 1,
+      isRead: Number(row.is_read) === 1,
+      createdAt: String(row.created_at),
+    }));
+
+    return {
+      hasData: users.length > 0 || openings.length > 0 || assignments.length > 0,
+      users,
+      openings,
+      assignments,
+      notifications,
+    };
+  } catch {
+    return { hasData: false, users: [], openings: [], assignments: [], notifications: [] };
+  } finally {
+    sqliteDb?.close();
+  }
+}
+
+const SERVER_MAPS_API_KEY =
+  process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY || '';
+
+function isValidCoordPair(lat: number, lng: number): boolean {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180 &&
+    !(Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001)
+  );
+}
+
+function parseCoordsFromGoogleMapsUrl(urlStr: string): { lat: number; lng: number } | null {
+  let decoded = urlStr;
+  try {
+    decoded = decodeURIComponent(urlStr);
+  } catch {
+    decoded = urlStr;
+  }
+
+  for (const candidate of [urlStr, decoded]) {
+    const atMatch = candidate.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+    if (atMatch) {
+      const lat = Number(atMatch[1]);
+      const lng = Number(atMatch[2]);
+      if (isValidCoordPair(lat, lng)) return { lat, lng };
+    }
+    const dataMatch = candidate.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
+    if (dataMatch) {
+      const lat = Number(dataMatch[1]);
+      const lng = Number(dataMatch[2]);
+      if (isValidCoordPair(lat, lng)) return { lat, lng };
+    }
+    const qMatch = candidate.match(/[?&](?:q|query|ll)=(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
+    if (qMatch) {
+      const lat = Number(qMatch[1]);
+      const lng = Number(qMatch[2]);
+      if (isValidCoordPair(lat, lng)) return { lat, lng };
+    }
+    const searchMatch = candidate.match(/\/maps\/search\/(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
+    if (searchMatch) {
+      const lat = Number(searchMatch[1]);
+      const lng = Number(searchMatch[2]);
+      if (isValidCoordPair(lat, lng)) return { lat, lng };
+    }
+  }
+  return null;
+}
+
+function extractPlaceQueryFromGoogleMapsUrl(urlStr: string): string {
+  try {
+    const u = new URL(urlStr);
+    const placeMatch = u.pathname.match(/\/maps\/place\/([^/]+)/);
+    if (placeMatch && placeMatch[1]) {
+      const decoded = decodeURIComponent(placeMatch[1].replace(/\+/g, ' ')).trim();
+      if (decoded && !/^-?\d+\.\d+,-?\d+\.\d+$/.test(decoded)) {
+        return decoded;
+      }
+    }
+    const qParam = u.searchParams.get('q') || u.searchParams.get('query') || '';
+    if (qParam && !/^-?\d+\.\d+,-?\d+\.\d+$/.test(qParam.trim())) {
+      return qParam.trim();
+    }
+  } catch {
+    // Ignore malformed URL
+  }
+  return '';
+}
+
+function extractPlaceQueryFromHtml(html: string): string {
+  const ogUrlMatch = html.match(/<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/i);
+  if (ogUrlMatch?.[1]) {
+    const q = extractPlaceQueryFromGoogleMapsUrl(ogUrlMatch[1]);
+    if (q) return q;
+  }
+  const titleMatch = html.match(/<title>([^<]+)<\/title>/i);
+  if (titleMatch?.[1]) {
+    const clean = titleMatch[1]
+      .replace(/\s*[-–|]\s*Google Maps.*$/i, '')
+      .replace(/&amp;/g, '&')
+      .trim();
+    if (clean && clean.toLowerCase() !== 'google maps') {
+      return clean;
+    }
+  }
+  return '';
+}
+
+function extractSafeCoordsFromGoogleMapsHtml(html: string): { lat: number; lng: number } | null {
+  // Check canonical/og:url first (never use IP-default preview viewport links or og:image static map centers)
+  const ogUrlMatch = html.match(/<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/i);
+  if (ogUrlMatch?.[1]) {
+    const coords = parseCoordsFromGoogleMapsUrl(ogUrlMatch[1]);
+    if (coords) return coords;
+  }
+  // Check explicit APP_INITIALIZATION_STATE place pin tuple when present
+  const appStateMatch = html.match(/window\.APP_INITIALIZATION_STATE=\[\[\[[^\]]+\],\[null,null,(-?\d+\.\d+),(-?\d+\.\d+)\]/);
+  if (appStateMatch) {
+    const lat = Number(appStateMatch[1]);
+    const lng = Number(appStateMatch[2]);
+    // Skip obvious non-VN Taiwan server IP default if needed, or validate coordinate
+    if (isValidCoordPair(lat, lng)) {
+      return { lat, lng };
+    }
+  }
+  return null;
+}
+
+function buildVietnameseAddressQueries(rawQuery: string): string[] {
+  const clean = rawQuery.replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  const candidates: string[] = [clean];
+
+  const parts = clean.split(',').map((p) => p.trim()).filter(Boolean);
+  // If first part looks like a shop/brand name (doesn't start with digit or "Số") and there are >= 2 parts, try address parts
+  if (parts.length >= 2) {
+    const withoutBrand = parts.slice(1).join(', ');
+    candidates.push(withoutBrand);
+
+    // Normalize house number ranges like "213-215 Vườn Lài" -> "213 Vườn Lài"
+    const normalizedRange = withoutBrand.replace(/\b(\d+)\s*[-–]\s*\d+\b/g, '$1');
+    if (normalizedRange !== withoutBrand) {
+      candidates.push(normalizedRange);
+    }
+
+    // Strip leading house number as street+ward fallback
+    const streetOnly = withoutBrand.replace(/^(?:số\s*)?\d+[a-zA-Z]?(?:\/\d+[a-zA-Z]?)*\s+/i, '');
+    if (streetOnly && streetOnly !== withoutBrand) {
+      candidates.push(streetOnly);
+    }
+  }
+
+  const normalizedFull = clean.replace(/\b(\d+)\s*[-–]\s*\d+\b/g, '$1');
+  if (normalizedFull !== clean) {
+    candidates.push(normalizedFull);
+  }
+
+  return Array.from(new Set(candidates.filter((c) => c.length >= 3)));
+}
+
+interface GeocodeCandidate {
+  displayName: string;
+  lat: number;
+  lng: number;
+}
+
+async function geocodeAddressCandidates(queryText: string): Promise<GeocodeCandidate[]> {
+  const q = queryText.trim();
+  if (!q || q.length < 2) return [];
+
+  // 1. Prefer Google Places API (New) / Geocoding API on server when API key is configured
+  if (SERVER_MAPS_API_KEY) {
+    try {
+      const placesResp = await fetch('https://places.googleapis.com/v1/places:searchText', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Goog-Api-Key': SERVER_MAPS_API_KEY,
+          'X-Goog-FieldMask': 'places.displayName,places.formattedAddress,places.location',
+        },
+        body: JSON.stringify({
+          textQuery: q,
+          languageCode: 'vi',
+          regionCode: 'VN',
+          maxResultCount: 6,
+        }),
+      });
+      if (placesResp.ok) {
+        const pData = (await placesResp.json()) as {
+          places?: Array<{
+            displayName?: { text?: string };
+            formattedAddress?: string;
+            location?: { latitude?: number; longitude?: number };
+          }>;
+        };
+        const mapped = (pData.places || [])
+          .filter((p) => p.location?.latitude !== undefined && p.location?.longitude !== undefined)
+          .map((p) => ({
+            displayName: [p.displayName?.text, p.formattedAddress].filter(Boolean).join(' — '),
+            lat: Number(p.location!.latitude),
+            lng: Number(p.location!.longitude),
+          }));
+        if (mapped.length > 0) return mapped;
+      }
+
+      const geoUrl = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(
+        q
+      )}&region=vn&language=vi&key=${encodeURIComponent(SERVER_MAPS_API_KEY)}`;
+      const geoResp = await fetch(geoUrl);
+      if (geoResp.ok) {
+        const gData = (await geoResp.json()) as {
+          status?: string;
+          results?: Array<{
+            formatted_address: string;
+            geometry: { location: { lat: number; lng: number } };
+          }>;
+        };
+        if (gData.status === 'OK' && gData.results && gData.results.length > 0) {
+          return gData.results.slice(0, 6).map((r) => ({
+            displayName: r.formatted_address,
+            lat: Number(r.geometry.location.lat),
+            lng: Number(r.geometry.location.lng),
+          }));
+        }
+      }
+    } catch {
+      // Fall back to open geocoders if Google API key lacks Places/Geocoding enablement
+    }
+  }
+
+  // 2. Fallback: Nominatim + Photon (Vietnam-focused)
+  const results: GeocodeCandidate[] = [];
+  const seenKey = new Set<string>();
+
+  const pushUnique = (item: GeocodeCandidate) => {
+    if (!isValidCoordPair(item.lat, item.lng) || !item.displayName) return;
+    const key = `${item.lat.toFixed(4)}_${item.lng.toFixed(4)}`;
+    if (!seenKey.has(key)) {
+      seenKey.add(key);
+      results.push(item);
+    }
+  };
+
+  try {
+    const [nomResp, photonResp] = await Promise.allSettled([
+      fetch(
+        `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=5&countrycodes=vn&q=${encodeURIComponent(
+          q
+        )}`,
+        {
+          headers: {
+            'User-Agent': 'HCNKhaiTruong/1.0 (internal-scheduler)',
+            'Accept-Language': 'vi,en',
+          },
+        }
+      ),
+      fetch(
+        `https://photon.komoot.io/api/?limit=5&lat=14.0583&lon=108.2772&q=${encodeURIComponent(
+          q.toLowerCase().includes('việt nam') || q.toLowerCase().includes('vietnam')
+            ? q
+            : `${q}, Vietnam`
+        )}`
+      ),
+    ]);
+
+    if (photonResp.status === 'fulfilled' && photonResp.value.ok) {
+      const pJson = (await photonResp.value.json()) as {
+        features?: Array<{
+          geometry?: { coordinates?: [number, number] };
+          properties?: {
+            name?: string;
+            housenumber?: string;
+            street?: string;
+            district?: string;
+            city?: string;
+            state?: string;
+            country?: string;
+          };
+        }>;
+      };
+      for (const f of pJson.features || []) {
+        const coords = f.geometry?.coordinates;
+        const props = f.properties || {};
+        if (!coords || coords.length < 2) continue;
+        const streetLine = [props.housenumber, props.street].filter(Boolean).join(' ').trim();
+        const label = [props.name, streetLine, props.district, props.city || props.state]
+          .filter((x, i, arr) => x && arr.indexOf(x) === i)
+          .join(', ');
+        pushUnique({
+          displayName: label || q,
+          lat: Number(coords[1]),
+          lng: Number(coords[0]),
+        });
+      }
+    }
+
+    if (nomResp.status === 'fulfilled' && nomResp.value.ok) {
+      const nJson = (await nomResp.value.json()) as Array<{
+        display_name: string;
+        lat: string;
+        lon: string;
+      }>;
+      for (const item of nJson) {
+        pushUnique({
+          displayName: item.display_name,
+          lat: Number(item.lat),
+          lng: Number(item.lon),
+        });
+      }
+    }
+  } catch {
+    // Ignore transient network errors
+  }
+
+  return results.slice(0, 6);
+}
+
+async function reverseGeocodeCoords(lat: number, lng: number): Promise<string> {
+  if (SERVER_MAPS_API_KEY) {
+    try {
+      const resp = await fetch(
+        `https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lng}&language=vi&key=${encodeURIComponent(
+          SERVER_MAPS_API_KEY
+        )}`
+      );
+      if (resp.ok) {
+        const data = (await resp.json()) as {
+          status?: string;
+          results?: Array<{ formatted_address: string }>;
+        };
+        if (data.status === 'OK' && data.results?.[0]?.formatted_address) {
+          return data.results[0].formatted_address;
+        }
+      }
+    } catch {
+      // Fallback to Nominatim reverse
+    }
+  }
+
+  try {
+    const resp = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`,
+      {
+        headers: {
+          'User-Agent': 'HCNKhaiTruong/1.0 (internal-scheduler)',
+          'Accept-Language': 'vi,en',
+        },
+      }
+    );
+    if (resp.ok) {
+      const data = (await resp.json()) as { display_name?: string };
+      if (data.display_name) return data.display_name;
+    }
+  } catch {
+    // Ignore reverse lookup errors
+  }
+  return '';
+}
+
+async function assertPublicGoogleMapsHost(urlStr: string): Promise<URL> {
+  if (!isAllowedGoogleMapsUrl(urlStr)) {
+    throw new Error('UNSUPPORTED_MAPS_URL');
+  }
+  const parsed = new URL(urlStr);
+  const host = parsed.hostname.toLowerCase();
+  if (isPrivateOrReservedIp(host) === false && /^[\d.]+$/.test(host)) {
+    throw new Error('IP_LITERAL_NOT_ALLOWED');
+  }
+  const records = await dns.lookup(host, { all: true });
+  if (!records || records.length === 0) {
+    throw new Error('DNS_RESOLUTION_FAILED');
+  }
+  for (const rec of records) {
+    if (isPrivateOrReservedIp(rec.address)) {
+      throw new Error('BLOCKED_PRIVATE_TARGET');
+    }
+  }
+  return parsed;
+}
+
+async function readBoundedText(response: globalThis.Response, maxBytes = 512 * 1024): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    return (await response.text()).slice(0, maxBytes);
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        chunks.push(value.subarray(0, Math.max(0, value.byteLength - (total - maxBytes))));
+        break;
+      }
+      chunks.push(value);
+    }
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8');
+}
+
+async function resolveGoogleMapsSafely(initialUrl: string): Promise<{ finalUrl: string; bodyText: string }> {
+  let currentUrl = initialUrl;
+  const maxHops = 5;
+
+  for (let hop = 0; hop <= maxHops; hop++) {
+    await assertPublicGoogleMapsHost(currentUrl);
+    const resp = await fetch(currentUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(8000),
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.8',
+      },
+    });
+
+    if (resp.status >= 300 && resp.status < 400) {
+      const location = resp.headers.get('location');
+      await resp.body?.cancel().catch(() => {});
+      if (!location) {
+        return { finalUrl: currentUrl, bodyText: '' };
+      }
+      const nextUrl = new URL(location, currentUrl).toString();
+      if (!isAllowedGoogleMapsUrl(nextUrl)) {
+        throw new Error('UNSAFE_REDIRECT_TARGET');
+      }
+      currentUrl = nextUrl;
+      continue;
+    }
+
+    const bodyText = await readBoundedText(resp, 512 * 1024);
+    return { finalUrl: resp.url || currentUrl, bodyText };
+  }
+
+  throw new Error('TOO_MANY_REDIRECTS');
+}
+
+async function startServer(): Promise<void> {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    next();
+  });
+  app.use(express.json({ limit: '2mb' }));
+
+  const geocodeLimiter = createRateLimiter(30, 60_000);
+  const pushLimiter = createRateLimiter(30, 60_000);
+
+  const server = http.createServer(app);
+
+  // --- PERSISTENT WEB PUSH & 18:00 REMINDER STORE ---
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const pushDb = new Database(DB_PATH);
+  pushDb.pragma('journal_mode = DELETE');
+  pushDb.exec(`
+    CREATE TABLE IF NOT EXISTS push_config (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      endpoint TEXT PRIMARY KEY,
+      uid TEXT NOT NULL,
+      staff_id TEXT NOT NULL,
+      device_id TEXT NOT NULL DEFAULT '',
+      subscription_json TEXT NOT NULL,
+      user_agent TEXT NOT NULL,
+      reminder_before_day INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS reminder_schedules (
+      opening_id TEXT PRIMARY KEY,
+      customer_name TEXT NOT NULL,
+      location_name TEXT NOT NULL,
+      address TEXT NOT NULL,
+      start_date TEXT NOT NULL,
+      end_date TEXT NOT NULL,
+      status TEXT NOT NULL,
+      recipient_staff_ids_json TEXT NOT NULL,
+      per_date_staff_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS sent_reminders (
+      reminder_key TEXT PRIMARY KEY,
+      sent_at TEXT NOT NULL
+    );
+  `);
+
+  const pushSubColumns = pushDb
+    .prepare('PRAGMA table_info(push_subscriptions)')
+    .all() as Array<{ name: string }>;
+  if (!pushSubColumns.some((col) => col.name === 'device_id')) {
+    pushDb.exec("ALTER TABLE push_subscriptions ADD COLUMN device_id TEXT NOT NULL DEFAULT ''");
+  }
+
+  function getOrCreateVapidKeys(): { publicKey: string; privateKey: string } {
+    const envPub = (process.env.VAPID_PUBLIC_KEY || '').trim();
+    const envPriv = (process.env.VAPID_PRIVATE_KEY || '').trim();
+    if (envPub && envPriv) {
+      return { publicKey: envPub, privateKey: envPriv };
+    }
+
+    const rowPub = pushDb.prepare("SELECT value FROM push_config WHERE key = 'vapid_public_key'").get() as
+      | { value: string }
+      | undefined;
+    const rowPriv = pushDb.prepare("SELECT value FROM push_config WHERE key = 'vapid_private_key'").get() as
+      | { value: string }
+      | undefined;
+    if (rowPub?.value && rowPriv?.value) {
+      return { publicKey: rowPub.value, privateKey: rowPriv.value };
+    }
+
+    const generated = webpush.generateVAPIDKeys();
+    const upsert = pushDb.prepare(
+      'INSERT INTO push_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+    );
+    upsert.run('vapid_public_key', generated.publicKey);
+    upsert.run('vapid_private_key', generated.privateKey);
+    return generated;
+  }
+
+  const vapidKeys = getOrCreateVapidKeys();
+  const vapidSubject = normalizeVapidSubject(process.env.VAPID_SUBJECT, process.env.APP_URL);
+  webpush.setVapidDetails(vapidSubject, vapidKeys.publicKey, vapidKeys.privateKey);
+
+  interface StoredSubRow {
+    endpoint: string;
+    uid: string;
+    staff_id: string;
+    device_id?: string;
+    subscription_json: string;
+    reminder_before_day: number;
+    firestore_doc_id?: string;
+  }
+
+  interface PushFailureDetail {
+    statusCode: number;
+    host: string;
+    reason: string;
+    pruned: boolean;
+  }
+
+  function cachePushRowInSqlite(row: StoredSubRow): void {
+    try {
+      pushDb
+        .prepare(
+          `INSERT INTO push_subscriptions (endpoint, uid, staff_id, device_id, subscription_json, user_agent, reminder_before_day, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(endpoint) DO UPDATE SET
+             uid = excluded.uid,
+             staff_id = excluded.staff_id,
+             device_id = CASE WHEN excluded.device_id != '' THEN excluded.device_id ELSE push_subscriptions.device_id END,
+             subscription_json = excluded.subscription_json,
+             reminder_before_day = excluded.reminder_before_day,
+             updated_at = excluded.updated_at`
+        )
+        .run(
+          row.endpoint,
+          row.uid,
+          row.staff_id,
+          row.device_id || '',
+          row.subscription_json,
+          'firestore-sync',
+          row.reminder_before_day ? 1 : 0,
+          new Date().toISOString()
+        );
+    } catch {
+      // Best-effort local cache hydration
+    }
+  }
+
+  async function queryFirestorePushDevices(
+    bearerToken: string | undefined,
+    options: {
+      filterUid?: string;
+      callerUid?: string;
+      targetStaffIds?: string[];
+      isBootstrap?: boolean;
+      queryAll?: boolean;
+    }
+  ): Promise<StoredSubRow[]> {
+    if (!bearerToken) return [];
+    const projectId = firebaseConfig.projectId;
+    const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+    const runQueryUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/databases/${encodeURIComponent(dbId)}/documents:runQuery`;
+
+    const buildBody = (useStaffInFilter: boolean) => {
+      if (options.filterUid) {
+        return {
+          structuredQuery: {
+            from: [{ collectionId: 'pushDevices' }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'uid' },
+                op: 'EQUAL',
+                value: { stringValue: options.filterUid },
+              },
+            },
+          },
+        };
+      }
+      if (options.queryAll) {
+        return {
+          structuredQuery: {
+            from: [{ collectionId: 'pushDevices' }],
+          },
+        };
+      }
+      if (useStaffInFilter && options.targetStaffIds && options.targetStaffIds.length > 0) {
+        return {
+          structuredQuery: {
+            from: [{ collectionId: 'pushDevices' }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'staffId' },
+                op: 'IN',
+                value: {
+                  arrayValue: {
+                    values: options.targetStaffIds.slice(0, 30).map((id) => ({ stringValue: id })),
+                  },
+                },
+              },
+            },
+          },
+        };
+      }
+      return {
+        structuredQuery: {
+          from: [{ collectionId: 'pushDevices' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'teamUids' },
+              op: 'ARRAY_CONTAINS',
+              value: { stringValue: options.callerUid || '' },
+            },
+          },
+        },
+      };
+    };
+
+    const parseRows = (
+      items: Array<{
+        document?: {
+          name?: string;
+          fields?: {
+            id?: { stringValue?: string };
+            uid?: { stringValue?: string };
+            staffId?: { stringValue?: string };
+            deviceId?: { stringValue?: string };
+            endpoint?: { stringValue?: string };
+            p256dh?: { stringValue?: string };
+            auth?: { stringValue?: string };
+            reminderBeforeDay?: { booleanValue?: boolean };
+          };
+        };
+      }>
+    ): StoredSubRow[] => {
+      const parsed: StoredSubRow[] = [];
+      for (const item of items) {
+        const doc = item.document;
+        const f = doc?.fields;
+        if (!f) continue;
+        const endpoint = sanitizeSafeHttpUrl(f.endpoint?.stringValue, 1000);
+        const uid = String(f.uid?.stringValue || '').trim();
+        const staffId = String(f.staffId?.stringValue || '').trim();
+        const deviceId = String(f.deviceId?.stringValue || '').trim();
+        const p256dh = String(f.p256dh?.stringValue || '').trim();
+        const authKey = String(f.auth?.stringValue || '').trim();
+        if (!endpoint || !endpoint.startsWith('https://') || !uid || !staffId || !p256dh || !authKey) {
+          continue;
+        }
+        if (options.targetStaffIds && options.targetStaffIds.length > 0 && !options.targetStaffIds.includes(staffId)) {
+          continue;
+        }
+        const docId =
+          String(f.id?.stringValue || '').trim() ||
+          (doc?.name ? doc.name.split('/').pop() || '' : '');
+        const row: StoredSubRow = {
+          endpoint,
+          uid,
+          staff_id: staffId,
+          device_id: deviceId,
+          subscription_json: JSON.stringify({
+            endpoint,
+            keys: { p256dh, auth: authKey },
+          }),
+          reminder_before_day: f.reminderBeforeDay?.booleanValue === false ? 0 : 1,
+          firestore_doc_id: docId || undefined,
+        };
+        cachePushRowInSqlite(row);
+        parsed.push(row);
+      }
+      return parsed;
+    };
+
+    try {
+      const resp = await fetch(runQueryUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${bearerToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(buildBody(Boolean(options.isBootstrap && !options.filterUid))),
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!resp.ok) return [];
+      const json = (await resp.json()) as Parameters<typeof parseRows>[0];
+      return parseRows(Array.isArray(json) ? json : []);
+    } catch {
+      return [];
+    }
+  }
+
+  function mergeUniquePushRows(primary: StoredSubRow[], secondary: StoredSubRow[]): StoredSubRow[] {
+    const byEndpoint = new Map<string, StoredSubRow>();
+    for (const row of secondary) {
+      if (row.endpoint) byEndpoint.set(row.endpoint, row);
+    }
+    for (const row of primary) {
+      if (!row.endpoint) continue;
+      const existing = byEndpoint.get(row.endpoint);
+      byEndpoint.set(row.endpoint, {
+        ...existing,
+        ...row,
+        firestore_doc_id: row.firestore_doc_id || existing?.firestore_doc_id,
+      });
+    }
+    return Array.from(byEndpoint.values());
+  }
+
+  async function pruneFirestorePushDocs(
+    bearerToken: string | undefined,
+    docIds: string[]
+  ): Promise<void> {
+    if (!bearerToken || docIds.length === 0) return;
+    const projectId = firebaseConfig.projectId;
+    const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+    await Promise.allSettled(
+      docIds.map((docId) =>
+        fetch(
+          `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+            projectId
+          )}/databases/${encodeURIComponent(dbId)}/documents/pushDevices/${encodeURIComponent(docId)}`,
+          {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${bearerToken}` },
+            signal: AbortSignal.timeout(4000),
+          }
+        )
+      )
+    );
+  }
+
+  async function sendPushToSubscriptions(
+    rows: StoredSubRow[],
+    payload: {
+      title: string;
+      body: string;
+      openingId?: string;
+      url?: string;
+      tag?: string;
+      requiresConfirmation?: boolean;
+    },
+    pruneAuth?: { bearerToken?: string; callerUid?: string; isAdmin?: boolean }
+  ): Promise<{ sentCount: number; totalTargets: number; failures: PushFailureDetail[] }> {
+    if (rows.length === 0) {
+      return { sentCount: 0, totalTargets: 0, failures: [] };
+    }
+    const uniqueSuffix = Date.now().toString(36);
+    const message = JSON.stringify({
+      title: payload.title,
+      body: payload.body,
+      openingId: payload.openingId || '',
+      url: payload.url || '/',
+      icon: '/pwa-192x192.png',
+      badge: '/pwa-badge-96x96.png',
+      tag:
+        payload.tag ||
+        (payload.openingId ? `hcn-${payload.openingId}-${uniqueSuffix}` : `hcn-general-${uniqueSuffix}`),
+      requiresConfirmation: Boolean(payload.requiresConfirmation),
+    });
+
+    let sentCount = 0;
+    const failures: PushFailureDetail[] = [];
+    const firestoreDocsToPrune: string[] = [];
+
+    await Promise.allSettled(
+      rows.map(async (row) => {
+        try {
+          const sub = JSON.parse(row.subscription_json) as WebPushSubscription;
+          await webpush.sendNotification(sub, message, {
+            TTL: 86400,
+            urgency: 'high',
+          });
+          sentCount += 1;
+        } catch (err) {
+          const pushErr = err as { statusCode?: number; body?: string; message?: string };
+          const statusCode = Number(pushErr.statusCode || 0);
+          const rawBody = String(pushErr.body || pushErr.message || '').slice(0, 200);
+          let host = 'push-service';
+          try {
+            host = new URL(row.endpoint).hostname;
+          } catch {
+            host = 'push-service';
+          }
+
+          const shouldPrune =
+            statusCode === 404 ||
+            statusCode === 410 ||
+            /VapidPkHashMismatch|Unregistered|BadDeviceToken/i.test(rawBody);
+
+          if (shouldPrune) {
+            pushDb.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(row.endpoint);
+            if (
+              row.firestore_doc_id &&
+              pruneAuth?.bearerToken &&
+              (pruneAuth.isAdmin || row.uid === pruneAuth.callerUid)
+            ) {
+              firestoreDocsToPrune.push(row.firestore_doc_id);
+            }
+          }
+
+          failures.push({
+            statusCode,
+            host,
+            reason: rawBody || `HTTP ${statusCode || 'error'}`,
+            pruned: shouldPrune,
+          });
+        }
+      })
+    );
+
+    if (firestoreDocsToPrune.length > 0 && pruneAuth?.bearerToken) {
+      await pruneFirestorePushDocs(pruneAuth.bearerToken, firestoreDocsToPrune);
+    }
+
+    return { sentCount, totalTargets: rows.length, failures };
+  }
+
+  function getVietnamTimeState(): { todayVN: string; tomorrowVN: string; hourVN: number } {
+    const now = new Date();
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(now);
+
+    const get = (type: string) => parts.find((p) => p.type === type)?.value || '00';
+    const year = Number(get('year'));
+    const month = Number(get('month'));
+    const day = Number(get('day'));
+    const hourVN = Number(get('hour')) % 24;
+
+    const todayDate = new Date(Date.UTC(year, month - 1, day));
+    const tomorrowDate = new Date(Date.UTC(year, month - 1, day + 1));
+    const fmt = (d: Date) => d.toISOString().slice(0, 10);
+
+    return {
+      todayVN: fmt(todayDate),
+      tomorrowVN: fmt(tomorrowDate),
+      hourVN,
+    };
+  }
+
+  interface ReminderRunResult {
+    tomorrowVN: string;
+    hourVN: number;
+    checkedSchedules: number;
+    sentCount: number;
+    skippedAlreadySent: number;
+  }
+
+  async function runDaily18ReminderCheck(options?: {
+    ignoreHourGate?: boolean;
+  }): Promise<ReminderRunResult> {
+    const { tomorrowVN, hourVN } = getVietnamTimeState();
+    // Send 1-day-before reminders starting at 18:00 Vietnam time (Asia/Ho_Chi_Minh)
+    if (!options?.ignoreHourGate && hourVN < 18) {
+      return {
+        tomorrowVN,
+        hourVN,
+        checkedSchedules: 0,
+        sentCount: 0,
+        skippedAlreadySent: 0,
+      };
+    }
+
+    const activeRows = pushDb
+      .prepare("SELECT * FROM reminder_schedules WHERE status = 'active'")
+      .all() as Array<{
+      opening_id: string;
+      customer_name: string;
+      location_name: string;
+      address: string;
+      start_date: string;
+      end_date: string;
+      recipient_staff_ids_json: string;
+      per_date_staff_json: string;
+    }>;
+
+    let checkedSchedules = 0;
+    let sentCount = 0;
+    let skippedAlreadySent = 0;
+
+    for (const op of activeRows) {
+      let perDateStaff: Record<string, string[]> = {};
+      let fallbackStaff: string[] = [];
+      try {
+        perDateStaff = JSON.parse(op.per_date_staff_json || '{}') as Record<string, string[]>;
+        fallbackStaff = JSON.parse(op.recipient_staff_ids_json || '[]') as string[];
+      } catch {
+        continue;
+      }
+
+      const hasExplicitTomorrow = Object.prototype.hasOwnProperty.call(perDateStaff, tomorrowVN);
+      const staffForTomorrow = hasExplicitTomorrow && Array.isArray(perDateStaff[tomorrowVN])
+        ? perDateStaff[tomorrowVN]
+        : [];
+      const isOpeningStartTomorrow = op.start_date === tomorrowVN;
+      if (!hasExplicitTomorrow && !isOpeningStartTomorrow) {
+        continue;
+      }
+
+      const targetStaffIds = Array.from(
+        new Set(
+          hasExplicitTomorrow
+            ? staffForTomorrow
+            : isOpeningStartTomorrow
+            ? fallbackStaff
+            : []
+        )
+      );
+      if (targetStaffIds.length === 0) continue;
+      checkedSchedules += 1;
+
+      const ddmm = `${tomorrowVN.slice(8, 10)}/${tomorrowVN.slice(5, 7)}`;
+      const title = `Nhắc lịch khai trương ngày mai (${ddmm})`;
+      const body = `${op.customer_name} — ${op.location_name}${
+        op.address ? ` (${op.address})` : ''
+      }. Vui lòng chuẩn bị cho lịch ngày mai.`;
+
+      for (const staffId of targetStaffIds) {
+        const reminderKey = `${op.opening_id}|${tomorrowVN}|${staffId}`;
+        const alreadySent = pushDb
+          .prepare('SELECT reminder_key FROM sent_reminders WHERE reminder_key = ?')
+          .get(reminderKey);
+        if (alreadySent) {
+          skippedAlreadySent += 1;
+          continue;
+        }
+
+        const subs = pushDb
+          .prepare(
+            'SELECT * FROM push_subscriptions WHERE staff_id = ? AND reminder_before_day = 1'
+          )
+          .all(staffId) as StoredSubRow[];
+
+        if (subs.length > 0) {
+          const delivery = await sendPushToSubscriptions(subs, {
+            title,
+            body,
+            openingId: op.opening_id,
+            tag: `hcn-reminder-${op.opening_id}-${tomorrowVN}`,
+          });
+          if (delivery.sentCount > 0) {
+            sentCount += delivery.sentCount;
+            pushDb
+              .prepare('INSERT OR IGNORE INTO sent_reminders (reminder_key, sent_at) VALUES (?, ?)')
+              .run(reminderKey, new Date().toISOString());
+          }
+        }
+      }
+    }
+
+    return {
+      tomorrowVN,
+      hourVN,
+      checkedSchedules,
+      sentCount,
+      skippedAlreadySent,
+    };
+  }
+
+  async function hydrateRemindersFromCloud(
+    bearerToken: string,
+    callerUid: string,
+    canManageAll: boolean
+  ): Promise<{ schedulesHydrated: number; sentHydrated: number; devicesHydrated: number }> {
+    const projectId = firebaseConfig.projectId;
+    const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+    const runQueryUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/databases/${encodeURIComponent(dbId)}/documents:runQuery`;
+
+    const buildScopedQuery = (collectionId: string) => ({
+      structuredQuery: {
+        from: [{ collectionId }],
+        ...(canManageAll
+          ? {}
+          : {
+              where: {
+                fieldFilter: {
+                  field: { fieldPath: 'teamUids' },
+                  op: 'ARRAY_CONTAINS',
+                  value: { stringValue: callerUid },
+                },
+              },
+            }),
+      },
+    });
+
+    const devices = await queryFirestorePushDevices(bearerToken, {
+      callerUid,
+      isBootstrap: canManageAll,
+      queryAll: canManageAll,
+    });
+
+    let schedulesHydrated = 0;
+    let sentHydrated = 0;
+
+    try {
+      const schedResp = await fetch(runQueryUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${bearerToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(buildScopedQuery('reminderSchedules')),
+        signal: AbortSignal.timeout(5000),
+      });
+
+      if (schedResp.ok) {
+        const items = (await schedResp.json()) as Array<{
+          document?: {
+            name?: string;
+            fields?: {
+              openingId?: { stringValue?: string };
+              customerName?: { stringValue?: string };
+              locationName?: { stringValue?: string };
+              address?: { stringValue?: string };
+              startDate?: { stringValue?: string };
+              endDate?: { stringValue?: string };
+              status?: { stringValue?: string };
+              recipientStaffIds?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
+              perDateStaff?: {
+                mapValue?: {
+                  fields?: Record<
+                    string,
+                    { arrayValue?: { values?: Array<{ stringValue?: string }> } }
+                  >;
+                };
+              };
+            };
+          };
+        }>;
+
+        const upsertSched = pushDb.prepare(
+          `INSERT INTO reminder_schedules (
+             opening_id, customer_name, location_name, address, start_date, end_date, status,
+             recipient_staff_ids_json, per_date_staff_json, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(opening_id) DO UPDATE SET
+             customer_name = excluded.customer_name,
+             location_name = excluded.location_name,
+             address = excluded.address,
+             start_date = excluded.start_date,
+             end_date = excluded.end_date,
+             status = excluded.status,
+             recipient_staff_ids_json = excluded.recipient_staff_ids_json,
+             per_date_staff_json = excluded.per_date_staff_json,
+             updated_at = excluded.updated_at`
+        );
+
+        const nowIso = new Date().toISOString();
+        const hydratedIds: string[] = [];
+
+        const tx = pushDb.transaction(() => {
+          for (const item of Array.isArray(items) ? items : []) {
+            const f = item.document?.fields;
+            if (!f) continue;
+            const openingId = String(
+              f.openingId?.stringValue || item.document?.name?.split('/').pop() || ''
+            ).trim();
+            const startDate = String(f.startDate?.stringValue || '').trim();
+            const endDate = String(f.endDate?.stringValue || '').trim();
+            if (!openingId || !/^[a-zA-Z0-9_-]+$/.test(openingId)) continue;
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) continue;
+
+            const recipientStaffIds = (f.recipientStaffIds?.arrayValue?.values || [])
+              .map((v) => String(v.stringValue || '').trim())
+              .filter(Boolean)
+              .slice(0, 100);
+
+            const perDateStaff: Record<string, string[]> = {};
+            const perDateFields = f.perDateStaff?.mapValue?.fields || {};
+            for (const [dateKey, arrField] of Object.entries(perDateFields)) {
+              if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) continue;
+              perDateStaff[dateKey] = (arrField?.arrayValue?.values || [])
+                .map((v) => String(v.stringValue || '').trim())
+                .filter(Boolean)
+                .slice(0, 100);
+            }
+
+            hydratedIds.push(openingId);
+            schedulesHydrated += 1;
+            upsertSched.run(
+              openingId,
+              String(f.customerName?.stringValue || '').slice(0, 160),
+              String(f.locationName?.stringValue || '').slice(0, 160),
+              String(f.address?.stringValue || '').slice(0, 400),
+              startDate,
+              endDate,
+              f.status?.stringValue === 'cancelled' ? 'cancelled' : 'active',
+              JSON.stringify(recipientStaffIds),
+              JSON.stringify(perDateStaff),
+              nowIso
+            );
+          }
+
+          if (canManageAll && hydratedIds.length > 0) {
+            const placeholders = hydratedIds.map(() => '?').join(',');
+            pushDb
+              .prepare(`DELETE FROM reminder_schedules WHERE opening_id NOT IN (${placeholders})`)
+              .run(...hydratedIds);
+          }
+        });
+        tx();
+      }
+    } catch {
+      // Best-effort Firestore schedule hydration
+    }
+
+    try {
+      const sentResp = await fetch(runQueryUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${bearerToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(buildScopedQuery('sentReminders')),
+        signal: AbortSignal.timeout(5000),
+      });
+
+      if (sentResp.ok) {
+        const items = (await sentResp.json()) as Array<{
+          document?: {
+            fields?: {
+              openingId?: { stringValue?: string };
+              workDate?: { stringValue?: string };
+              staffId?: { stringValue?: string };
+              sentAt?: { timestampValue?: string; stringValue?: string };
+            };
+          };
+        }>;
+        const insertSent = pushDb.prepare(
+          'INSERT OR IGNORE INTO sent_reminders (reminder_key, sent_at) VALUES (?, ?)'
+        );
+        const tx = pushDb.transaction(() => {
+          for (const item of Array.isArray(items) ? items : []) {
+            const f = item.document?.fields;
+            if (!f) continue;
+            const openingId = String(f.openingId?.stringValue || '').trim();
+            const workDate = String(f.workDate?.stringValue || '').trim();
+            const staffId = String(f.staffId?.stringValue || '').trim();
+            if (!openingId || !workDate || !staffId) continue;
+            const sentAt =
+              String(f.sentAt?.timestampValue || f.sentAt?.stringValue || '') ||
+              new Date().toISOString();
+            insertSent.run(`${openingId}|${workDate}|${staffId}`, sentAt);
+            sentHydrated += 1;
+          }
+        });
+        tx();
+      }
+    } catch {
+      // Best-effort sent ledger hydration
+    }
+
+    return {
+      schedulesHydrated,
+      sentHydrated,
+      devicesHydrated: devices.length,
+    };
+  }
+
+  // Run reminder check 5 seconds after boot and every 60 seconds thereafter
+  setTimeout(() => {
+    void runDaily18ReminderCheck().catch(() => {});
+  }, 5000);
+  setInterval(() => {
+    void runDaily18ReminderCheck().catch(() => {});
+  }, 60 * 1000);
+
+  // --- HEALTH & VERSION PROBES ---
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.json({ ok: true, status: 'ok', version: SERVER_APP_VERSION });
+  });
+
+  app.get('/version.json', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.json({ version: SERVER_APP_VERSION });
+  });
+
+  // --- SERVER-AUTHORITATIVE SESSION CAPABILITIES (NO SECRETS OR EMAILS EXPOSED) ---
+  app.get('/api/auth/session-context', requireFirebaseAuth, async (req: AuthedRequest, res: Response) => {
+    const claims = req.firebaseClaims!;
+    const bypassCache = req.query.refresh === '1';
+    const isBootstrapSession = claims.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
+    const access = await resolveMemberAccess(claims, req.firebaseToken!, bypassCache);
+
+    const payload: SessionCapabilities = {
+      isActive: Boolean(access?.isActive),
+      canManageSchedule: Boolean(
+        access?.isActive && (access.role === 'admin' || access.role === 'manager')
+      ),
+      canManageUsers: Boolean(access?.isActive && access.role === 'admin'),
+      isBootstrapSession,
+      staffId: access?.staffId || null,
+    };
+    res.json(payload);
+  });
+
+  // --- WEB PUSH & REMINDER ROUTES ---
+  app.get('/api/push/vapid-public-key', requireFirebaseAuth, requireActiveMember, (_req: AuthedRequest, res: Response) => {
+    res.json({ publicKey: vapidKeys.publicKey });
+  });
+
+  app.get('/api/push/status', requireFirebaseAuth, requireActiveMember, async (req: AuthedRequest, res: Response) => {
+    const uid = req.firebaseClaims!.uid;
+    const deviceId = String(req.query.deviceId || '').trim().slice(0, 128);
+    const localRows = pushDb
+      .prepare('SELECT endpoint, uid, staff_id, device_id, subscription_json, reminder_before_day FROM push_subscriptions WHERE uid = ?')
+      .all(uid) as StoredSubRow[];
+    const cloudRows = await queryFirestorePushDevices(req.firebaseToken, { filterUid: uid });
+    const rows = mergeUniquePushRows(cloudRows, localRows);
+    res.json({
+      subscribedDevices: rows.length,
+      currentDeviceSubscribed: deviceId ? rows.some((r) => r.device_id === deviceId) : rows.length > 0,
+      reminderBeforeDay: rows.length > 0 ? rows.some((r) => r.reminder_before_day === 1) : true,
+      reminderHour: 18,
+    });
+  });
+
+  app.post('/api/push/subscribe', requireFirebaseAuth, requireActiveMember, pushLimiter, (req: AuthedRequest, res: Response) => {
+    const uid = req.firebaseClaims!.uid;
+    const member = req.memberAccess!;
+    const requestedStaffId = String(req.body?.staffId || '').trim().slice(0, 128);
+    const rawDeviceId = String(req.body?.deviceId || '').trim().slice(0, 128);
+    const deviceId = /^[a-zA-Z0-9_-]+$/.test(rawDeviceId) ? rawDeviceId : '';
+    const previousEndpoint = sanitizeSafeHttpUrl(req.body?.previousEndpoint, 1000);
+    const subscription = req.body?.subscription as { endpoint?: string } | undefined;
+    const safeEndpoint = sanitizeSafeHttpUrl(subscription?.endpoint, 1000);
+    const reminderBeforeDay = req.body?.reminderBeforeDay === false ? 0 : 1;
+    const userAgent = String(req.body?.userAgent || req.headers['user-agent'] || '').slice(0, 300);
+
+    if (!safeEndpoint || !safeEndpoint.startsWith('https://')) {
+      res.status(400).json({ error: 'Endpoint thông báo đẩy không hợp lệ.' });
+      return;
+    }
+
+    if (member.role !== 'admin' && member.staffId && requestedStaffId && requestedStaffId !== member.staffId) {
+      res.status(403).json({ error: 'Không thể đăng ký thông báo đẩy cho hồ sơ nhân sự khác.' });
+      return;
+    }
+
+    const boundStaffId =
+      member.role === 'admin' ? requestedStaffId || member.staffId || '' : member.staffId || requestedStaffId;
+
+    if (!boundStaffId) {
+      res.status(400).json({ error: 'Thiếu thông tin đăng ký thông báo đẩy.' });
+      return;
+    }
+
+    if (previousEndpoint && previousEndpoint !== safeEndpoint) {
+      pushDb.prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND uid = ?').run(previousEndpoint, uid);
+    }
+
+    pushDb
+      .prepare(
+        `INSERT INTO push_subscriptions (endpoint, uid, staff_id, device_id, subscription_json, user_agent, reminder_before_day, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(endpoint) DO UPDATE SET
+           uid = excluded.uid,
+           staff_id = excluded.staff_id,
+           device_id = CASE WHEN excluded.device_id != '' THEN excluded.device_id ELSE push_subscriptions.device_id END,
+           subscription_json = excluded.subscription_json,
+           user_agent = excluded.user_agent,
+           reminder_before_day = excluded.reminder_before_day,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        safeEndpoint,
+        uid,
+        boundStaffId,
+        deviceId,
+        JSON.stringify({ ...subscription, endpoint: safeEndpoint }),
+        userAgent,
+        reminderBeforeDay,
+        new Date().toISOString()
+      );
+
+    res.json({ ok: true });
+  });
+
+  app.post('/api/push/unsubscribe', requireFirebaseAuth, requireActiveMember, (req: AuthedRequest, res: Response) => {
+    const uid = req.firebaseClaims!.uid;
+    const endpoint = String(req.body?.endpoint || '').trim();
+    if (endpoint) {
+      pushDb.prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND uid = ?').run(endpoint, uid);
+    } else {
+      pushDb.prepare('DELETE FROM push_subscriptions WHERE uid = ?').run(uid);
+    }
+    res.json({ ok: true });
+  });
+
+  app.patch('/api/push/preferences', requireFirebaseAuth, requireActiveMember, (req: AuthedRequest, res: Response) => {
+    const uid = req.firebaseClaims!.uid;
+    const reminderBeforeDay = req.body?.reminderBeforeDay === false ? 0 : 1;
+    pushDb
+      .prepare('UPDATE push_subscriptions SET reminder_before_day = ?, updated_at = ? WHERE uid = ?')
+      .run(reminderBeforeDay, new Date().toISOString(), uid);
+    res.json({ ok: true, reminderBeforeDay: reminderBeforeDay === 1 });
+  });
+
+  app.post('/api/push/test', requireFirebaseAuth, requireActiveMember, pushLimiter, async (req: AuthedRequest, res: Response) => {
+    const uid = req.firebaseClaims!.uid;
+    const isAdminUser = req.memberAccess?.role === 'admin';
+    const rawDeviceId = String(req.body?.deviceId || '').trim().slice(0, 128);
+    const deviceId = /^[a-zA-Z0-9_-]+$/.test(rawDeviceId) ? rawDeviceId : '';
+
+    const localRows = pushDb
+      .prepare('SELECT * FROM push_subscriptions WHERE uid = ?')
+      .all(uid) as StoredSubRow[];
+    const cloudRows = await queryFirestorePushDevices(req.firebaseToken, { filterUid: uid });
+    const allRows = mergeUniquePushRows(cloudRows, localRows);
+
+    let rows = deviceId ? allRows.filter((r) => r.device_id === deviceId) : [];
+    if (rows.length === 0) {
+      rows = allRows;
+    }
+
+    if (rows.length === 0) {
+      res.status(400).json({ error: 'Thiết bị này chưa bật quyền nhận thông báo đẩy.' });
+      return;
+    }
+
+    const result = await sendPushToSubscriptions(
+      rows,
+      {
+        title: 'HCN Khai Trương — Thông báo thử',
+        body: 'Thiết bị đã kết nối thông báo nền, pop-up, âm thanh và nhắc lịch tự động lúc 18:00 ngày hôm trước.',
+        tag: 'hcn-test-push',
+        requiresConfirmation: false,
+      },
+      { bearerToken: req.firebaseToken, callerUid: uid, isAdmin: isAdminUser }
+    );
+    res.json({
+      ok: result.sentCount > 0,
+      sentCount: result.sentCount,
+      totalTargets: result.totalTargets,
+      failures: result.failures,
+    });
+  });
+
+  async function filterManagerOrAdminStaffIds(
+    bearerToken: string | undefined,
+    staffIds: string[]
+  ): Promise<string[]> {
+    if (!bearerToken || staffIds.length === 0) return [];
+    const projectId = firebaseConfig.projectId;
+    const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+    const checks = await Promise.allSettled(
+      staffIds.map(async (staffId) => {
+        const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+          projectId
+        )}/databases/${encodeURIComponent(dbId)}/documents/staffProfiles/${encodeURIComponent(staffId)}`;
+        const resp = await fetch(url, {
+          headers: { Authorization: `Bearer ${bearerToken}` },
+          signal: AbortSignal.timeout(4000),
+        });
+        if (!resp.ok) return null;
+        const json = (await resp.json()) as {
+          fields?: {
+            role?: { stringValue?: string };
+            isActive?: { booleanValue?: boolean };
+          };
+        };
+        const isActive = json.fields?.isActive?.booleanValue === true;
+        const role = String(json.fields?.role?.stringValue || 'staff');
+        if (isActive && (role === 'admin' || role === 'manager')) {
+          return staffId;
+        }
+        return null;
+      })
+    );
+    const allowed: string[] = [];
+    for (const res of checks) {
+      if (res.status === 'fulfilled' && res.value) {
+        allowed.push(res.value);
+      }
+    }
+    return allowed;
+  }
+
+  app.post('/api/push/dispatch', requireFirebaseAuth, requireActiveMember, pushLimiter, async (req: AuthedRequest, res: Response) => {
+    const callerUid = req.firebaseClaims!.uid;
+    const callerEmail = req.firebaseClaims!.email.toLowerCase();
+    const isAdminUser = req.memberAccess?.role === 'admin';
+    const isManagerUser = req.memberAccess?.role === 'manager';
+    const isBootstrap = callerEmail === BOOTSTRAP_ADMIN_EMAIL;
+    const canManageAll = isBootstrap || isAdminUser || isManagerUser;
+
+    const rawSenderDeviceId = String(req.body?.senderDeviceId || '').trim().slice(0, 128);
+    const senderDeviceId = /^[a-zA-Z0-9_-]+$/.test(rawSenderDeviceId) ? rawSenderDeviceId : '';
+    const requestedRecipientIds = Array.isArray(req.body?.recipientStaffIds)
+      ? Array.from(
+          new Set(
+            (req.body.recipientStaffIds as unknown[])
+              .map((x) => String(x || '').trim())
+              .filter((x) => x.length > 0 && x.length <= 128 && /^[a-zA-Z0-9_-]+$/.test(x))
+          )
+        ).slice(0, 50)
+      : [];
+    const title = String(req.body?.title || 'HCN Khai Trương')
+      .replace(/[\r\n\t]+/g, ' ')
+      .trim()
+      .slice(0, 200) || 'HCN Khai Trương';
+    const body = String(req.body?.body || 'Bạn có thông báo lịch trình mới.').trim().slice(0, 1000);
+    const rawOpeningId = String(req.body?.openingId || '').trim().slice(0, 128);
+    const openingId = /^[a-zA-Z0-9_-]+$/.test(rawOpeningId) ? rawOpeningId : '';
+    const requiresConfirmation = canManageAll ? Boolean(req.body?.requiresConfirmation) : false;
+
+    if (requestedRecipientIds.length === 0) {
+      res.json({ ok: true, sentCount: 0 });
+      return;
+    }
+
+    const recipientStaffIds = canManageAll
+      ? requestedRecipientIds
+      : await filterManagerOrAdminStaffIds(req.firebaseToken, requestedRecipientIds);
+
+    if (!canManageAll && recipientStaffIds.length === 0) {
+      res.status(403).json({
+        error: 'Nhân viên chỉ được gửi thông báo đẩy phản hồi tới Quản lý hoặc Quản trị viên.',
+      });
+      return;
+    }
+
+    const placeholders = recipientStaffIds.map(() => '?').join(',');
+    const localRows = pushDb
+      .prepare(`SELECT * FROM push_subscriptions WHERE staff_id IN (${placeholders})`)
+      .all(...recipientStaffIds) as StoredSubRow[];
+    const cloudRows = await queryFirestorePushDevices(req.firebaseToken, {
+      callerUid,
+      targetStaffIds: recipientStaffIds,
+      isBootstrap: canManageAll,
+    });
+
+    const mergedRows = mergeUniquePushRows(cloudRows, localRows).filter(
+      (row) => !senderDeviceId || !row.device_id || row.device_id !== senderDeviceId
+    );
+
+    const uniqueSuffix = Date.now().toString(36);
+    const result = await sendPushToSubscriptions(
+      mergedRows,
+      {
+        title,
+        body,
+        openingId,
+        tag: openingId ? `hcn-${openingId}-${uniqueSuffix}` : `hcn-event-${uniqueSuffix}`,
+        requiresConfirmation,
+      },
+      { bearerToken: req.firebaseToken, callerUid, isAdmin: isAdminUser }
+    );
+    res.json({ ok: true, sentCount: result.sentCount });
+  });
+
+  app.post('/api/reminders/sync', requireFirebaseAuth, requireManagerOrAdmin, pushLimiter, (req: AuthedRequest, res: Response) => {
+    const rawItems = Array.isArray(req.body?.openings) ? (req.body.openings as unknown[]).slice(0, 200) : [];
+    const nowIso = new Date().toISOString();
+
+    const upsert = pushDb.prepare(
+      `INSERT INTO reminder_schedules (
+         opening_id, customer_name, location_name, address, start_date, end_date, status,
+         recipient_staff_ids_json, per_date_staff_json, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(opening_id) DO UPDATE SET
+         customer_name = excluded.customer_name,
+         location_name = excluded.location_name,
+         address = excluded.address,
+         start_date = excluded.start_date,
+         end_date = excluded.end_date,
+         status = excluded.status,
+         recipient_staff_ids_json = excluded.recipient_staff_ids_json,
+         per_date_staff_json = excluded.per_date_staff_json,
+         updated_at = excluded.updated_at`
+    );
+
+    const tx = pushDb.transaction(() => {
+      const seenIds: string[] = [];
+      for (const raw of rawItems) {
+        const item = raw as {
+          id?: string;
+          customerName?: string;
+          locationName?: string;
+          address?: string;
+          startDate?: string;
+          endDate?: string;
+          status?: string;
+          recipientStaffIds?: string[];
+          perDateStaff?: Record<string, string[]>;
+        };
+        const id = String(item?.id || '').trim().slice(0, 128);
+        const startDate = String(item?.startDate || '').trim();
+        const endDate = String(item?.endDate || '').trim();
+        if (!id || !/^[a-zA-Z0-9_-]+$/.test(id)) continue;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) continue;
+        const status = item?.status === 'cancelled' ? 'cancelled' : 'active';
+        seenIds.push(id);
+        upsert.run(
+          id,
+          String(item.customerName || '').slice(0, 160),
+          String(item.locationName || '').slice(0, 160),
+          String(item.address || '').slice(0, 400),
+          startDate,
+          endDate,
+          status,
+          JSON.stringify(Array.isArray(item.recipientStaffIds) ? item.recipientStaffIds.slice(0, 100) : []),
+          JSON.stringify(item.perDateStaff && typeof item.perDateStaff === 'object' ? item.perDateStaff : {}),
+          nowIso
+        );
+      }
+
+      if (seenIds.length > 0) {
+        const placeholders = seenIds.map(() => '?').join(',');
+        pushDb
+          .prepare(`DELETE FROM reminder_schedules WHERE opening_id NOT IN (${placeholders})`)
+          .run(...seenIds);
+      } else if (req.body?.replaceAll === true) {
+        pushDb.prepare('DELETE FROM reminder_schedules').run();
+      }
+    });
+
+    tx();
+    void runDaily18ReminderCheck().catch(() => {});
+    res.json({ ok: true, syncedCount: rawItems.length });
+  });
+
+  app.post('/api/reminders/hydrate', requireFirebaseAuth, requireActiveMember, pushLimiter, async (req: AuthedRequest, res: Response) => {
+    const uid = req.firebaseClaims!.uid;
+    const isBootstrap = req.firebaseClaims!.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
+    const role = req.memberAccess?.role || 'staff';
+    const canManageAll = isBootstrap || role === 'admin' || role === 'manager';
+
+    const hydrated = await hydrateRemindersFromCloud(req.firebaseToken!, uid, canManageAll);
+    const checkSummary = await runDaily18ReminderCheck().catch(() => null);
+    res.json({ ok: true, ...hydrated, checkSummary });
+  });
+
+  const handleCronReminders = async (req: Request, res: Response): Promise<void> => {
+    const authResult = verifyCronSecret(req.headers, process.env.CRON_SECRET);
+    if (!authResult.configured) {
+      res.status(503).json({
+        error: 'CRON_SECRET chưa được cấu hình trên máy chủ.',
+      });
+      return;
+    }
+    if (!authResult.authorized) {
+      res.status(401).json({
+        error: 'Xác thực CRON_SECRET không hợp lệ.',
+      });
+      return;
+    }
+
+    const forceRun = req.query?.force === '1';
+    const summary = await runDaily18ReminderCheck({ ignoreHourGate: forceRun });
+    res.json({ ok: true, ...summary });
+  };
+
+  app.get('/api/cron/reminders', pushLimiter, (req: Request, res: Response) => {
+    void handleCronReminders(req, res).catch(() => {
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Không thể chạy kiểm tra nhắc lịch.' });
+      }
+    });
+  });
+
+  app.post('/api/cron/reminders', pushLimiter, (req: Request, res: Response) => {
+    void handleCronReminders(req, res).catch(() => {
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Không thể chạy kiểm tra nhắc lịch.' });
+      }
+    });
+  });
+
+  // --- ONE-TIME LEGACY SQLITE EXPORT (Protected for Bootstrap Admin only) ---
+  app.get('/api/legacy-export', requireFirebaseAuth, (req: AuthedRequest, res: Response) => {
+    if (req.firebaseClaims?.email.toLowerCase() !== BOOTSTRAP_ADMIN_EMAIL) {
+      res.status(403).json({ error: 'Chỉ Quản trị viên hệ thống mới có quyền đọc dữ liệu chuyển đổi.' });
+      return;
+    }
+    res.json(readLegacySqliteSnapshot());
+  });
+
+  // --- GEOCODING & GOOGLE MAPS LINK RESOLVER ---
+  app.get('/api/geocode', requireFirebaseAuth, requireActiveMember, geocodeLimiter, async (req: AuthedRequest, res: Response) => {
+    const latRaw = req.query.lat;
+    const lngRaw = req.query.lng;
+    if (latRaw !== undefined && lngRaw !== undefined) {
+      const lat = Number(latRaw);
+      const lng = Number(lngRaw);
+      if (!isValidCoordPair(lat, lng)) {
+        res.status(400).json({ error: 'Tọa độ không hợp lệ.' });
+        return;
+      }
+      const displayName = await reverseGeocodeCoords(lat, lng);
+      res.json({
+        results: displayName ? [{ displayName, lat, lng }] : [],
+      });
+      return;
+    }
+
+    const q = String(req.query.q || '').trim().slice(0, 250);
+    if (!q || q.length < 2) {
+      res.json({ results: [] });
+      return;
+    }
+
+    try {
+      const results = await geocodeAddressCandidates(q);
+      res.json({ results });
+    } catch {
+      res.status(502).json({ error: 'Lỗi kết nối dịch vụ bản đồ.' });
+    }
+  });
+
+  app.post('/api/resolve-maps-link', requireFirebaseAuth, requireActiveMember, geocodeLimiter, async (req: AuthedRequest, res: Response) => {
+    const rawUrl = String(req.body?.url || '').trim().slice(0, 2000);
+    if (!rawUrl) {
+      res.status(400).json({ error: 'Vui lòng nhập liên kết Google Maps.' });
+      return;
+    }
+
+    if (!isAllowedGoogleMapsUrl(rawUrl)) {
+      res.status(400).json({
+        error: 'Chỉ hỗ trợ liên kết Google Maps chính thức (maps.app.goo.gl, google.com/maps, goo.gl/maps).',
+      });
+      return;
+    }
+
+    const directCoords = parseCoordsFromGoogleMapsUrl(rawUrl);
+    const directQuery = extractPlaceQueryFromGoogleMapsUrl(rawUrl);
+    if (directCoords) {
+      res.json({ ...directCoords, resolvedUrl: rawUrl, suggestedAddress: directQuery || undefined });
+      return;
+    }
+
+    try {
+      const parsed = new URL(rawUrl);
+
+      // If link already wraps a deep link in ?link=..., unwrap ONLY if inner URL is also an allowed Google Maps URL
+      const wrappedLink = parsed.searchParams.get('link');
+      const targetUrl =
+        wrappedLink && isAllowedGoogleMapsUrl(wrappedLink) ? wrappedLink : parsed.toString();
+
+      const { finalUrl, bodyText } = await resolveGoogleMapsSafely(targetUrl);
+
+      const resolvedCoords = parseCoordsFromGoogleMapsUrl(finalUrl);
+      const urlPlaceQuery = extractPlaceQueryFromGoogleMapsUrl(finalUrl);
+      if (resolvedCoords) {
+        res.json({
+          ...resolvedCoords,
+          resolvedUrl: sanitizeSafeHttpUrl(finalUrl, 1000) || rawUrl,
+          suggestedAddress: urlPlaceQuery || undefined,
+        });
+        return;
+      }
+
+      const safeHtmlCoords = extractSafeCoordsFromGoogleMapsHtml(bodyText);
+      const htmlPlaceQuery = urlPlaceQuery || extractPlaceQueryFromHtml(bodyText);
+
+      if (safeHtmlCoords) {
+        res.json({
+          ...safeHtmlCoords,
+          resolvedUrl: sanitizeSafeHttpUrl(finalUrl, 1000) || rawUrl,
+          suggestedAddress: htmlPlaceQuery || undefined,
+        });
+        return;
+      }
+
+      // Fallback: geocode extracted place name & street address from the resolved Google Maps URL/HTML
+      if (htmlPlaceQuery) {
+        const queries = buildVietnameseAddressQueries(htmlPlaceQuery);
+        for (const candidateQuery of queries) {
+          const hits = await geocodeAddressCandidates(candidateQuery);
+          if (hits.length > 0) {
+            res.json({
+              lat: hits[0].lat,
+              lng: hits[0].lng,
+              resolvedUrl: sanitizeSafeHttpUrl(finalUrl, 1000) || rawUrl,
+              suggestedAddress: htmlPlaceQuery,
+            });
+            return;
+          }
+        }
+      }
+
+      res.status(404).json({
+        error:
+          'Không trích xuất được tọa độ từ liên kết này. Bạn có thể bấm Định vị hiện tại hoặc chọn trực tiếp trên bản đồ.',
+      });
+    } catch {
+      res.status(400).json({ error: 'Không thể phân giải liên kết Google Maps.' });
+    }
+  });
+
+  // --- VITE / STATIC SERVING ---
+  if (process.env.NODE_ENV === 'production') {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(
+      express.static(distDir, {
+        setHeaders(res, filePath) {
+          const normalized = filePath.replace(/\\/g, '/');
+          if (
+            normalized.endsWith('/sw.js') ||
+            normalized.endsWith('/manifest.webmanifest') ||
+            normalized.endsWith('/version.json') ||
+            normalized.endsWith('/index.html')
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          } else if (normalized.includes('/assets/')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
+    app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    const vite = await createViteServer({
+      server: { middlewareMode: true, hmr: false, ws: false },
+      appType: 'spa',
+    });
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      const reqPath = req.path || '';
+      if (
+        reqPath === '/' ||
+        reqPath === '/index.html' ||
+        reqPath === '/sw.js' ||
+        reqPath === '/dev-sw.js' ||
+        reqPath === '/version.json' ||
+        reqPath.endsWith('.webmanifest')
+      ) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
+      }
+      next();
+    });
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result) return next();
+        const patched = result.code
+          .replaceAll('await wsTransport.connect(handlers);', 'return;')
+          .replaceAll('await wsTransport.disconnect();', 'return;')
+          .replaceAll('wsTransport.send(data);', 'return;');
+        res.setHeader('Content-Type', 'application/javascript');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(patched);
+      } catch {
+        next();
+      }
+    });
+    app.use(vite.middlewares);
+  }
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

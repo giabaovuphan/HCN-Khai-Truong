@@ -1,0 +1,902 @@
+{
+  "entities": {
+    "AdminGrant": {
+      "title": "AdminGrant",
+      "description": "Maps a verified Firebase Auth UID to Administrator privileges.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "createdBy", "createdAt"]
+    },
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Authoritative RBAC membership record binding a Firebase Auth UID to an internal staff profile and role.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "staffId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "manager", "staff"]
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "inviteId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "staffId", "role", "isActive", "inviteId", "createdAt", "updatedAt"]
+    },
+    "StaffProfile": {
+      "title": "StaffProfile",
+      "description": "Non-PII staff directory entry displayed on the scheduling timeline.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "internalName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9._-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "manager", "staff"]
+        },
+        "department": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "linkedUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "teamUids": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "internalName",
+        "username",
+        "role",
+        "department",
+        "isActive",
+        "linkedUid",
+        "teamUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StaffPrivateInfo": {
+      "title": "StaffPrivateInfo",
+      "description": "PII-isolated private contact record (phone and linked Google email) restricted to Admins and the profile owner.",
+      "type": "object",
+      "properties": {
+        "staffId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "linkedUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["staffId", "phone", "email", "linkedUid", "updatedAt"]
+    },
+    "EmailInvite": {
+      "title": "EmailInvite",
+      "description": "Admin-issued Google email link pre-authorizing a team member to claim their staff profile and role.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "staffId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "manager", "staff"]
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "email", "staffId", "role", "createdBy", "createdAt"]
+    },
+    "JoinRequest": {
+      "title": "JoinRequest",
+      "description": "Signed-in Google account awaiting Admin linking to an internal staff profile.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "linked"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "phone", "note", "status", "createdAt", "updatedAt"]
+    },
+    "OpeningEvent": {
+      "title": "OpeningEvent",
+      "description": "Grand opening event location, schedule window, and status.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "locationName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "address": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "lat": {
+          "type": "number"
+        },
+        "lng": {
+          "type": "number"
+        },
+        "mapsUrl": {
+          "type": "string",
+          "maxLength": 1000,
+          "pattern": "^(|https?://.*)$"
+        },
+        "startDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "endDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "cancelled"]
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teamUids": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "customerName",
+        "locationName",
+        "address",
+        "lat",
+        "lng",
+        "mapsUrl",
+        "startDate",
+        "endDate",
+        "notes",
+        "status",
+        "createdBy",
+        "createdByUid",
+        "teamUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Assignment": {
+      "title": "Assignment",
+      "description": "Per-staff, per-date, per-session grand opening shift assignment and confirmation state.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "openingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "assigneeUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "workDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "session": {
+          "type": "string",
+          "enum": ["morning", "afternoon", "evening", "full_day"]
+        },
+        "confirmationStatus": {
+          "type": "string",
+          "enum": ["pending", "confirmed", "busy"]
+        },
+        "busyNote": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "teamUids": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "openingId",
+        "userId",
+        "assigneeUid",
+        "workDate",
+        "session",
+        "confirmationStatus",
+        "busyNote",
+        "teamUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "Real-time notification for assignment updates, reminders, and staff confirmations.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recipientUserId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recipientUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "actorUserId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "openingId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "type": {
+          "type": "string",
+          "enum": ["assigned", "updated", "cancelled", "confirmation_requested", "staff_response"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "requiresConfirmation": {
+          "type": "boolean"
+        },
+        "isRead": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "recipientUserId",
+        "recipientUid",
+        "actorUserId",
+        "actorUid",
+        "openingId",
+        "type",
+        "title",
+        "message",
+        "requiresConfirmation",
+        "isRead",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AppMeta": {
+      "title": "AppMeta",
+      "description": "Metadata document tracking initial legacy database migration status.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "migratedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "usersCount": {
+          "type": "number"
+        },
+        "openingsCount": {
+          "type": "number"
+        },
+        "assignmentsCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "migratedBy",
+        "usersCount",
+        "openingsCount",
+        "assignmentsCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserNotificationPrefs": {
+      "title": "UserNotificationPrefs",
+      "description": "Per-user background push notification and 1-day-before 18:00 reminder preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "staffId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pushEnabled": {
+          "type": "boolean"
+        },
+        "reminderBeforeDay": {
+          "type": "boolean"
+        },
+        "reminderHour": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "staffId", "pushEnabled", "reminderBeforeDay", "reminderHour", "updatedAt"]
+    },
+    "PushDevice": {
+      "title": "PushDevice",
+      "description": "Cloud-persisted Web Push subscription record for a verified user's device so background notifications survive server restarts.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "staffId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "endpoint": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 1000,
+          "pattern": "^https://.*$"
+        },
+        "p256dh": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "auth": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "reminderBeforeDay": {
+          "type": "boolean"
+        },
+        "teamUids": {
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "uid",
+        "staffId",
+        "deviceId",
+        "endpoint",
+        "p256dh",
+        "auth",
+        "reminderBeforeDay",
+        "teamUids",
+        "updatedAt"
+      ]
+    },
+    "StaffDayOff": {
+      "title": "StaffDayOff",
+      "description": "User-reported or manager-entered day-off schedule per date and session.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workDate": {
+          "type": "string",
+          "format": "date"
+        },
+        "session": {
+          "type": "string",
+          "enum": ["morning", "afternoon", "evening", "full_day"]
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdByUserId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teamUids": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "workDate",
+        "session",
+        "reason",
+        "createdByUserId",
+        "createdByUid",
+        "teamUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReminderSchedule": {
+      "title": "ReminderSchedule",
+      "description": "Cloud-backed 18:00 reminder snapshot synced from active grand openings so reminder checks survive server restarts.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "openingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customerName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "locationName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "startDate": {
+          "type": "string",
+          "format": "date"
+        },
+        "endDate": {
+          "type": "string",
+          "format": "date"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "cancelled"]
+        },
+        "recipientStaffIds": {
+          "type": "array"
+        },
+        "perDateStaff": {
+          "type": "object"
+        },
+        "teamUids": {
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "openingId",
+        "customerName",
+        "locationName",
+        "address",
+        "startDate",
+        "endDate",
+        "status",
+        "recipientStaffIds",
+        "perDateStaff",
+        "teamUids",
+        "updatedAt"
+      ]
+    },
+    "SentReminder": {
+      "title": "SentReminder",
+      "description": "Idempotency ledger recording sent 18:00 reminders per opening, workDate, and staffId.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "openingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workDate": {
+          "type": "string",
+          "format": "date"
+        },
+        "staffId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teamUids": {
+          "type": "array"
+        },
+        "sentAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "openingId", "workDate", "staffId", "teamUids", "sentAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": {
+        "$ref": "#/entities/AdminGrant"
+      },
+      "description": "Trusted Admin UID markers."
+    },
+    "/members/{uid}": {
+      "schema": {
+        "$ref": "#/entities/TeamMember"
+      },
+      "description": "Active team member RBAC mappings by Firebase Auth UID."
+    },
+    "/staffProfiles/{staffId}": {
+      "schema": {
+        "$ref": "#/entities/StaffProfile"
+      },
+      "description": "Non-PII staff directory visible to active team members."
+    },
+    "/staffPrivate/{staffId}": {
+      "schema": {
+        "$ref": "#/entities/StaffPrivateInfo"
+      },
+      "description": "Isolated PII (phone, email) readable only by Admins or the owning staff member."
+    },
+    "/emailInvites/{inviteId}": {
+      "schema": {
+        "$ref": "#/entities/EmailInvite"
+      },
+      "description": "Admin-created email invites for linking Google accounts to internal staff profiles."
+    },
+    "/joinRequests/{uid}": {
+      "schema": {
+        "$ref": "#/entities/JoinRequest"
+      },
+      "description": "Google user requests awaiting Admin account linking."
+    },
+    "/openings/{openingId}": {
+      "schema": {
+        "$ref": "#/entities/OpeningEvent"
+      },
+      "description": "Grand opening events and locations."
+    },
+    "/assignments/{assignmentId}": {
+      "schema": {
+        "$ref": "#/entities/Assignment"
+      },
+      "description": "Staff shift assignments linked to openings and staff profiles."
+    },
+    "/notifications/{notifId}": {
+      "schema": {
+        "$ref": "#/entities/AppNotification"
+      },
+      "description": "Per-recipient real-time notifications."
+    },
+    "/appMeta/{metaId}": {
+      "schema": {
+        "$ref": "#/entities/AppMeta"
+      },
+      "description": "One-time migration state marker."
+    },
+    "/userNotificationPrefs/{uid}": {
+      "schema": {
+        "$ref": "#/entities/UserNotificationPrefs"
+      },
+      "description": "Per-user push notification and 18:00 reminder preferences."
+    },
+    "/pushDevices/{deviceDocId}": {
+      "schema": {
+        "$ref": "#/entities/PushDevice"
+      },
+      "description": "Web Push subscriptions synced per device so closed-app push survives server restarts."
+    },
+    "/staffDayOffs/{dayOffId}": {
+      "schema": {
+        "$ref": "#/entities/StaffDayOff"
+      },
+      "description": "Staff day-off schedules reported by staff or entered by managers."
+    },
+    "/reminderSchedules/{openingId}": {
+      "schema": {
+        "$ref": "#/entities/ReminderSchedule"
+      },
+      "description": "Cloud-persisted 18:00 daily reminder schedules synced from active openings."
+    },
+    "/sentReminders/{reminderKey}": {
+      "schema": {
+        "$ref": "#/entities/SentReminder"
+      },
+      "description": "Sent 18:00 reminder deduplication records."
+    }
+  }
+}

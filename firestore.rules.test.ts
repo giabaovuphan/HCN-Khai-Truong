@@ -1,0 +1,192 @@
+/**
+ * Security Rules TDD Specification (Dirty Dozen Verification Matrix)
+ * Verifies all 12 adversarial payloads against the Eight Pillars in firestore.rules.
+ */
+import type { RulesTestEnvironment } from '@firebase/rules-unit-testing';
+import { assertFails } from '@firebase/rules-unit-testing';
+import { doc, getDoc, getDocs, collection, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
+
+export async function runDirtyDozenChecks(testEnv: RulesTestEnvironment) {
+  // 1. Unverified Email Admin Spoof
+  const spoofedAdminDb = testEnv
+    .authenticatedContext('spoof_uid', { email: 'giabao.vuphan@gmail.com', email_verified: false })
+    .firestore();
+  await assertFails(getDoc(doc(spoofedAdminDb, 'staffProfiles', 'usr_admin_1')));
+
+  // 2. Self-Admin Escalation
+  const staffDb = testEnv
+    .authenticatedContext('staff_uid_1', { email: 'staff1@example.com', email_verified: true })
+    .firestore();
+  await assertFails(
+    setDoc(doc(staffDb, 'admins', 'staff_uid_1'), {
+      uid: 'staff_uid_1',
+      createdBy: 'staff_uid_1',
+      createdAt: serverTimestamp(),
+    })
+  );
+
+  // 3. Shadow Field Injection on Opening
+  const mgrDb = testEnv
+    .authenticatedContext('mgr_uid_1', { email: 'mgr1@example.com', email_verified: true })
+    .firestore();
+  await assertFails(
+    setDoc(doc(mgrDb, 'openings', 'op_shadow_test'), {
+      id: 'op_shadow_test',
+      customerName: 'Test',
+      locationName: 'Test Loc',
+      address: '123 Street',
+      lat: null,
+      lng: null,
+      mapsUrl: '',
+      startDate: '2026-11-20',
+      endDate: '2026-11-20',
+      notes: '',
+      status: 'active',
+      createdBy: 'usr_mgr_1',
+      createdByUid: 'mgr_uid_1',
+      teamUids: ['mgr_uid_1'],
+      isApproved: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 4. PII Scrape on Staff Private Info
+  await assertFails(getDoc(doc(staffDb, 'staffPrivate', 'usr_mgr_1')));
+
+  // 5. Blanket List Query by External User
+  const strangerDb = testEnv
+    .authenticatedContext('stranger_uid', { email: 'stranger@example.com', email_verified: true })
+    .firestore();
+  await assertFails(getDocs(collection(strangerDb, 'openings')));
+
+  // 6. Privilege Escalation via Member Claim
+  await assertFails(
+    setDoc(doc(staffDb, 'members', 'staff_uid_1'), {
+      uid: 'staff_uid_1',
+      staffId: 'usr_admin_1',
+      role: 'admin',
+      isActive: true,
+      inviteId: 'fake_invite',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 7. Staff Mutating Shift Date/Session
+  await assertFails(
+    updateDoc(doc(staffDb, 'assignments', 'asg_1'), {
+      workDate: '2026-12-31',
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 8. Notification Forgery (actorUid Spoof)
+  await assertFails(
+    setDoc(doc(staffDb, 'notifications', 'ntf_forged'), {
+      id: 'ntf_forged',
+      recipientUserId: 'usr_mgr_1',
+      recipientUid: 'mgr_uid_1',
+      actorUserId: 'usr_admin_1',
+      actorUid: 'mgr_uid_1',
+      openingId: '',
+      type: 'assigned',
+      title: 'Forged',
+      message: 'Forged message',
+      requiresConfirmation: false,
+      isRead: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 9. Orphaned Assignment Creation
+  await assertFails(
+    setDoc(doc(mgrDb, 'assignments', 'asg_orphan'), {
+      id: 'asg_orphan',
+      openingId: 'op_does_not_exist',
+      userId: 'usr_stf_1',
+      assigneeUid: 'staff_uid_1',
+      workDate: '2026-11-20',
+      session: 'full_day',
+      confirmationStatus: 'pending',
+      busyNote: '',
+      teamUids: ['mgr_uid_1'],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 10. Cancelled Opening Tampering
+  await assertFails(
+    updateDoc(doc(mgrDb, 'openings', 'op_cancelled_1'), {
+      notes: 'Tampered after cancel',
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 11. Timestamp Forgery & Immutable Field Mutation
+  await assertFails(
+    updateDoc(doc(mgrDb, 'openings', 'op_winmart_td'), {
+      notes: 'Backdated',
+      updatedAt: new Date('2020-01-01T00:00:00Z'),
+    })
+  );
+
+  // 12. Resource Exhaustion / ID Poisoning
+  await assertFails(
+    setDoc(doc(mgrDb, 'openings', 'x'.repeat(160)), {
+      id: 'x'.repeat(160),
+    })
+  );
+
+  // 13. Dangerous mapsUrl Scheme Rejection (XSS)
+  await assertFails(
+    setDoc(doc(mgrDb, 'openings', 'op_xss_maps'), {
+      id: 'op_xss_maps',
+      customerName: 'Test XSS',
+      locationName: 'Test Loc',
+      address: '123 Street',
+      lat: null,
+      lng: null,
+      mapsUrl: 'javascript:alert(1)',
+      startDate: '2026-11-20',
+      endDate: '2026-11-20',
+      notes: '',
+      status: 'active',
+      createdBy: 'usr_mgr_1',
+      createdByUid: 'mgr_uid_1',
+      teamUids: ['mgr_uid_1'],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 14. Staff Notification Type Spoofing
+  await assertFails(
+    setDoc(doc(staffDb, 'notifications', 'ntf_spoof_type'), {
+      id: 'ntf_spoof_type',
+      recipientUserId: 'usr_mgr_1',
+      recipientUid: 'mgr_uid_1',
+      actorUserId: 'usr_stf_1',
+      actorUid: 'staff_uid_1',
+      openingId: 'op_winmart_td',
+      type: 'assigned',
+      title: 'Fake Assignment',
+      message: 'Spoofed manager alert',
+      requiresConfirmation: true,
+      isRead: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 15. Staff Mutating Assignment on Cancelled Opening
+  await assertFails(
+    updateDoc(doc(staffDb, 'assignments', 'asg_on_cancelled_op'), {
+      confirmationStatus: 'confirmed',
+      busyNote: '',
+      updatedAt: serverTimestamp(),
+    })
+  );
+}

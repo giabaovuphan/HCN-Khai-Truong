@@ -1,0 +1,2626 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildGanttLanesForUser,
+  buildReminderSchedulePayload,
+  collectDayOffConflicts,
+  collectSubmissionConflicts,
+  computeConflicts,
+  computeScheduleOverviewStats,
+  enumerateDates,
+  evaluateStaffSchedulingStatus,
+  filterAvailableMapOpenings,
+  filterScheduleForDisplayAndExport,
+  formatDateRunsSummary,
+  getGoogleMapsOpenUrl,
+  getOpeningEffectiveDates,
+  getVisibleDatesForScale,
+  getWeekStartMonday,
+  getUpcomingActiveAssignmentsForUser,
+  groupContiguousDateRuns,
+  isOpeningAvailableOnOrAfter,
+  isOpeningUnfinishedOnOrAfter,
+  planDayOffSingleUpdate,
+  planDayOffUpsert,
+  resolveAssignmentsToRespond,
+  resolveOpeningUpdatePlan,
+  scopeSnapshotForRole,
+  sessionsOverlap,
+  sortUniqueDates,
+  syncPerDaySessionsMap,
+  toggleDayOffSession,
+} from '../src/utils/scheduleUtils.ts';
+import { computeVirtualWindow } from '../src/utils/virtualScroll.ts';
+import {
+  isAllowedGoogleMapsUrl,
+  isPrivateOrReservedIp,
+  neutralizeSpreadsheetCell,
+  sanitizeSafeHttpUrl,
+} from '../src/lib/securityUtils.ts';
+import {
+  boundTeamUids,
+  clampCoord,
+  clampString,
+  resolveDayOffTeamUids,
+  resolveUserAccessSyncPlan,
+  sanitizeId,
+  validateUsername,
+} from '../src/lib/firestoreValidation.ts';
+import {
+  getVibrationPattern,
+  normalizeDeviceNotificationPrefs,
+  resolveNotificationTone,
+} from '../src/utils/notificationSound.ts';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  detectIOSPushEnvironment,
+  isSubscriptionKeyMatching,
+  urlBase64ToUint8Array,
+} from '../src/lib/pushDevice.ts';
+import { normalizeVapidSubject } from '../src/server/pushConfig.ts';
+import {
+  bumpSemVer,
+  classifyReleaseImpact,
+  formatAppVersionTag,
+  isRemoteVersionNewer,
+  parseSemVerParts,
+  resolveNextAppVersion,
+  SEMVER_REGEX,
+  serializeAutoReloadAttempt,
+  shouldAutoReloadForVersion,
+} from '../src/shared/appVersion.ts';
+import {
+  getNextThemePreference,
+  normalizeThemePreference,
+  resolveEffectiveTheme,
+  themePreferenceLabel,
+} from '../src/utils/themePreference.ts';
+import {
+  buildOnboardingStepsForRole,
+  clearOnboardingTipsSeen,
+  getOnboardingStorageKey,
+  getOnboardingTipsSeenAt,
+  hasSeenOnboardingTips,
+  markOnboardingTipsSeen,
+  ONBOARDING_TIPS_STORAGE_PREFIX,
+  onboardingRoleLabel,
+  resolveOnboardingRoleGroup,
+} from '../src/utils/onboardingTips.ts';
+import { extractCronSecretFromHeaders, verifyCronSecret } from '../src/server/cronAuth.ts';
+import {
+  clusterMapPoints,
+  computeSpiderfyPositions,
+  projectLatLngToWorldPx,
+  unprojectWorldPxToLatLng,
+} from '../src/utils/mapClustering.ts';
+import {
+  mapAssignmentDoc,
+  mapOpeningDoc,
+  normalizeStaffScheduleEntries,
+  sortOpeningsList,
+} from '../src/lib/firestoreSyncMappers.ts';
+import type { Assignment, OpeningEvent, StaffDayOff, UserProfile } from '../src/shared/types.ts';
+
+function makeUser(id: string, name: string): UserProfile {
+  return {
+    id,
+    internalName: name,
+    username: id,
+    role: 'staff',
+    phone: '',
+    department: 'Khai trương',
+    isActive: true,
+    createdAt: '2026-01-01T00:00:00Z',
+  };
+}
+
+function makeOpening(overrides: Partial<OpeningEvent> & { id: string }): OpeningEvent {
+  return {
+    customerName: 'WinMart+',
+    locationName: 'Chi nhánh Test',
+    address: '123 Nguyễn Trãi, TP.HCM',
+    lat: 10.77,
+    lng: 106.69,
+    mapsUrl: 'https://maps.google.com/?q=10.77,106.69',
+    startDate: '2026-11-20',
+    endDate: '2026-11-22',
+    notes: '',
+    status: 'active',
+    createdBy: 'usr_admin_1',
+    createdAt: '2026-11-01T00:00:00Z',
+    updatedAt: '2026-11-01T00:00:00Z',
+    ...overrides,
+  };
+}
+
+function makeAssignment(overrides: Partial<Assignment> & { id: string; openingId: string; userId: string }): Assignment {
+  return {
+    workDate: '2026-11-20',
+    session: 'full_day',
+    confirmationStatus: 'pending',
+    busyNote: '',
+    updatedAt: '2026-11-01T00:00:00Z',
+    ...overrides,
+  };
+}
+
+test('enumerateDates: handles valid, inverted, and malformed/NaN inputs safely', () => {
+  assert.deepEqual(enumerateDates('2026-11-20', '2026-11-22'), [
+    '2026-11-20',
+    '2026-11-21',
+    '2026-11-22',
+  ]);
+  assert.deepEqual(enumerateDates('2026-11-25', '2026-11-20'), []);
+  assert.deepEqual(enumerateDates('invalid-date', '2026-11-20'), []);
+  assert.deepEqual(enumerateDates('2026-11-20', 'bad'), []);
+  assert.deepEqual(enumerateDates('', ''), []);
+});
+
+test('getWeekStartMonday & getVisibleDatesForScale: computes 7-day week + (-3/+4) pan buffer & leap-year Feb', () => {
+  // 2026-11-22 is a Sunday -> Monday should still be 2026-11-16
+  assert.equal(getWeekStartMonday('2026-11-22'), '2026-11-16');
+
+  // Week scale returns 14 consecutive days: -3 days before anchor, 7 days starting at anchor, +4 days after
+  const week = getVisibleDatesForScale('2026-11-20', 'week');
+  assert.equal(week.length, 14);
+  assert.equal(week[0], '2026-11-17'); // -3 days before 2026-11-20
+  assert.equal(week[3], '2026-11-20'); // anchor date (start of 7-day focus window)
+  assert.equal(week[9], '2026-11-26'); // 7th day of focus window
+  assert.equal(week[13], '2026-11-30'); // +4 days after the 7-day window
+
+  // Leap year February 2024 stays strictly within the current month (29 days)
+  const feb2024 = getVisibleDatesForScale('2024-02-15', 'month');
+  assert.equal(feb2024.length, 29);
+  assert.equal(feb2024[0], '2024-02-01');
+  assert.equal(feb2024[28], '2024-02-29');
+});
+
+test('sessionsOverlap: enforces session-aware overlap matrix', () => {
+  assert.equal(sessionsOverlap('morning', 'afternoon'), false);
+  assert.equal(sessionsOverlap('morning', 'evening'), false);
+  assert.equal(sessionsOverlap('afternoon', 'evening'), false);
+
+  assert.equal(sessionsOverlap('morning', 'morning'), true);
+  assert.equal(sessionsOverlap('afternoon', 'afternoon'), true);
+  assert.equal(sessionsOverlap('evening', 'evening'), true);
+
+  assert.equal(sessionsOverlap('full_day', 'morning'), true);
+  assert.equal(sessionsOverlap('afternoon', 'full_day'), true);
+  assert.equal(sessionsOverlap('full_day', 'full_day'), true);
+});
+
+test('computeConflicts: detects cross-opening overlaps while ignoring same-opening & cancelled', () => {
+  const users = [makeUser('u1', 'Nguyễn Văn A')];
+  const openings = [
+    makeOpening({ id: 'op1', status: 'active' }),
+    makeOpening({ id: 'op2', status: 'active' }),
+    makeOpening({ id: 'op_cancelled', status: 'cancelled' }),
+  ];
+
+  const assignments: Assignment[] = [
+    // Same opening split shifts should NOT conflict
+    makeAssignment({ id: 'a1', openingId: 'op1', userId: 'u1', workDate: '2026-11-20', session: 'morning' }),
+    makeAssignment({ id: 'a2', openingId: 'op1', userId: 'u1', workDate: '2026-11-20', session: 'afternoon' }),
+    // Different opening on afternoon -> NOT conflicting with morning, wait: it DOES conflict with a2 (afternoon)!
+    makeAssignment({ id: 'a3', openingId: 'op2', userId: 'u1', workDate: '2026-11-20', session: 'afternoon' }),
+    // Cancelled opening should NEVER trigger conflicts
+    makeAssignment({ id: 'a4', openingId: 'op_cancelled', userId: 'u1', workDate: '2026-11-20', session: 'full_day' }),
+    // Distinct non-overlapping sessions across different openings on 2026-11-21
+    makeAssignment({ id: 'a5', openingId: 'op1', userId: 'u1', workDate: '2026-11-21', session: 'morning' }),
+    makeAssignment({ id: 'a6', openingId: 'op2', userId: 'u1', workDate: '2026-11-21', session: 'evening' }),
+  ];
+
+  const result = computeConflicts(assignments, openings, users);
+  assert.equal(result.conflicts.length, 1);
+  assert.equal(result.conflicts[0].workDate, '2026-11-20');
+  assert.equal(result.conflictedAssignmentIds.has('a2'), true);
+  assert.equal(result.conflictedAssignmentIds.has('a3'), true);
+  assert.equal(result.conflictedAssignmentIds.has('a4'), false);
+  assert.equal(result.conflictedAssignmentIds.has('a5'), false);
+});
+
+test('buildGanttLanesForUser: groups contiguous runs, stacks overlaps, respects showCancelled', () => {
+  const visibleDates = ['2026-11-20', '2026-11-21', '2026-11-22', '2026-11-23'];
+  const openings = [
+    makeOpening({ id: 'op1', status: 'active' }),
+    makeOpening({ id: 'op2', status: 'active' }),
+    makeOpening({ id: 'op3', status: 'cancelled' }),
+  ];
+  const assignments = [
+    makeAssignment({ id: '1', openingId: 'op1', userId: 'u1', workDate: '2026-11-20', session: 'morning', confirmationStatus: 'confirmed' }),
+    makeAssignment({ id: '2', openingId: 'op1', userId: 'u1', workDate: '2026-11-21', session: 'morning', confirmationStatus: 'confirmed' }),
+    // Gap on 2026-11-22 -> second segment on 2026-11-23
+    makeAssignment({ id: '3', openingId: 'op1', userId: 'u1', workDate: '2026-11-23', session: 'morning', confirmationStatus: 'pending' }),
+    // Overlapping op2 on 2026-11-20 -> lane 1
+    makeAssignment({ id: '4', openingId: 'op2', userId: 'u1', workDate: '2026-11-20', session: 'evening', confirmationStatus: 'busy' }),
+    // Cancelled op3
+    makeAssignment({ id: '5', openingId: 'op3', userId: 'u1', workDate: '2026-11-22', session: 'full_day' }),
+  ];
+
+  const hiddenCancelled = buildGanttLanesForUser('u1', visibleDates, assignments, openings, new Set(), false);
+  assert.equal(hiddenCancelled.bars.length, 3);
+  assert.equal(hiddenCancelled.laneCount, 2);
+
+  const shownCancelled = buildGanttLanesForUser('u1', visibleDates, assignments, openings, new Set(), true);
+  assert.equal(shownCancelled.bars.length, 4);
+});
+
+test('XSS URL prevention: sanitizeSafeHttpUrl & getGoogleMapsOpenUrl block javascript:/data: URIs', () => {
+  assert.equal(sanitizeSafeHttpUrl('javascript:alert(1)'), '');
+  assert.equal(sanitizeSafeHttpUrl('  JaVaScRiPt:alert(document.cookie) '), '');
+  assert.equal(sanitizeSafeHttpUrl('data:text/html,<script>alert(1)</script>'), '');
+  assert.equal(sanitizeSafeHttpUrl('vbscript:msgbox(1)'), '');
+  assert.equal(sanitizeSafeHttpUrl('https://maps.app.goo.gl/abc123'), 'https://maps.app.goo.gl/abc123');
+
+  const safeFallback = getGoogleMapsOpenUrl({
+    lat: null,
+    lng: null,
+    address: '123 Lê Lợi, Q1',
+    mapsUrl: 'javascript:alert(1)',
+  });
+  assert.equal(safeFallback.startsWith('https://www.google.com/maps/search/?api=1&query='), true);
+  assert.equal(safeFallback.includes('javascript:'), false);
+});
+
+test('Spreadsheet formula injection prevention: neutralizeSpreadsheetCell prefixes dangerous formulas', () => {
+  assert.equal(neutralizeSpreadsheetCell('=CMD("calc")'), '\'=CMD("calc")');
+  assert.equal(neutralizeSpreadsheetCell('+1+1'), '\'+1+1');
+  assert.equal(neutralizeSpreadsheetCell('-2+3'), '\'-2+3');
+  assert.equal(neutralizeSpreadsheetCell('@SUM(A1:A2)'), '\'@SUM(A1:A2)');
+  assert.equal(neutralizeSpreadsheetCell('  =HYPERLINK("http://evil")'), '\'  =HYPERLINK("http://evil")');
+  assert.equal(neutralizeSpreadsheetCell('\t=1+1'), '\'\t=1+1');
+  assert.equal(neutralizeSpreadsheetCell('WinMart+ Quận 1'), 'WinMart+ Quận 1');
+  assert.equal(neutralizeSpreadsheetCell(42), 42);
+  assert.equal(neutralizeSpreadsheetCell(true), true);
+});
+
+test('SSRF guards: isPrivateOrReservedIp & isAllowedGoogleMapsUrl block internal targets', () => {
+  // Private / metadata IPs blocked
+  assert.equal(isPrivateOrReservedIp('127.0.0.1'), true);
+  assert.equal(isPrivateOrReservedIp('10.0.0.5'), true);
+  assert.equal(isPrivateOrReservedIp('172.16.0.1'), true);
+  assert.equal(isPrivateOrReservedIp('192.168.1.1'), true);
+  assert.equal(isPrivateOrReservedIp('169.254.169.254'), true);
+  assert.equal(isPrivateOrReservedIp('::1'), true);
+  assert.equal(isPrivateOrReservedIp('::ffff:127.0.0.1'), true);
+  assert.equal(isPrivateOrReservedIp('::ffff:169.254.169.254'), true);
+  assert.equal(isPrivateOrReservedIp('fe80::1'), true);
+  // Public IP allowed
+  assert.equal(isPrivateOrReservedIp('8.8.8.8'), false);
+  assert.equal(isPrivateOrReservedIp('142.250.190.46'), false);
+
+  // Google Maps SSRF domain allowlist
+  assert.equal(isAllowedGoogleMapsUrl('https://maps.app.goo.gl/xyz123'), true);
+  assert.equal(isAllowedGoogleMapsUrl('https://www.google.com/maps/place/Hanoi'), true);
+  assert.equal(isAllowedGoogleMapsUrl('https://maps.google.com/?q=10.77,106.69'), true);
+  assert.equal(isAllowedGoogleMapsUrl('https://goo.gl/maps/abc'), true);
+
+  assert.equal(isAllowedGoogleMapsUrl('http://127.0.0.1:3000/api/push/status'), false);
+  assert.equal(isAllowedGoogleMapsUrl('http://169.254.169.254/latest/meta-data/'), false);
+  assert.equal(isAllowedGoogleMapsUrl('http://localhost/admin'), false);
+  assert.equal(isAllowedGoogleMapsUrl('https://google.com.evil.com/maps'), false);
+  assert.equal(isAllowedGoogleMapsUrl('https://user:pass@www.google.com/maps'), false);
+  assert.equal(isAllowedGoogleMapsUrl('javascript:alert(1)'), false);
+});
+
+test('Firestore validation helpers: boundTeamUids, clampCoord, sanitizeId, validateUsername', () => {
+  assert.equal(clampCoord('10.12345678', -90, 90), 10.123457);
+  assert.equal(clampCoord('999', -90, 90), null);
+  assert.equal(clampCoord('', -90, 90), null);
+  assert.equal(sanitizeId('op valid/1', 'op'), 'op_valid_1');
+  assert.equal(validateUsername('  Admin_01 '), 'admin_01');
+  assert.throws(() => validateUsername('ab'));
+  assert.equal(boundTeamUids(['u1', 'bad id!', 'u1', 'u2']).length, 2);
+});
+
+test('resolveOpeningUpdatePlan: preserves confirmed/busy statuses when only non-time details change', () => {
+  const existingOpening = makeOpening({ id: 'op1', customerName: 'Khách A', locationName: 'Điểm A', notes: 'Cũ' });
+  const nextOpening = makeOpening({
+    id: 'op1',
+    customerName: 'Khách A Mới',
+    locationName: 'Điểm A2',
+    address: '456 Hai Bà Trưng, Q1',
+    lat: 10.78,
+    lng: 106.7,
+    mapsUrl: 'https://maps.google.com/?q=10.78,106.7',
+    notes: 'Ghi chú mới',
+  });
+
+  const oldAssignments: Assignment[] = [
+    makeAssignment({
+      id: 'asg_1',
+      openingId: 'op1',
+      userId: 'u1',
+      workDate: '2026-11-20',
+      session: 'morning',
+      confirmationStatus: 'confirmed',
+    }),
+    makeAssignment({
+      id: 'asg_2',
+      openingId: 'op1',
+      userId: 'u2',
+      workDate: '2026-11-20',
+      session: 'afternoon',
+      confirmationStatus: 'busy',
+      busyNote: 'Bận lịch khác',
+    }),
+  ];
+
+  let seq = 0;
+  const plan = resolveOpeningUpdatePlan(
+    existingOpening,
+    nextOpening,
+    oldAssignments,
+    [
+      { userId: 'u1', workDate: '2026-11-20', session: 'morning' },
+      { userId: 'u2', workDate: '2026-11-20', session: 'afternoon' },
+    ],
+    () => `asg_new_${++seq}`
+  );
+
+  assert.equal(plan.nonTimeContentChanged, true);
+  assert.equal(plan.withdrawnUserIds.length, 0);
+  assert.equal(plan.assignments[0].id, 'asg_1');
+  assert.equal(plan.assignments[0].confirmationStatus, 'confirmed');
+  assert.equal(plan.assignments[1].id, 'asg_2');
+  assert.equal(plan.assignments[1].confirmationStatus, 'busy');
+  assert.equal(plan.assignments[1].busyNote, 'Bận lịch khác');
+
+  assert.equal(plan.userUpdates.length, 2);
+  for (const upd of plan.userUpdates) {
+    assert.equal(upd.kind, 'info_updated');
+    assert.equal(upd.requiresConfirmation, false);
+  }
+});
+
+test('resolveOpeningUpdatePlan: requires re-confirmation only when schedule time changes or staff are newly assigned', () => {
+  const existingOpening = makeOpening({ id: 'op1' });
+  const nextOpening = makeOpening({ id: 'op1', endDate: '2026-11-23' });
+
+  const oldAssignments: Assignment[] = [
+    // u1 moves from 2026-11-20 morning to 2026-11-21 morning -> moved slot resets to pending
+    makeAssignment({
+      id: 'asg_u1',
+      openingId: 'op1',
+      userId: 'u1',
+      workDate: '2026-11-20',
+      session: 'morning',
+      confirmationStatus: 'confirmed',
+    }),
+    // u2 has two confirmed shifts, one removed -> remaining stays confirmed, requiresConfirmation: false
+    makeAssignment({
+      id: 'asg_u2_a',
+      openingId: 'op1',
+      userId: 'u2',
+      workDate: '2026-11-20',
+      session: 'full_day',
+      confirmationStatus: 'confirmed',
+    }),
+    makeAssignment({
+      id: 'asg_u2_b',
+      openingId: 'op1',
+      userId: 'u2',
+      workDate: '2026-11-21',
+      session: 'full_day',
+      confirmationStatus: 'confirmed',
+    }),
+    // u3 withdrawn completely
+    makeAssignment({
+      id: 'asg_u3',
+      openingId: 'op1',
+      userId: 'u3',
+      workDate: '2026-11-22',
+      session: 'evening',
+      confirmationStatus: 'confirmed',
+    }),
+  ];
+
+  let seq = 0;
+  const plan = resolveOpeningUpdatePlan(
+    existingOpening,
+    nextOpening,
+    oldAssignments,
+    [
+      { userId: 'u1', workDate: '2026-11-21', session: 'morning' },
+      { userId: 'u2', workDate: '2026-11-20', session: 'full_day' },
+      { userId: 'u4', workDate: '2026-11-23', session: 'full_day' },
+    ],
+    () => `asg_new_${++seq}`
+  );
+
+  assert.deepEqual(plan.withdrawnUserIds, ['u3']);
+
+  const u1Asg = plan.assignments.find((a) => a.userId === 'u1');
+  const u2Asg = plan.assignments.find((a) => a.userId === 'u2');
+  const u4Asg = plan.assignments.find((a) => a.userId === 'u4');
+  assert.equal(u1Asg?.confirmationStatus, 'pending');
+  assert.equal(u2Asg?.confirmationStatus, 'confirmed');
+  assert.equal(u4Asg?.confirmationStatus, 'pending');
+
+  const u1Upd = plan.userUpdates.find((u) => u.userId === 'u1');
+  const u2Upd = plan.userUpdates.find((u) => u.userId === 'u2');
+  const u4Upd = plan.userUpdates.find((u) => u.userId === 'u4');
+  assert.deepEqual(u1Upd, {
+    userId: 'u1',
+    dates: ['2026-11-21'],
+    kind: 'time_changed',
+    requiresConfirmation: true,
+  });
+  assert.deepEqual(u2Upd, {
+    userId: 'u2',
+    dates: ['2026-11-20'],
+    kind: 'time_changed',
+    requiresConfirmation: false,
+  });
+  assert.deepEqual(u4Upd, {
+    userId: 'u4',
+    dates: ['2026-11-23'],
+    kind: 'assigned',
+    requiresConfirmation: true,
+  });
+});
+
+test('Live HTTP API Security: headers & unauthenticated rejection across protected endpoints', async (t) => {
+  let probe: Response;
+  try {
+    probe = await fetch('http://127.0.0.1:3000/');
+  } catch {
+    t.skip('Dev server not listening on 127.0.0.1:3000');
+    return;
+  }
+
+  // Verify security headers on main response
+  assert.equal(probe.headers.get('x-powered-by'), null);
+  assert.equal(probe.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(probe.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
+  assert.notEqual(probe.headers.get('x-frame-options'), 'DENY');
+  await probe.body?.cancel().catch(() => {});
+
+  // Verify unauthenticated requests are rejected with 401 across all /api/* routes
+  const protectedCalls: Array<{ path: string; method: string; body?: unknown }> = [
+    { path: '/api/auth/session-context', method: 'GET' },
+    { path: '/api/push/vapid-public-key', method: 'GET' },
+    { path: '/api/push/status', method: 'GET' },
+    { path: '/api/push/subscribe', method: 'POST', body: { staffId: 'usr_1', subscription: { endpoint: 'https://push.example/1' } } },
+    { path: '/api/push/dispatch', method: 'POST', body: { recipientStaffIds: ['usr_1'] } },
+    { path: '/api/reminders/sync', method: 'POST', body: { openings: [], replaceAll: true } },
+    { path: '/api/geocode?q=Hanoi', method: 'GET' },
+    { path: '/api/resolve-maps-link', method: 'POST', body: { url: 'http://169.254.169.254/latest/meta-data/' } },
+    { path: '/api/legacy-export', method: 'GET' },
+  ];
+
+  for (const call of protectedCalls) {
+    const resp = await fetch(`http://127.0.0.1:3000${call.path}`, {
+      method: call.method,
+      headers: call.body ? { 'Content-Type': 'application/json' } : undefined,
+      body: call.body ? JSON.stringify(call.body) : undefined,
+    });
+    assert.equal(resp.status, 401, `Expected 401 for unauthenticated ${call.method} ${call.path}, got ${resp.status}`);
+    assert.equal(resp.headers.get('x-content-type-options'), 'nosniff');
+    await resp.body?.cancel().catch(() => {});
+  }
+
+  // Verify forged Bearer token is rejected with 401 on session-context endpoint
+  const forgedResp = await fetch('http://127.0.0.1:3000/api/auth/session-context', {
+    method: 'GET',
+    headers: { Authorization: 'Bearer forged.invalid.jwt.token' },
+  });
+  assert.equal(forgedResp.status, 401);
+  await forgedResp.body?.cancel().catch(() => {});
+});
+
+test('notificationSound helpers: resolves alert tones, vibration patterns, and device preference normalization', () => {
+  assert.equal(resolveNotificationTone('assigned', true), 'urgent');
+  assert.equal(resolveNotificationTone('confirmation_requested', false), 'urgent');
+  assert.equal(resolveNotificationTone('updated', true), 'urgent');
+  assert.equal(resolveNotificationTone('cancelled', false), 'cancelled');
+  assert.equal(resolveNotificationTone('updated', false), 'info');
+  assert.equal(resolveNotificationTone('staff_response', false), 'info');
+
+  assert.equal(getVibrationPattern('urgent').length, 5);
+  assert.equal(getVibrationPattern('cancelled').length, 3);
+  assert.deepEqual(getVibrationPattern('info'), [140]);
+
+  assert.deepEqual(normalizeDeviceNotificationPrefs(null), {
+    soundEnabled: true,
+    vibrateEnabled: true,
+    popupEnabled: true,
+  });
+  assert.deepEqual(
+    normalizeDeviceNotificationPrefs({ soundEnabled: false, vibrateEnabled: 'bad', popupEnabled: true }),
+    {
+      soundEnabled: false,
+      vibrateEnabled: true,
+      popupEnabled: true,
+    }
+  );
+});
+
+test('syncPerDaySessionsMap: preserves selected sessions and day-off entries across range changes', () => {
+  const initial = {
+    u1: {
+      '2026-11-20': ['morning'] as const,
+      '2026-11-21': [] as const, // explicitly Nghỉ
+      '2026-11-22': ['afternoon', 'evening'] as const,
+    },
+  };
+
+  // Temporarily shrink date sequence to 1 day
+  const shrunk = syncPerDaySessionsMap(
+    initial as unknown as Record<string, Record<string, ('morning' | 'afternoon' | 'evening' | 'full_day')[]>>,
+    ['u1'],
+    ['2026-11-20'],
+    ['full_day']
+  );
+
+  // Out-of-range days remain preserved in memory
+  assert.deepEqual(shrunk.u1['2026-11-21'], []);
+  assert.deepEqual(shrunk.u1['2026-11-22'], ['afternoon', 'evening']);
+
+  // Expand range again to include old days + 1 brand-new day 2026-11-23
+  const expanded = syncPerDaySessionsMap(
+    shrunk,
+    ['u1'],
+    ['2026-11-20', '2026-11-21', '2026-11-22', '2026-11-23'],
+    ['full_day']
+  );
+
+  assert.deepEqual(expanded.u1['2026-11-20'], ['morning']);
+  assert.deepEqual(expanded.u1['2026-11-21'], []);
+  assert.deepEqual(expanded.u1['2026-11-22'], ['afternoon', 'evening']);
+  assert.deepEqual(expanded.u1['2026-11-23'], ['full_day']);
+});
+
+test('iOS Web Push helpers: VAPID subject normalization, iOS/iPadOS detection, and VAPID key matching', () => {
+  // Rejects .local domains for Apple APNs compatibility
+  const prevBootstrap = process.env.BOOTSTRAP_ADMIN_EMAIL;
+  try {
+    delete process.env.BOOTSTRAP_ADMIN_EMAIL;
+    assert.equal(
+      normalizeVapidSubject('mailto:admin@hcnkhaitruong.local', 'https://app.example.com/path'),
+      'https://app.example.com'
+    );
+    assert.equal(normalizeVapidSubject('mailto:admin@hcnkhaitruong.local', ''), 'https://localhost');
+    process.env.BOOTSTRAP_ADMIN_EMAIL = 'notify@example.com';
+    assert.equal(normalizeVapidSubject('mailto:admin@hcnkhaitruong.local', ''), 'mailto:notify@example.com');
+    assert.equal(normalizeVapidSubject('mailto:team@example.com', ''), 'mailto:team@example.com');
+  } finally {
+    if (prevBootstrap === undefined) {
+      delete process.env.BOOTSTRAP_ADMIN_EMAIL;
+    } else {
+      process.env.BOOTSTRAP_ADMIN_EMAIL = prevBootstrap;
+    }
+  }
+
+  // Detects iPhone Safari non-standalone vs standalone
+  const iphoneSafari = detectIOSPushEnvironment({
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+    platform: 'iPhone',
+    maxTouchPoints: 5,
+    isStandalone: false,
+    hasNotification: false,
+    hasServiceWorker: true,
+    hasPushManager: false,
+  });
+  assert.equal(iphoneSafari.isIOS, true);
+  assert.equal(iphoneSafari.isIOSNeedsInstall, true);
+  assert.equal(iphoneSafari.isInAppBrowser, false);
+  assert.equal(iphoneSafari.iosVersionUnsupported, false);
+
+  // Detects iPadOS (MacIntel + touchPoints) and iOS < 16.4
+  const oldIpad = detectIOSPushEnvironment({
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.0 Safari/605.1.15',
+    platform: 'MacIntel',
+    maxTouchPoints: 5,
+    isStandalone: true,
+    hasNotification: true,
+    hasServiceWorker: true,
+    hasPushManager: true,
+  });
+  assert.equal(oldIpad.isIOS, true);
+  assert.equal(oldIpad.isIOSNeedsInstall, false);
+
+  const ios15 = detectIOSPushEnvironment({
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 15_6 like Mac OS X) AppleWebKit/605.1.15',
+    platform: 'iPhone',
+    maxTouchPoints: 5,
+    isStandalone: true,
+    hasNotification: false,
+    hasServiceWorker: true,
+    hasPushManager: false,
+  });
+  assert.equal(ios15.iosVersionUnsupported, true);
+
+  // Detects iOS in-app browsers (Zalo/Chrome on iOS)
+  const iosZalo = detectIOSPushEnvironment({
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) Zalo/24.0',
+    platform: 'iPhone',
+    maxTouchPoints: 5,
+    isStandalone: false,
+    hasNotification: false,
+    hasServiceWorker: false,
+    hasPushManager: false,
+  });
+  assert.equal(iosZalo.isInAppBrowser, true);
+
+  // Key matching checks byte-for-byte equality
+  const keyA = 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U';
+  const keyB = 'BB5r4fR2x8s8yM_0wT1n3k5qP2s7vY9zB1cD4eF6gH8jK0lM2nO4pQ6rS8tU0vW2xY4zA6bC8dE0fG2hI4jK6lM';
+  const bytesA = urlBase64ToUint8Array(keyA);
+  assert.equal(isSubscriptionKeyMatching(bytesA.buffer, keyA), true);
+  assert.equal(isSubscriptionKeyMatching(bytesA.buffer, keyB), false);
+  assert.equal(isSubscriptionKeyMatching(null, keyA), false);
+});
+
+function walkFilesRecursive(dir: string): string[] {
+  if (!fs.existsSync(dir)) return [];
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  const files: string[] = [];
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...walkFilesRecursive(full));
+    } else if (entry.isFile()) {
+      files.push(full);
+    }
+  }
+  return files;
+}
+
+test('Frontend Source Security Scan: zero hardcoded admin emails, secrets, or offline user caches in client code', () => {
+  const srcRoot = path.resolve(process.cwd(), 'src');
+  const serverRoot = path.resolve(srcRoot, 'server');
+  const clientFiles = walkFilesRecursive(srcRoot).filter(
+    (file) => !file.startsWith(serverRoot + path.sep) && /\.(ts|tsx|js|jsx)$/.test(file)
+  );
+
+  assert.ok(clientFiles.length > 0, 'Expected client source files under src/');
+
+  const forbiddenClientPatterns: Array<{ name: string; regex: RegExp }> = [
+    { name: 'hardcoded admin email', regex: /giabao\.vuphan/i },
+    { name: 'BOOTSTRAP_ADMIN_EMAIL token', regex: /BOOTSTRAP_ADMIN_EMAIL/ },
+    { name: 'VAPID_PRIVATE_KEY token', regex: /VAPID_PRIVATE_KEY/ },
+    { name: 'GOOGLE_MAPS_API_KEY token', regex: /GOOGLE_MAPS_API_KEY/ },
+    { name: 'offline user cache key', regex: /hcn_offline_user_v1|OFFLINE_USER_KEY|saveOfflineUser/ },
+    { name: 'offline snapshot cache key', regex: /hcn_offline_snapshot_v1|OFFLINE_SNAPSHOT_KEY|saveOfflineSnapshot/ },
+    { name: 'mailto fallback email', regex: /mailto:[a-z0-9._%+-]+@gmail\.com/i },
+  ];
+
+  for (const filePath of clientFiles) {
+    const rel = path.relative(process.cwd(), filePath);
+    const content = fs.readFileSync(filePath, 'utf8');
+    for (const rule of forbiddenClientPatterns) {
+      assert.equal(
+        rule.regex.test(content),
+        false,
+        `Security scan failed: found ${rule.name} in ${rel}`
+      );
+    }
+    assert.equal(
+      /@gmail\.com/i.test(content),
+      false,
+      `Security scan failed: found @gmail.com literal in ${rel}`
+    );
+  }
+});
+
+test('Production Bundle Security Scan: dist/assets & dist/sw.js contain zero emails, secrets, or offline cache keys', (t) => {
+  const distDir = path.resolve(process.cwd(), 'dist');
+  if (!fs.existsSync(distDir)) {
+    t.skip('dist/ directory not built yet');
+    return;
+  }
+
+  const assetDir = path.join(distDir, 'assets');
+  const bundleFiles = [
+    ...walkFilesRecursive(assetDir).filter((f) => /\.(js|mjs)$/.test(f)),
+    ...(fs.existsSync(path.join(distDir, 'sw.js')) ? [path.join(distDir, 'sw.js')] : []),
+  ];
+
+  assert.ok(bundleFiles.length > 0, 'Expected compiled JS bundles in dist/assets');
+
+  const forbiddenBundlePatterns: Array<{ name: string; regex: RegExp }> = [
+    { name: 'admin email', regex: /giabao\.vuphan/i },
+    { name: 'BOOTSTRAP_ADMIN_EMAIL', regex: /BOOTSTRAP_ADMIN_EMAIL/ },
+    { name: 'VAPID_PRIVATE_KEY', regex: /VAPID_PRIVATE_KEY/ },
+    { name: 'GOOGLE_MAPS_API_KEY', regex: /GOOGLE_MAPS_API_KEY/ },
+    { name: 'hcn_offline_user', regex: /hcn_offline_user/ },
+    { name: 'hcn_offline_snapshot', regex: /hcn_offline_snapshot/ },
+    { name: 'mailto gmail address', regex: /mailto:[a-z0-9._%+-]+@gmail\.com/i },
+  ];
+
+  const ossAuthorEmails = new Set([
+    'aras.abbasi@gmail.com',
+    'sstoo@gmail.com',
+    'dean@gmail.com',
+    'dominikhlbg@gmail.com',
+  ]);
+
+  for (const filePath of bundleFiles) {
+    const rel = path.relative(process.cwd(), filePath);
+    const content = fs.readFileSync(filePath, 'utf8');
+    for (const rule of forbiddenBundlePatterns) {
+      assert.equal(
+        rule.regex.test(content),
+        false,
+        `Bundle scan failed: found ${rule.name} in ${rel}`
+      );
+    }
+    const gmailMatches = content.match(/[a-z0-9._%+-]+@gmail\.com/gi) || [];
+    const unexpectedGmails = gmailMatches.filter((m) => !ossAuthorEmails.has(m.toLowerCase()));
+    assert.deepEqual(
+      unexpectedGmails,
+      [],
+      `Bundle scan failed: unexpected @gmail.com in ${rel}: ${unexpectedGmails.join(', ')}`
+    );
+  }
+});
+
+test('resolveUserAccessSyncPlan: skips admins/{uid} overwrite when editing admin name or username', () => {
+  // Editing an existing linked admin's internalName/username must NOT touch admins/{uid} or members/{uid}
+  assert.deepEqual(
+    resolveUserAccessSyncPlan({
+      linkedUid: 'uid_admin_1',
+      actorUid: 'uid_admin_1',
+      previousRole: 'admin',
+      nextRole: 'admin',
+      previousIsActive: true,
+      nextIsActive: true,
+    }),
+    { syncMemberDoc: false, adminGrantAction: 'none' }
+  );
+
+  // Promoting a linked staff/manager to admin creates admins/{uid} only if missing and syncs members/{uid}
+  assert.deepEqual(
+    resolveUserAccessSyncPlan({
+      linkedUid: 'uid_staff_2',
+      actorUid: 'uid_admin_1',
+      previousRole: 'staff',
+      nextRole: 'admin',
+      previousIsActive: true,
+      nextIsActive: true,
+    }),
+    { syncMemberDoc: true, adminGrantAction: 'create_if_missing' }
+  );
+
+  // Demoting another admin deletes their admins/{uid} grant and syncs members/{uid}
+  assert.deepEqual(
+    resolveUserAccessSyncPlan({
+      linkedUid: 'uid_admin_2',
+      actorUid: 'uid_admin_1',
+      previousRole: 'admin',
+      nextRole: 'manager',
+      previousIsActive: true,
+      nextIsActive: true,
+    }),
+    { syncMemberDoc: true, adminGrantAction: 'delete' }
+  );
+
+  // Disabling a linked staff member updates members/{uid} without touching admins/{uid}
+  assert.deepEqual(
+    resolveUserAccessSyncPlan({
+      linkedUid: 'uid_staff_3',
+      actorUid: 'uid_admin_1',
+      previousRole: 'staff',
+      nextRole: 'staff',
+      previousIsActive: true,
+      nextIsActive: false,
+    }),
+    { syncMemberDoc: true, adminGrantAction: 'none' }
+  );
+});
+
+test('evaluateStaffSchedulingStatus: separates unselected/other-session reminders from selected same-session conflicts', () => {
+  const existingByDate = new Map([
+    [
+      '2026-11-25',
+      [
+        {
+          openingId: 'op1',
+          openingName: 'WinMart (Thảo Điền)',
+          workDate: '2026-11-25',
+          session: 'morning' as const,
+        },
+      ],
+    ],
+  ]);
+
+  // 1. Unselected staff: never triggers red same-session conflict even when default is full_day,
+  //    but preserves otherSchedules reminder below the staff name
+  const unselected = evaluateStaffSchedulingStatus({
+    isSelected: false,
+    dateSequence: ['2026-11-25'],
+    defaultSessions: ['full_day'],
+    existingByDate,
+  });
+  assert.equal(unselected.sameSessionConflicts.length, 0);
+  assert.equal(unselected.otherSchedules.length, 1);
+  assert.equal(unselected.otherSchedules[0].session, 'morning');
+
+  // 2. Selected staff assigned a DIFFERENT session (afternoon) on the same day:
+  //    allowed with zero red conflicts, while retaining reminder of morning opening
+  const distinctSession = evaluateStaffSchedulingStatus({
+    isSelected: true,
+    dateSequence: ['2026-11-25'],
+    chosenSessionsByDate: { '2026-11-25': ['afternoon'] },
+    defaultSessions: ['full_day'],
+    existingByDate,
+  });
+  assert.equal(distinctSession.sameSessionConflicts.length, 0);
+  assert.equal(distinctSession.otherSchedules.length, 1);
+
+  // 3. Selected staff assigned an OVERLAPPING session (morning or full_day):
+  //    reports red same-session conflict without duplicating in otherSchedules
+  const overlapping = evaluateStaffSchedulingStatus({
+    isSelected: true,
+    dateSequence: ['2026-11-25'],
+    chosenSessionsByDate: { '2026-11-25': ['morning'] },
+    defaultSessions: ['full_day'],
+    existingByDate,
+  });
+  assert.equal(overlapping.sameSessionConflicts.length, 1);
+  assert.equal(overlapping.sameSessionConflicts[0].openingId, 'op1');
+  assert.equal(overlapping.otherSchedules.length, 0);
+});
+
+test('collectSubmissionConflicts: permits multi-opening same-day non-overlapping shifts and flags only overlapping sessions', () => {
+  const users = [makeUser('u1', 'Nguyễn Văn A')];
+  const openings = [
+    makeOpening({ id: 'op1', customerName: 'Khách A', locationName: 'Điểm A', status: 'active' }),
+    makeOpening({ id: 'op2', customerName: 'Khách B', locationName: 'Điểm B', status: 'active' }),
+    makeOpening({ id: 'op_cancelled', customerName: 'Khách C', locationName: 'Điểm C', status: 'cancelled' }),
+  ];
+  const allAssignments = [
+    makeAssignment({ id: 'a1', openingId: 'op1', userId: 'u1', workDate: '2026-11-25', session: 'morning' }),
+    makeAssignment({ id: 'a2', openingId: 'op_cancelled', userId: 'u1', workDate: '2026-11-25', session: 'afternoon' }),
+  ];
+
+  // Scheduling afternoon + evening on the same day at a new opening: NO conflict (cancelled op ignored, morning is distinct)
+  const cleanConflicts = collectSubmissionConflicts({
+    staffSchedule: [
+      { userId: 'u1', workDate: '2026-11-25', session: 'afternoon' },
+      { userId: 'u1', workDate: '2026-11-25', session: 'evening' },
+    ],
+    allOpenings: openings,
+    allAssignments,
+    users,
+    excludeOpeningId: 'op2',
+  });
+  assert.equal(cleanConflicts.length, 0);
+
+  // Scheduling morning at op2 when op1 already has morning -> triggers confirmation conflict
+  const overlapConflicts = collectSubmissionConflicts({
+    staffSchedule: [{ userId: 'u1', workDate: '2026-11-25', session: 'morning' }],
+    allOpenings: openings,
+    allAssignments,
+    users,
+    excludeOpeningId: 'op2',
+  });
+  assert.equal(overlapConflicts.length, 1);
+  assert.equal(overlapConflicts[0].openingId, 'op1');
+  assert.equal(overlapConflicts[0].chosenSession, 'morning');
+  assert.equal(overlapConflicts[0].existingSession, 'morning');
+
+  // Editing op1 itself must exclude op1's own assignments
+  const selfEditConflicts = collectSubmissionConflicts({
+    staffSchedule: [{ userId: 'u1', workDate: '2026-11-25', session: 'morning' }],
+    allOpenings: openings,
+    allAssignments,
+    users,
+    excludeOpeningId: 'op1',
+  });
+  assert.equal(selfEditConflicts.length, 0);
+});
+
+test('Background Push Notification Assets & SW Config: valid HCN logo, transparent badge, precache & userVisibleOnly fallback', () => {
+  const publicDir = path.resolve(process.cwd(), 'public');
+  const requiredPngs = ['pwa-192x192.png', 'pwa-512x512.png', 'apple-touch-icon.png', 'pwa-badge-96x96.png'];
+  const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+  for (const file of requiredPngs) {
+    const filePath = path.join(publicDir, file);
+    assert.equal(fs.existsSync(filePath), true, `Missing notification icon asset: public/${file}`);
+    const bytes = fs.readFileSync(filePath);
+    assert.ok(bytes.length > 500, `Icon asset public/${file} unexpectedly small (${bytes.length} bytes)`);
+    assert.equal(
+      bytes.subarray(0, 8).equals(pngMagic),
+      true,
+      `Icon asset public/${file} is not a valid PNG file`
+    );
+  }
+
+  const viteConfig = fs.readFileSync(path.resolve(process.cwd(), 'vite.config.ts'), 'utf8');
+  assert.equal(viteConfig.includes('pwa-badge-96x96.png'), true, 'vite.config.ts must precache pwa-badge-96x96.png');
+  assert.equal(viteConfig.includes('pwa-192x192.png'), true, 'vite.config.ts must precache pwa-192x192.png');
+
+  const swSource = fs.readFileSync(path.resolve(process.cwd(), 'src/sw.ts'), 'utf8');
+  assert.equal(swSource.includes('/pwa-192x192.png'), true, 'src/sw.ts must use /pwa-192x192.png icon');
+  assert.equal(swSource.includes('/pwa-badge-96x96.png'), true, 'src/sw.ts must use /pwa-badge-96x96.png badge');
+  assert.equal(/if\s*\(\s*!event\.data\s*\)\s*return\s*;/.test(swSource), false, 'src/sw.ts must always call showNotification even when event.data is empty');
+});
+
+test('App Semantic Versioning: package.json uses valid SemVer 2.8.12, Vite injects __APP_VERSION__, and bump helpers work', () => {
+  const pkgRaw = fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8');
+  const pkg = JSON.parse(pkgRaw) as { version?: string };
+  assert.equal(typeof pkg.version, 'string');
+  assert.equal(SEMVER_REGEX.test(pkg.version || ''), true, 'package.json version must be valid SemVer');
+  assert.equal(pkg.version, '2.8.12');
+
+  assert.equal(formatAppVersionTag('2.8.12'), 'v2.8.12');
+  assert.equal(formatAppVersionTag('v2.8.12'), 'v2.8.12');
+  assert.equal(formatAppVersionTag('invalid'), 'v2.8.12');
+
+  assert.deepEqual(parseSemVerParts('v2.8.12'), { major: 2, minor: 8, patch: 12 });
+  assert.equal(parseSemVerParts('not-semver'), null);
+
+  assert.equal(classifyReleaseImpact({}), 'none');
+  assert.equal(classifyReleaseImpact({ bugFixOrOptimization: true }), 'patch');
+  assert.equal(classifyReleaseImpact({ bugFixOrOptimization: true, newFeature: true }), 'minor');
+  assert.equal(
+    classifyReleaseImpact({ bugFixOrOptimization: true, newFeature: true, breakingArchitectureChange: true }),
+    'major'
+  );
+
+  assert.equal(bumpSemVer('2.3.3', 'none'), '2.3.3');
+  assert.equal(bumpSemVer('2.3.3', 'patch'), '2.3.4');
+  assert.equal(bumpSemVer('2.3.3', 'minor'), '2.4.0');
+  assert.equal(bumpSemVer('2.3.3', 'major'), '3.0.0');
+  assert.throws(() => bumpSemVer('bad-version', 'patch'));
+
+  assert.deepEqual(resolveNextAppVersion('2.3.0', { bugFixOrOptimization: true }), {
+    level: 'patch',
+    nextVersion: '2.3.1',
+    tag: 'v2.3.1',
+  });
+  assert.deepEqual(resolveNextAppVersion('2.3.1', { newFeature: true }), {
+    level: 'minor',
+    nextVersion: '2.4.0',
+    tag: 'v2.4.0',
+  });
+
+  const viteConfig = fs.readFileSync(path.resolve(process.cwd(), 'vite.config.ts'), 'utf8');
+  assert.equal(viteConfig.includes('__APP_VERSION__'), true, 'vite.config.ts must inject __APP_VERSION__');
+
+  const policyPath = path.resolve(process.cwd(), 'VERSIONING.md');
+  assert.equal(fs.existsSync(policyPath), true, 'VERSIONING.md policy must exist');
+  const policyText = fs.readFileSync(policyPath, 'utf8');
+  assert.equal(policyText.includes('2.8.12'), true, 'VERSIONING.md must record current baseline 2.8.12');
+});
+
+test('collectDayOffConflicts: detects session-aware day-off overlaps and preserves reason', () => {
+  const users = [makeUser('u1', 'Nguyễn Văn A'), makeUser('u2', 'Trần Thị B')];
+  const dayOffs: StaffDayOff[] = [
+    {
+      id: 'off_u1_2026-11-25_morning',
+      userId: 'u1',
+      workDate: '2026-11-25',
+      session: 'morning',
+      reason: 'Khám sức khỏe định kỳ',
+      createdByUserId: 'u1',
+      createdAt: '2026-11-20T08:00:00Z',
+      updatedAt: '2026-11-20T08:00:00Z',
+    },
+    {
+      id: 'off_u2_2026-11-26_full_day',
+      userId: 'u2',
+      workDate: '2026-11-26',
+      session: 'full_day',
+      reason: 'Nghỉ phép năm',
+      createdByUserId: 'usr_admin_1',
+      createdAt: '2026-11-20T08:00:00Z',
+      updatedAt: '2026-11-20T08:00:00Z',
+    },
+  ];
+
+  // Different session (afternoon vs morning off) on same day -> allowed with 0 conflicts
+  const clean = collectDayOffConflicts({
+    staffSchedule: [{ userId: 'u1', workDate: '2026-11-25', session: 'afternoon' }],
+    dayOffs,
+    users,
+  });
+  assert.equal(clean.length, 0);
+
+  // Overlapping sessions (u1 morning vs morning; u2 afternoon vs full_day) -> 2 conflicts with reasons
+  const overlapping = collectDayOffConflicts({
+    staffSchedule: [
+      { userId: 'u1', workDate: '2026-11-25', session: 'morning' },
+      { userId: 'u2', workDate: '2026-11-26', session: 'afternoon' },
+      { userId: 'u1', workDate: '2026-11-27', session: 'full_day' }, // unrelated date
+    ],
+    dayOffs,
+    users,
+  });
+  assert.equal(overlapping.length, 2);
+  assert.equal(overlapping[0].userId, 'u1');
+  assert.equal(overlapping[0].offSession, 'morning');
+  assert.equal(overlapping[0].reason, 'Khám sức khỏe định kỳ');
+  assert.equal(overlapping[1].userId, 'u2');
+  assert.equal(overlapping[1].offSession, 'full_day');
+  assert.equal(overlapping[1].reason, 'Nghỉ phép năm');
+});
+
+test('scopeSnapshotForRole: scopes openings, teammates, and day-offs for staff while preserving full view for managers', () => {
+  const u1 = makeUser('u1', 'Nhân viên 1');
+  const u2 = makeUser('u2', 'Đồng đội cùng điểm');
+  const u3 = makeUser('u3', 'Nhân viên điểm khác');
+  const opShared = makeOpening({ id: 'op1', locationName: 'Chi nhánh Q1' });
+  const opOther = makeOpening({ id: 'op2', locationName: 'Chi nhánh Q7' });
+
+  const assignments: Assignment[] = [
+    makeAssignment({ id: 'a1', openingId: 'op1', userId: 'u1', workDate: '2026-11-20' }),
+    makeAssignment({ id: 'a2', openingId: 'op1', userId: 'u2', workDate: '2026-11-20' }),
+    makeAssignment({ id: 'a3', openingId: 'op2', userId: 'u3', workDate: '2026-11-20' }),
+  ];
+
+  const dayOffs: StaffDayOff[] = [
+    {
+      id: 'off1',
+      userId: 'u1',
+      workDate: '2026-11-22',
+      session: 'full_day',
+      reason: 'Nghỉ cá nhân',
+      createdByUserId: 'u1',
+      createdAt: '2026-11-20T00:00:00Z',
+      updatedAt: '2026-11-20T00:00:00Z',
+    },
+    {
+      id: 'off2',
+      userId: 'u3',
+      workDate: '2026-11-22',
+      session: 'morning',
+      reason: 'Việc riêng',
+      createdByUserId: 'u3',
+      createdAt: '2026-11-20T00:00:00Z',
+      updatedAt: '2026-11-20T00:00:00Z',
+    },
+  ];
+
+  const fullSnapshot = {
+    users: [u1, u2, u3],
+    openings: [opShared, opOther],
+    assignments,
+    notifications: [],
+    dayOffs,
+  };
+
+  // Staff sees only op1, users u1 + u2 (teammate on op1), and own dayOff
+  const staffScoped = scopeSnapshotForRole({
+    snapshot: fullSnapshot,
+    canManageSchedule: false,
+    currentUserId: u1.id,
+  });
+  assert.deepEqual(
+    staffScoped.openings.map((o) => o.id),
+    ['op1']
+  );
+  assert.deepEqual(
+    staffScoped.assignments.map((a) => a.id),
+    ['a1', 'a2']
+  );
+  assert.deepEqual(
+    staffScoped.users.map((u) => u.id),
+    ['u1', 'u2']
+  );
+  assert.deepEqual(
+    staffScoped.dayOffs.map((d) => d.id),
+    ['off1']
+  );
+
+  // Staff with 0 assignments still keeps themselves in users list
+  const zeroAssignScoped = scopeSnapshotForRole({
+    snapshot: { ...fullSnapshot, assignments: [assignments[2]] },
+    canManageSchedule: false,
+    currentUserId: u1.id,
+  });
+  assert.equal(zeroAssignScoped.openings.length, 0);
+  assert.deepEqual(
+    zeroAssignScoped.users.map((u) => u.id),
+    ['u1']
+  );
+
+  // Manager/Admin keeps full visibility
+  const managerScoped = scopeSnapshotForRole({
+    snapshot: fullSnapshot,
+    canManageSchedule: true,
+    currentUserId: u1.id,
+  });
+  assert.equal(managerScoped.openings.length, 2);
+  assert.equal(managerScoped.users.length, 3);
+  assert.equal(managerScoped.dayOffs.length, 2);
+});
+
+test('themePreference helpers: normalizes stored mode and resolves light/dark/system accurately', () => {
+  assert.equal(normalizeThemePreference('light'), 'light');
+  assert.equal(normalizeThemePreference('dark'), 'dark');
+  assert.equal(normalizeThemePreference('system'), 'system');
+  assert.equal(normalizeThemePreference('invalid-theme'), 'system');
+  assert.equal(normalizeThemePreference(null), 'system');
+
+  assert.equal(resolveEffectiveTheme('light', true), 'light');
+  assert.equal(resolveEffectiveTheme('dark', false), 'dark');
+  assert.equal(resolveEffectiveTheme('system', true), 'dark');
+  assert.equal(resolveEffectiveTheme('system', false), 'light');
+});
+
+test('toggleDayOffSession: never produces empty selection and handles full_day vs individual shifts', () => {
+  // Clicking already active full_day preserves ['full_day'] instead of returning []
+  assert.deepEqual(toggleDayOffSession(['full_day'], 'full_day'), ['full_day']);
+  // Switching from morning to full_day collapses to ['full_day']
+  assert.deepEqual(toggleDayOffSession(['morning'], 'full_day'), ['full_day']);
+  // Selecting an individual session replaces full_day cleanly
+  assert.deepEqual(toggleDayOffSession(['full_day'], 'morning'), ['morning']);
+  // Selecting another individual session preserves canonical order
+  assert.deepEqual(toggleDayOffSession(['evening'], 'morning'), ['morning', 'evening']);
+  // Unchecking the last individual session safely falls back to ['full_day']
+  assert.deepEqual(toggleDayOffSession(['morning'], 'morning'), ['full_day']);
+});
+
+test('resolveDayOffTeamUids: restricts staffDayOffs teamUids to active admins/managers and owner only', () => {
+  const profiles = [
+    { id: 'usr_admin', role: 'admin' as const, isActive: true, linkedUid: 'uid_admin' },
+    { id: 'usr_mgr', role: 'manager' as const, isActive: true, linkedUid: 'uid_mgr' },
+    { id: 'usr_mgr_inactive', role: 'manager' as const, isActive: false, linkedUid: 'uid_mgr_old' },
+    { id: 'usr_staff_1', role: 'staff' as const, isActive: true, linkedUid: 'uid_s1' },
+    { id: 'usr_staff_2', role: 'staff' as const, isActive: true, linkedUid: 'uid_s2' },
+  ];
+
+  // Staff 1 creating own day-off: only admins, active managers, and uid_s1 (NEVER uid_s2 or inactive manager)
+  const forStaff1 = resolveDayOffTeamUids({
+    staffProfiles: profiles,
+    targetUserId: 'usr_staff_1',
+    actorUid: 'uid_s1',
+  });
+  assert.deepEqual(new Set(forStaff1), new Set(['uid_admin', 'uid_mgr', 'uid_s1']));
+  assert.equal(forStaff1.includes('uid_s2'), false);
+  assert.equal(forStaff1.includes('uid_mgr_old'), false);
+
+  // Manager creating day-off on behalf of Staff 2: includes admin, manager, and Staff 2 only
+  const forStaff2ByMgr = resolveDayOffTeamUids({
+    staffProfiles: profiles,
+    targetUserId: 'usr_staff_2',
+    actorUid: 'uid_mgr',
+  });
+  assert.deepEqual(new Set(forStaff2ByMgr), new Set(['uid_admin', 'uid_mgr', 'uid_s2']));
+  assert.equal(forStaff2ByMgr.includes('uid_s1'), false);
+});
+
+test('filterScheduleForDisplayAndExport: respects onlyMySchedule consistently across events, assignments, users, and conflicts', () => {
+  const u1 = makeUser('u1', 'Tôi');
+  const u2 = makeUser('u2', 'Đồng nghiệp');
+  const op1 = makeOpening({ id: 'op1', customerName: 'WinMart Q1', status: 'active' });
+  const op2 = makeOpening({ id: 'op2', customerName: 'Bách Hóa Xanh Q7', status: 'active' });
+  const op3Cancelled = makeOpening({ id: 'op3', customerName: 'WinMart Q3', status: 'cancelled' });
+
+  const assignments = [
+    makeAssignment({ id: 'a1', openingId: 'op1', userId: 'u1', workDate: '2026-11-20', session: 'morning' }),
+    makeAssignment({ id: 'a2', openingId: 'op1', userId: 'u2', workDate: '2026-11-20', session: 'morning' }),
+    makeAssignment({ id: 'a3', openingId: 'op2', userId: 'u2', workDate: '2026-11-21', session: 'full_day' }),
+    makeAssignment({ id: 'a4', openingId: 'op3', userId: 'u1', workDate: '2026-11-22', session: 'full_day' }),
+  ];
+
+  const conflicts = [
+    {
+      userId: 'u1',
+      userName: 'Tôi',
+      workDate: '2026-11-20',
+      assignmentAId: 'a1',
+      openingAId: 'op1',
+      openingAName: 'WinMart Q1',
+      sessionA: 'morning' as const,
+      assignmentBId: 'a1b',
+      openingBId: 'opX',
+      openingBName: 'Khác',
+      sessionB: 'morning' as const,
+    },
+    {
+      userId: 'u2',
+      userName: 'Đồng nghiệp',
+      workDate: '2026-11-20',
+      assignmentAId: 'a2',
+      openingAId: 'op1',
+      openingAName: 'WinMart Q1',
+      sessionA: 'morning' as const,
+      assignmentBId: 'a3',
+      openingBId: 'op2',
+      openingBName: 'BHX Q7',
+      sessionB: 'full_day' as const,
+    },
+  ];
+
+  // With onlyMySchedule = true and showCancelled = false: strictly op1, u1, a1, and u1's conflicts
+  const myOnly = filterScheduleForDisplayAndExport({
+    openings: [op1, op2, op3Cancelled],
+    assignments,
+    users: [u1, u2],
+    conflicts,
+    onlyMySchedule: true,
+    showCancelled: false,
+    searchQuery: '',
+    currentUserId: 'u1',
+  });
+
+  assert.deepEqual(
+    myOnly.filteredOpenings.map((o) => o.id),
+    ['op1']
+  );
+  assert.deepEqual(
+    myOnly.exportAssignments.map((a) => a.id),
+    ['a1']
+  );
+  assert.deepEqual(
+    myOnly.exportUsers.map((u) => u.id),
+    ['u1']
+  );
+  assert.deepEqual(
+    myOnly.scopedConflicts.map((c) => c.userId),
+    ['u1']
+  );
+});
+
+test('Day-off reason limit & push dispatch hardening: enforces 300-char alignment and staff recipient role guard', () => {
+  const longReason = 'A'.repeat(350);
+  assert.equal(clampString(longReason, 300).length, 300);
+
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.equal(
+    serverSrc.includes('filterManagerOrAdminStaffIds'),
+    true,
+    'server.ts must validate target staff roles when a non-manager calls /api/push/dispatch'
+  );
+  assert.equal(
+    serverSrc.includes("res.status(403)"),
+    true,
+    'server.ts must reject disallowed staff-to-staff /api/push/dispatch requests with 403'
+  );
+});
+
+test('planDayOffUpsert (P2-2): smart same-day session merging & in-place deduplication', () => {
+  const existingDayOffs: StaffDayOff[] = [
+    {
+      id: 'off_m',
+      userId: 'u1',
+      workDate: '2026-11-25',
+      session: 'morning',
+      reason: 'Khám sáng',
+      createdByUserId: 'u1',
+      createdAt: '2026-11-20T00:00:00Z',
+      updatedAt: '2026-11-20T00:00:00Z',
+    },
+    {
+      id: 'off_a',
+      userId: 'u1',
+      workDate: '2026-11-25',
+      session: 'afternoon',
+      reason: 'Khám chiều',
+      createdByUserId: 'u1',
+      createdAt: '2026-11-20T00:00:00Z',
+      updatedAt: '2026-11-20T00:00:00Z',
+    },
+    {
+      id: 'off_full',
+      userId: 'u1',
+      workDate: '2026-11-26',
+      session: 'full_day',
+      reason: 'Nghỉ cả ngày cũ',
+      createdByUserId: 'u1',
+      createdAt: '2026-11-20T00:00:00Z',
+      updatedAt: '2026-11-20T00:00:00Z',
+    },
+  ];
+
+  let seq = 1;
+  const gen = () => `off_gen_${seq++}`;
+
+  // 1) Saving full_day on 2026-11-25 deletes both morning & afternoon partial entries
+  const fullPlan = planDayOffUpsert({
+    existingDayOffs,
+    userId: 'u1',
+    dates: ['2026-11-25'],
+    sessions: ['full_day'],
+    reason: 'Nghỉ phép nguyên ngày',
+    generateId: gen,
+  });
+  assert.deepEqual(new Set(fullPlan.deleteIds), new Set(['off_m', 'off_a']));
+  assert.deepEqual(fullPlan.mergedDates, ['2026-11-25']);
+  assert.equal(fullPlan.operations.length, 1);
+  assert.equal(fullPlan.operations[0].mode, 'create');
+  assert.equal(fullPlan.operations[0].session, 'full_day');
+
+  // 2) Saving morning on 2026-11-26 replaces existing full_day on that date
+  const partialPlan = planDayOffUpsert({
+    existingDayOffs,
+    userId: 'u1',
+    dates: ['2026-11-26'],
+    sessions: ['morning'],
+    reason: 'Chỉ nghỉ sáng',
+    generateId: gen,
+  });
+  assert.deepEqual(partialPlan.deleteIds, ['off_full']);
+  assert.deepEqual(partialPlan.mergedDates, ['2026-11-26']);
+  assert.equal(partialPlan.operations.length, 1);
+  assert.equal(partialPlan.operations[0].mode, 'create');
+  assert.equal(partialPlan.operations[0].session, 'morning');
+
+  // 3) Saving morning again on 2026-11-25 updates off_m in place instead of creating duplicate
+  const updateInPlace = planDayOffUpsert({
+    existingDayOffs,
+    userId: 'u1',
+    dates: ['2026-11-25'],
+    sessions: ['morning'],
+    reason: 'Cập nhật lý do sáng',
+    generateId: gen,
+  });
+  assert.equal(updateInPlace.deleteIds.length, 0);
+  assert.equal(updateInPlace.operations.length, 1);
+  assert.equal(updateInPlace.operations[0].mode, 'update');
+  assert.equal(updateInPlace.operations[0].id, 'off_m');
+  assert.equal(updateInPlace.operations[0].reason, 'Cập nhật lý do sáng');
+});
+
+test('planDayOffSingleUpdate (P3-1): inline update deletes contradicting or duplicate same-day rows', () => {
+  const existingDayOffs: StaffDayOff[] = [
+    {
+      id: 'off_target',
+      userId: 'u1',
+      workDate: '2026-11-25',
+      session: 'morning',
+      reason: 'Ban đầu',
+      createdByUserId: 'u1',
+      createdAt: '2026-11-20T00:00:00Z',
+      updatedAt: '2026-11-20T00:00:00Z',
+    },
+    {
+      id: 'off_other_partial',
+      userId: 'u1',
+      workDate: '2026-11-26',
+      session: 'afternoon',
+      reason: 'Chiều',
+      createdByUserId: 'u1',
+      createdAt: '2026-11-20T00:00:00Z',
+      updatedAt: '2026-11-20T00:00:00Z',
+    },
+    {
+      id: 'off_other_user',
+      userId: 'u2',
+      workDate: '2026-11-26',
+      session: 'afternoon',
+      reason: 'Người khác',
+      createdByUserId: 'u2',
+      createdAt: '2026-11-20T00:00:00Z',
+      updatedAt: '2026-11-20T00:00:00Z',
+    },
+  ];
+
+  // Move off_target to 2026-11-26 as full_day -> deletes off_other_partial for u1, leaves u2 untouched
+  const plan = planDayOffSingleUpdate({
+    existingDayOffs,
+    targetId: 'off_target',
+    nextWorkDate: '2026-11-26',
+    nextSession: 'full_day',
+    nextReason: 'Chuyển sang nghỉ cả ngày 26',
+  });
+
+  assert.equal(plan.targetId, 'off_target');
+  assert.equal(plan.workDate, '2026-11-26');
+  assert.equal(plan.session, 'full_day');
+  assert.deepEqual(plan.deleteIds, ['off_other_partial']);
+});
+
+test('getUpcomingActiveAssignmentsForUser (P2-3): filters >= today, excludes cancelled, sorts chronologically', () => {
+  const openings: OpeningEvent[] = [
+    makeOpening({ id: 'op_active_1', customerName: 'WinMart Q1', locationName: 'Chi nhánh A', status: 'active' }),
+    makeOpening({ id: 'op_active_2', customerName: 'BHX Q7', locationName: 'Chi nhánh B', status: 'active' }),
+    makeOpening({ id: 'op_cancelled', customerName: 'Đã hủy', locationName: 'Chi nhánh C', status: 'cancelled' }),
+  ];
+  const assignments: Assignment[] = [
+    makeAssignment({ id: 'a_past', openingId: 'op_active_1', userId: 'u1', workDate: '2026-11-19', session: 'full_day' }),
+    makeAssignment({ id: 'a_later', openingId: 'op_active_2', userId: 'u1', workDate: '2026-11-25', session: 'afternoon' }),
+    makeAssignment({ id: 'a_today', openingId: 'op_active_1', userId: 'u1', workDate: '2026-11-20', session: 'morning', confirmationStatus: 'confirmed' }),
+    makeAssignment({ id: 'a_cancelled', openingId: 'op_cancelled', userId: 'u1', workDate: '2026-11-22', session: 'full_day' }),
+    makeAssignment({ id: 'a_other_user', openingId: 'op_active_1', userId: 'u2', workDate: '2026-11-21', session: 'full_day' }),
+  ];
+
+  const upcoming = getUpcomingActiveAssignmentsForUser({
+    userId: 'u1',
+    openings,
+    assignments,
+    fromDateYMD: '2026-11-20',
+  });
+
+  assert.deepEqual(
+    upcoming.map((item) => item.assignmentId),
+    ['a_today', 'a_later']
+  );
+  assert.equal(upcoming[0].confirmationStatus, 'confirmed');
+  assert.equal(upcoming[1].customerName, 'BHX Q7');
+});
+
+test('Theme cycling helpers (P3-2): cycles light -> dark -> system -> light with Vietnamese labels', () => {
+  assert.equal(getNextThemePreference('light'), 'dark');
+  assert.equal(getNextThemePreference('dark'), 'system');
+  assert.equal(getNextThemePreference('system'), 'light');
+  assert.equal(themePreferenceLabel('light'), 'Sáng');
+  assert.equal(themePreferenceLabel('dark'), 'Tối');
+  assert.equal(themePreferenceLabel('system'), 'Theo thiết bị');
+});
+
+test('verifyCronSecret (P1-2): fails closed when unset and verifies Bearer / x-cron-secret in constant time', () => {
+  // Unset secret -> configured: false, authorized: false even if caller passes a header
+  assert.deepEqual(
+    verifyCronSecret({ authorization: 'Bearer anything' }, undefined),
+    { configured: false, authorized: false }
+  );
+  assert.deepEqual(
+    verifyCronSecret({ 'x-cron-secret': '   ' }, ''),
+    { configured: false, authorized: false }
+  );
+
+  const secret = 'super-secure-cron-secret-2026';
+  // Missing header
+  assert.deepEqual(verifyCronSecret({}, secret), { configured: true, authorized: false });
+  // Wrong secret
+  assert.deepEqual(
+    verifyCronSecret({ authorization: 'Bearer wrong-secret' }, secret),
+    { configured: true, authorized: false }
+  );
+  // Valid Bearer header
+  assert.deepEqual(
+    verifyCronSecret({ authorization: `Bearer ${secret}` }, secret),
+    { configured: true, authorized: true }
+  );
+  // Valid x-cron-secret header
+  assert.equal(extractCronSecretFromHeaders({ 'x-cron-secret': ` ${secret} ` }), secret);
+  assert.deepEqual(
+    verifyCronSecret({ 'x-cron-secret': secret }, secret),
+    { configured: true, authorized: true }
+  );
+});
+
+test('RBAC & Cloud Reminder Hardening: firestore.rules & server.ts enforce manager visibility and fail-closed cron', () => {
+  const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  assert.equal(rulesSrc.includes('isManagerOrAdmin()'), true, 'firestore.rules must include isManagerOrAdmin() helper');
+  assert.equal(rulesSrc.includes('match /reminderSchedules/{openingId}'), true, 'firestore.rules must guard reminderSchedules');
+  assert.equal(rulesSrc.includes('match /sentReminders/{reminderKey}'), true, 'firestore.rules must guard sentReminders');
+
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.equal(serverSrc.includes("app.get('/api/cron/reminders'"), true, 'server.ts must expose GET /api/cron/reminders');
+  assert.equal(serverSrc.includes("app.post('/api/cron/reminders'"), true, 'server.ts must expose POST /api/cron/reminders');
+  assert.equal(serverSrc.includes('res.status(503)'), true, 'server.ts must fail closed with 503 when CRON_SECRET is unset');
+  assert.equal(serverSrc.includes('hydrateRemindersFromCloud'), true, 'server.ts must hydrate reminders from cloud Firestore');
+});
+
+test('Onboarding Tips (v2.5.0): role filtering, per-account device storage isolation, and UI anchor wiring', () => {
+  assert.equal(resolveOnboardingRoleGroup({ canManageSchedule: false, canManageUsers: false }), 'staff');
+  assert.equal(resolveOnboardingRoleGroup({ canManageSchedule: true, canManageUsers: false }), 'manager');
+  assert.equal(resolveOnboardingRoleGroup({ canManageSchedule: true, canManageUsers: true }), 'admin');
+  assert.equal(onboardingRoleLabel('staff'), 'Nhân viên');
+  assert.equal(onboardingRoleLabel('manager'), 'Quản lý');
+  assert.equal(onboardingRoleLabel('admin'), 'Quản trị viên');
+
+  const staffSteps = buildOnboardingStepsForRole('staff');
+  const managerSteps = buildOnboardingStepsForRole('manager');
+  const adminSteps = buildOnboardingStepsForRole('admin');
+
+  assert.equal(staffSteps.some((s) => s.id === 'create-opening'), false, 'staff must not see create-opening tip');
+  assert.equal(staffSteps.some((s) => s.id === 'admin-users'), false, 'staff must not see admin-users tip');
+  assert.equal(staffSteps.some((s) => s.id === 'notifications-replay'), true, 'staff must see replay tips step');
+
+  assert.equal(managerSteps.some((s) => s.id === 'create-opening'), true, 'manager must see create-opening tip');
+  assert.equal(managerSteps.some((s) => s.id === 'admin-users'), false, 'manager must not see admin-users tip');
+
+  assert.equal(adminSteps.some((s) => s.id === 'create-opening'), true, 'admin must see create-opening tip');
+  assert.equal(adminSteps.some((s) => s.id === 'admin-users'), true, 'admin must see admin-users tip');
+
+  // Key isolation & non-collision with forbidden hcn_offline_* cache keys
+  assert.equal(ONBOARDING_TIPS_STORAGE_PREFIX.startsWith('hcn_offline_'), false);
+  const storeMap = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => storeMap.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      storeMap.set(k, v);
+    },
+    removeItem: (k: string) => {
+      storeMap.delete(k);
+    },
+  };
+
+  assert.equal(hasSeenOnboardingTips('uid_new_1', mockStorage), false);
+  assert.equal(hasSeenOnboardingTips('uid_new_2', mockStorage), false);
+
+  markOnboardingTipsSeen('uid_new_1', mockStorage, '2026-11-23T08:15:00Z');
+  assert.equal(hasSeenOnboardingTips('uid_new_1', mockStorage), true);
+  assert.equal(getOnboardingTipsSeenAt('uid_new_1', mockStorage), '2026-11-23T08:15:00Z');
+  // Another user logging into the same device must still automatically see tips
+  assert.equal(hasSeenOnboardingTips('uid_new_2', mockStorage), false);
+  assert.equal(getOnboardingStorageKey('uid_new_1') !== getOnboardingStorageKey('uid_new_2'), true);
+
+  clearOnboardingTipsSeen('uid_new_1', mockStorage);
+  assert.equal(hasSeenOnboardingTips('uid_new_1', mockStorage), false);
+
+  // Verify every step targetId maps to a data-tour attribute in the UI components
+  const uiSources = [
+    fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8'),
+    fs.readFileSync(path.resolve(process.cwd(), 'src/components/GanttTimelineView.tsx'), 'utf8'),
+    fs.readFileSync(path.resolve(process.cwd(), 'src/components/NotificationsView.tsx'), 'utf8'),
+  ].join('\n');
+
+  for (const step of adminSteps) {
+    assert.equal(
+      uiSources.includes(`"${step.targetId}"`) || uiSources.includes('`nav-${item.id}`'),
+      true,
+      `Missing UI data-tour anchor for onboarding step targetId="${step.targetId}"`
+    );
+  }
+});
+
+test('Discrete Opening Date Selection (v2.6.0): effective-date extraction, contiguous run grouping, formatting & scoped form wiring', () => {
+  // 1. sortUniqueDates cleans duplicates/invalid strings and sorts chronologically
+  assert.deepEqual(
+    sortUniqueDates(['2026-11-28', '2026-11-24', '2026-11-24', 'bad-date', '2026-11-25']),
+    ['2026-11-24', '2026-11-25', '2026-11-28']
+  );
+
+  // 2. getOpeningEffectiveDates strictly uses assigned workDates (never interpolating gap days 26 & 27)
+  const op = makeOpening({
+    id: 'op_discrete',
+    startDate: '2026-11-24',
+    endDate: '2026-11-28',
+  });
+  const opAssignments: Assignment[] = [
+    makeAssignment({ id: 'a1', openingId: 'op_discrete', userId: 'u1', workDate: '2026-11-24', session: 'morning' }),
+    makeAssignment({ id: 'a2', openingId: 'op_discrete', userId: 'u2', workDate: '2026-11-25', session: 'full_day' }),
+    makeAssignment({ id: 'a3', openingId: 'op_discrete', userId: 'u1', workDate: '2026-11-28', session: 'afternoon' }),
+    makeAssignment({ id: 'a_other', openingId: 'op_other', userId: 'u1', workDate: '2026-11-26', session: 'full_day' }),
+  ];
+
+  const effective = getOpeningEffectiveDates(op, opAssignments);
+  assert.deepEqual(effective, ['2026-11-24', '2026-11-25', '2026-11-28']);
+  assert.equal(effective.includes('2026-11-26'), false);
+  assert.equal(effective.includes('2026-11-27'), false);
+
+  // Fallback to [opening.startDate] when an opening has zero assignments
+  assert.deepEqual(getOpeningEffectiveDates(op, []), ['2026-11-24']);
+
+  // 3. groupContiguousDateRuns & formatDateRunsSummary handle contiguous, non-contiguous & month-crossing runs
+  assert.deepEqual(groupContiguousDateRuns(effective), [
+    ['2026-11-24', '2026-11-25'],
+    ['2026-11-28'],
+  ]);
+  assert.equal(formatDateRunsSummary(effective, false), '24/11–25/11, 28/11');
+  assert.equal(formatDateRunsSummary(effective, true), '24/11/2026 → 25/11/2026, 28/11/2026');
+  assert.equal(formatDateRunsSummary(['2026-11-30', '2026-12-01', '2026-12-05'], false), '30/11–01/12, 05/12');
+  assert.equal(formatDateRunsSummary(['2026-11-24'], true), '24/11/2026');
+
+  // 4. Verify OpeningFormDrawer uses MultiDateSelectInput (no DateRangeInput or enumerateDates),
+  //    while DayOffDrawer preserves DateRangeInput per scoped product requirement.
+  const openingFormSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/OpeningFormDrawer.tsx'), 'utf8');
+  assert.equal(openingFormSrc.includes('MultiDateSelectInput'), true, 'OpeningFormDrawer must use MultiDateSelectInput');
+  assert.equal(openingFormSrc.includes('DateRangeInput'), false, 'OpeningFormDrawer must not use DateRangeInput');
+  assert.equal(openingFormSrc.includes('enumerateDates'), false, 'OpeningFormDrawer must not interpolate gap dates with enumerateDates');
+
+  const dayOffDrawerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/DayOffDrawer.tsx'), 'utf8');
+  assert.equal(dayOffDrawerSrc.includes('DateRangeInput'), true, 'DayOffDrawer must retain DateRangeInput');
+});
+
+test('Map Availability Filter (v2.6.1): hides completely past & cancelled openings, keeps today/upcoming/spanning openings sorted chronologically', () => {
+  const today = '2026-11-24';
+  const opPast = makeOpening({
+    id: 'op_past',
+    locationName: 'Điểm Đã Qua',
+    startDate: '2026-11-20',
+    endDate: '2026-11-23',
+    status: 'active',
+  });
+  const opCancelled = makeOpening({
+    id: 'op_cancelled',
+    locationName: 'Điểm Đã Hủy',
+    startDate: '2026-11-26',
+    endDate: '2026-11-26',
+    status: 'cancelled',
+  });
+  const opSpanning = makeOpening({
+    id: 'op_spanning',
+    locationName: 'Điểm Đa Ngày Rời',
+    startDate: '2026-11-21',
+    endDate: '2026-11-27',
+    status: 'active',
+  });
+  const opToday = makeOpening({
+    id: 'op_today',
+    locationName: 'Điểm Hôm Nay',
+    startDate: '2026-11-24',
+    endDate: '2026-11-24',
+    status: 'active',
+  });
+  const opFuture = makeOpening({
+    id: 'op_future',
+    locationName: 'Điểm Tương Lai',
+    startDate: '2026-11-29',
+    endDate: '2026-11-29',
+    status: 'active',
+  });
+
+  const assignments: Assignment[] = [
+    makeAssignment({ id: 'a_past', openingId: 'op_past', userId: 'u1', workDate: '2026-11-23', session: 'full_day' }),
+    makeAssignment({ id: 'a_cancel', openingId: 'op_cancelled', userId: 'u1', workDate: '2026-11-26', session: 'full_day' }),
+    // opSpanning has past day (21/11) and future day (27/11) -> MUST stay visible on Map with full date summary
+    makeAssignment({ id: 'a_span_1', openingId: 'op_spanning', userId: 'u1', workDate: '2026-11-21', session: 'morning' }),
+    makeAssignment({ id: 'a_span_2', openingId: 'op_spanning', userId: 'u1', workDate: '2026-11-27', session: 'full_day' }),
+    makeAssignment({ id: 'a_today', openingId: 'op_today', userId: 'u1', workDate: '2026-11-24', session: 'full_day' }),
+    makeAssignment({ id: 'a_future', openingId: 'op_future', userId: 'u1', workDate: '2026-11-29', session: 'afternoon' }),
+  ];
+
+  assert.equal(isOpeningAvailableOnOrAfter(opPast, assignments, today), false);
+  assert.equal(isOpeningAvailableOnOrAfter(opCancelled, assignments, today), false);
+  assert.equal(isOpeningAvailableOnOrAfter(opSpanning, assignments, today), true);
+  assert.equal(isOpeningAvailableOnOrAfter(opToday, assignments, today), true);
+
+  const { availableOpenings, hiddenPastCount } = filterAvailableMapOpenings(
+    [opFuture, opPast, opCancelled, opSpanning, opToday],
+    assignments,
+    today
+  );
+
+  // Ordered by nearest upcoming date: today (24/11) -> spanning (27/11) -> future (29/11)
+  assert.deepEqual(
+    availableOpenings.map((o) => o.id),
+    ['op_today', 'op_spanning', 'op_future']
+  );
+  // Only active past opening counts as hiddenPastCount (cancelled excluded)
+  assert.equal(hiddenPastCount, 1);
+  // Full scheduled dates (both 21/11 and 27/11) remain formatted for op_spanning
+  assert.equal(
+    formatDateRunsSummary(getOpeningEffectiveDates(opSpanning, assignments), false),
+    '21/11, 27/11'
+  );
+
+  const mapViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/LocationMapView.tsx'), 'utf8');
+  assert.equal(mapViewSrc.includes('filterAvailableMapOpenings'), true, 'LocationMapView must use filterAvailableMapOpenings');
+});
+
+test('Map Marker Clustering & Spiderfy (v2.7.0): separates selected pin, clusters dense points, and spiderfies co-located points', () => {
+  // 1. Web Mercator round-trip precision
+  const projected = projectLatLngToWorldPx(10.776889, 106.700806, 15);
+  const roundTrip = unprojectWorldPxToLatLng(projected.x, projected.y, 15);
+  assert.ok(Math.abs(roundTrip.lat - 10.776889) < 1e-8);
+  assert.ok(Math.abs(roundTrip.lng - 106.700806) < 1e-8);
+
+  const samplePoints = [
+    // Selected point sits right next to p2 & p3 in District 1, HCMC -> must remain unclustered!
+    { id: 'p_selected', indexNumber: 1, label: 'Điểm Đang Chọn', lat: 10.7768, lng: 106.7008 },
+    // Two nearby points ~300m apart -> cluster at zoom 11 (zoom-to-split), separate at zoom 17
+    { id: 'p2', indexNumber: 2, label: 'Điểm Q1 A', lat: 10.7775, lng: 106.7015 },
+    { id: 'p3', indexNumber: 3, label: 'Điểm Q1 B', lat: 10.7795, lng: 106.7035 },
+    // Far isolated point (Hanoi)
+    { id: 'p_hanoi', indexNumber: 4, label: 'Điểm Hà Nội', lat: 21.0285, lng: 105.8542 },
+  ];
+
+  // At city overview zoom 12: p_selected stays separate, p2 + p3 cluster together (zoom-to-split), p_hanoi is single
+  const cityLayout = clusterMapPoints({
+    points: samplePoints,
+    selectedId: 'p_selected',
+    zoom: 12,
+    clusterRadiusPx: 54,
+  });
+  assert.equal(cityLayout.selectedPoint?.id, 'p_selected');
+  assert.deepEqual(
+    cityLayout.singlePoints.map((p) => p.id),
+    ['p_hanoi']
+  );
+  assert.equal(cityLayout.clusters.length, 1);
+  assert.deepEqual(
+    cityLayout.clusters[0].members.map((m) => m.id),
+    ['p2', 'p3']
+  );
+  assert.equal(cityLayout.clusters[0].shouldSpiderfyOnClick, false);
+
+  // At zoomed-in street level zoom 17: p2 and p3 split apart into separate single points
+  const streetLayout = clusterMapPoints({
+    points: samplePoints,
+    selectedId: 'p_selected',
+    zoom: 17,
+    clusterRadiusPx: 54,
+  });
+  assert.equal(streetLayout.selectedPoint?.id, 'p_selected');
+  assert.equal(streetLayout.clusters.length, 0);
+  assert.equal(streetLayout.singlePoints.length, 3);
+
+  // Co-located points (same mall / identical coordinates) -> trigger spiderfy even at lower/mid zoom
+  const colocated = [
+    { id: 'c1', indexNumber: 1, label: 'Kiosk A', lat: 10.7768, lng: 106.7008 },
+    { id: 'c2', indexNumber: 2, label: 'Kiosk B', lat: 10.77682, lng: 106.70082 },
+    { id: 'c3', indexNumber: 3, label: 'Kiosk C', lat: 10.77681, lng: 106.70081 },
+  ];
+  const colocatedLayout = clusterMapPoints({
+    points: colocated,
+    selectedId: null,
+    zoom: 15,
+    clusterRadiusPx: 54,
+  });
+  assert.equal(colocatedLayout.clusters.length, 1);
+  assert.equal(colocatedLayout.clusters[0].shouldSpiderfyOnClick, true);
+
+  // Spiderfy produces distinct screen-separated coordinates around cluster center
+  const spiderPositions = computeSpiderfyPositions({
+    centerLat: colocatedLayout.clusters[0].centerLat,
+    centerLng: colocatedLayout.clusters[0].centerLng,
+    members: colocatedLayout.clusters[0].members,
+    zoom: 17,
+  });
+  assert.equal(spiderPositions.length, 3);
+  const pxCoords = spiderPositions.map((s) => projectLatLngToWorldPx(s.lat, s.lng, 17));
+  for (let i = 0; i < pxCoords.length; i++) {
+    for (let j = i + 1; j < pxCoords.length; j++) {
+      const distPx = Math.hypot(pxCoords[i].x - pxCoords[j].x, pxCoords[i].y - pxCoords[j].y);
+      assert.ok(distPx >= 40, `Spiderfied markers must remain well-separated (${distPx.toFixed(1)}px)`);
+    }
+  }
+
+  const mapViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/LocationMapView.tsx'), 'utf8');
+  assert.equal(mapViewSrc.includes('clusterMapPoints'), true);
+  assert.equal(mapViewSrc.includes('computeSpiderfyPositions'), true);
+});
+
+test('buildReminderSchedulePayload (v2.8.0): excludes busy staff per date without dropping non-busy dates or creator fallback', () => {
+  const op1: OpeningEvent = {
+    id: 'op_1',
+    customerName: 'A',
+    locationName: 'Store 1',
+    address: '123 Lê Lợi',
+    lat: null,
+    lng: null,
+    mapsUrl: '',
+    startDate: '2026-12-01',
+    endDate: '2026-12-02',
+    notes: '',
+    status: 'active',
+    createdBy: 'usr_mgr',
+    createdAt: '2026-11-20T00:00:00Z',
+    updatedAt: '2026-11-20T00:00:00Z',
+  };
+  const opCancelled: OpeningEvent = { ...op1, id: 'op_cancelled', status: 'cancelled' };
+  const opUnassigned: OpeningEvent = { ...op1, id: 'op_unassigned', startDate: '2026-12-03', endDate: '2026-12-03' };
+
+  const assignments: Assignment[] = [
+    {
+      id: 'a1',
+      openingId: 'op_1',
+      userId: 'u1',
+      workDate: '2026-12-01',
+      session: 'morning',
+      confirmationStatus: 'busy',
+      busyNote: 'Bận sáng 1/12',
+      updatedAt: '2026-11-20T00:00:00Z',
+    },
+    {
+      id: 'a2',
+      openingId: 'op_1',
+      userId: 'u1',
+      workDate: '2026-12-02',
+      session: 'morning',
+      confirmationStatus: 'confirmed',
+      busyNote: '',
+      updatedAt: '2026-11-20T00:00:00Z',
+    },
+    {
+      id: 'a3',
+      openingId: 'op_1',
+      userId: 'u2',
+      workDate: '2026-12-01',
+      session: 'afternoon',
+      confirmationStatus: 'busy',
+      busyNote: 'Bận chiều 1/12',
+      updatedAt: '2026-11-20T00:00:00Z',
+    },
+  ];
+
+  const payload = buildReminderSchedulePayload([op1, opCancelled, opUnassigned], assignments);
+  assert.deepEqual(payload.map((p) => p.id), ['op_1', 'op_unassigned']);
+
+  const r1 = payload.find((p) => p.id === 'op_1')!;
+  // Both u1 & u2 are busy on 2026-12-01 -> explicit empty array [] (creator usr_mgr is added on startDate since unassigned on startDate)
+  assert.deepEqual(r1.perDateStaff['2026-12-01'], ['usr_mgr']);
+  assert.deepEqual(r1.perDateStaff['2026-12-02'], ['u1']);
+  assert.deepEqual(r1.recipientStaffIds, ['u1', 'usr_mgr']);
+
+  // If creator IS assigned on startDate and marked busy, all-busy date must become []
+  const creatorBusyPayload = buildReminderSchedulePayload(
+    [{ ...op1, id: 'op_all_busy' }],
+    [
+      {
+        id: 'ab1',
+        openingId: 'op_all_busy',
+        userId: 'usr_mgr',
+        workDate: '2026-12-01',
+        session: 'full_day',
+        confirmationStatus: 'busy',
+        busyNote: 'Nghỉ',
+        updatedAt: '2026-11-20T00:00:00Z',
+      },
+    ]
+  );
+  assert.deepEqual(creatorBusyPayload[0].perDateStaff['2026-12-01'], []);
+  assert.deepEqual(creatorBusyPayload[0].recipientStaffIds, []);
+
+  // Unassigned opening keeps createdBy on startDate
+  const rUnassigned = payload.find((p) => p.id === 'op_unassigned')!;
+  assert.deepEqual(rUnassigned.perDateStaff['2026-12-03'], ['usr_mgr']);
+  assert.deepEqual(rUnassigned.recipientStaffIds, ['usr_mgr']);
+});
+
+test('resolveAssignmentsToRespond (v2.8.0): supports selective workDates / assignmentIds and normalizes busyNote', () => {
+  const myAsgs: Assignment[] = [
+    {
+      id: 'a_d1',
+      openingId: 'op1',
+      userId: 'u1',
+      workDate: '2026-12-01',
+      session: 'morning',
+      confirmationStatus: 'pending',
+      busyNote: '',
+      updatedAt: '2026-11-20T00:00:00Z',
+    },
+    {
+      id: 'a_d2',
+      openingId: 'op1',
+      userId: 'u1',
+      workDate: '2026-12-02',
+      session: 'afternoon',
+      confirmationStatus: 'confirmed',
+      busyNote: '',
+      updatedAt: '2026-11-20T00:00:00Z',
+    },
+  ];
+
+  // Selective by workDates
+  const longReason = 'x'.repeat(600);
+  const byDate = resolveAssignmentsToRespond(myAsgs, 'busy', `  ${longReason}  `, {
+    workDates: ['2026-12-01'],
+  });
+  assert.deepEqual(byDate.targets.map((t) => t.id), ['a_d1']);
+  assert.deepEqual(byDate.affectedDates, ['2026-12-01']);
+  assert.equal(byDate.nextBusyNote.length, 500);
+
+  // Selective by assignmentIds clearing busyNote on confirmed
+  const byId = resolveAssignmentsToRespond(myAsgs, 'confirmed', 'ignored note', {
+    assignmentIds: ['a_d2'],
+  });
+  assert.deepEqual(byId.targets.map((t) => t.id), ['a_d2']);
+  assert.deepEqual(byId.affectedDates, ['2026-12-02']);
+  assert.equal(byId.nextBusyNote, '');
+
+  // Full-event quick response when no options provided
+  const all = resolveAssignmentsToRespond(myAsgs, 'confirmed', '');
+  assert.equal(all.targets.length, 2);
+  assert.deepEqual(all.affectedDates, ['2026-12-01', '2026-12-02']);
+});
+
+test('filterScheduleForDisplayAndExport (v2.8.0): search query filters openings, users, assignments, and conflicts consistently', () => {
+  const u1 = makeUser('u1', 'Nguyễn Văn An');
+  const u2 = makeUser('u2', 'Trần Thị Bình');
+  const op1: OpeningEvent = {
+    id: 'op_saigon',
+    customerName: 'Khách A',
+    locationName: 'Chi nhánh Quận 1',
+    address: '10 Nguyễn Huệ',
+    lat: null,
+    lng: null,
+    mapsUrl: '',
+    startDate: '2026-12-01',
+    endDate: '2026-12-01',
+    notes: '',
+    status: 'active',
+    createdBy: 'usr_admin',
+    createdAt: '2026-11-20T00:00:00Z',
+    updatedAt: '2026-11-20T00:00:00Z',
+  };
+  const op2: OpeningEvent = {
+    ...op1,
+    id: 'op_hanoi',
+    customerName: 'Khách B',
+    locationName: 'Chi nhánh Hoàn Kiếm',
+    address: '20 Tràng Tiền',
+  };
+  const asgs: Assignment[] = [
+    {
+      id: 'a1',
+      openingId: 'op_saigon',
+      userId: 'u1',
+      workDate: '2026-12-01',
+      session: 'morning',
+      confirmationStatus: 'confirmed',
+      busyNote: '',
+      updatedAt: '2026-11-20T00:00:00Z',
+    },
+    {
+      id: 'a2',
+      openingId: 'op_hanoi',
+      userId: 'u2',
+      workDate: '2026-12-01',
+      session: 'morning',
+      confirmationStatus: 'confirmed',
+      busyNote: '',
+      updatedAt: '2026-11-20T00:00:00Z',
+    },
+  ];
+  const conflicts = [
+    {
+      userId: 'u1',
+      userName: 'Nguyễn Văn An',
+      workDate: '2026-12-01',
+      assignmentAId: 'a1',
+      assignmentBId: 'a_other',
+      openingAId: 'op_saigon',
+      openingAName: 'Chi nhánh Quận 1',
+      sessionA: 'morning' as const,
+      openingBId: 'op_other',
+      openingBName: 'Khác',
+      sessionB: 'morning' as const,
+    },
+  ];
+
+  // Searching a staff name matches their opening & scopes users/assignments/conflicts
+  const byUser = filterScheduleForDisplayAndExport({
+    openings: [op1, op2],
+    assignments: asgs,
+    users: [u1, u2],
+    conflicts,
+    onlyMySchedule: false,
+    currentUserId: 'usr_admin',
+    showCancelled: false,
+    searchQuery: 'Nguyễn Văn An',
+  });
+  assert.deepEqual(byUser.filteredOpenings.map((o) => o.id), ['op_saigon']);
+  assert.deepEqual(byUser.exportUsers.map((u) => u.id), ['u1']);
+  assert.deepEqual(byUser.exportAssignments.map((a) => a.id), ['a1']);
+  assert.equal(byUser.scopedConflicts.length, 1);
+
+  // Searching store/address includes assigned staff on that opening
+  const byStore = filterScheduleForDisplayAndExport({
+    openings: [op1, op2],
+    assignments: asgs,
+    users: [u1, u2],
+    conflicts,
+    onlyMySchedule: false,
+    currentUserId: 'usr_admin',
+    showCancelled: false,
+    searchQuery: 'Tràng Tiền',
+  });
+  assert.deepEqual(byStore.filteredOpenings.map((o) => o.id), ['op_hanoi']);
+  assert.deepEqual(byStore.exportUsers.map((u) => u.id), ['u2']);
+  assert.equal(byStore.scopedConflicts.length, 0);
+});
+
+test('v2.8.0 Regression Guards: 18:00 reminder leak fix, Firestore rules & chunking, restore preview, and sticky notifications', () => {
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.equal(serverSrc.includes('hasExplicitTomorrow'), true, 'server.ts must check hasExplicitTomorrow to avoid fallbackStaff leak when all staff are busy');
+
+  const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  assert.equal(rulesSrc.includes("'cancelled'") && rulesSrc.includes("'active'"), true, 'firestore.rules must validate active/cancelled transitions');
+  assert.equal(rulesSrc.includes('memberStaffId'), true, 'firestore.rules must guard memberStaffId claims and cleanup');
+
+  const syncSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useRealtimeSync.ts'), 'utf8');
+  assert.equal(syncSrc.includes('commitInChunks'), true, 'useRealtimeSync must chunk Firestore writes under batch limit');
+  assert.equal(syncSrc.includes('restoreOpening'), true, 'useRealtimeSync must export restoreOpening');
+
+  const drawerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/OpeningDetailDrawer.tsx'), 'utf8');
+  assert.equal(drawerSrc.includes('Khôi phục lịch'), true, 'OpeningDetailDrawer must support restoring cancelled openings');
+  assert.equal(drawerSrc.includes('collectSubmissionConflicts') && drawerSrc.includes('collectDayOffConflicts'), true, 'OpeningDetailDrawer must preview conflicts before restoring');
+
+  const notifSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/NotificationsView.tsx'), 'utf8');
+  assert.equal(notifSrc.includes('Đánh dấu đã đọc'), true, 'NotificationsView must use explicit Đánh dấu đã đọc button instead of auto-marking on card click');
+});
+
+test('computeVirtualWindow (v2.8.1): slices variable-height rows cleanly with exact spacer heights and overscan', () => {
+  const empty = computeVirtualWindow({ rowHeights: [], scrollTop: 0, viewportHeight: 400 });
+  assert.deepEqual(
+    { start: empty.startIndex, end: empty.endIndex, top: empty.topSpacerPx, bot: empty.bottomSpacerPx, total: empty.totalHeight },
+    { start: 0, end: -1, top: 0, bot: 0, total: 0 }
+  );
+
+  // 100 rows alternating 48px and 96px (total = 50 * 48 + 50 * 96 = 7200px)
+  const heights = Array.from({ length: 100 }, (_, i) => (i % 2 === 0 ? 48 : 96));
+  const mid = computeVirtualWindow({
+    rowHeights: heights,
+    scrollTop: 1440, // row 20 starts at 1440px (10*48 + 10*96)
+    viewportHeight: 300,
+    overscan: 3,
+  });
+  assert.equal(mid.totalHeight, 7200);
+  // Raw visible range around rows 20..24; with overscan 3 -> starts at 17
+  assert.equal(mid.startIndex, 17);
+  assert.ok(mid.endIndex >= 24 && mid.endIndex <= 28);
+  const renderedHeight = heights
+    .slice(mid.startIndex, mid.endIndex + 1)
+    .reduce((sum, h) => sum + h, 0);
+  assert.equal(mid.topSpacerPx + renderedHeight + mid.bottomSpacerPx, mid.totalHeight);
+
+  // Clamping scrollTop beyond bottom still covers final row with 0 bottom spacer
+  const bottom = computeVirtualWindow({
+    rowHeights: heights,
+    scrollTop: 99999,
+    viewportHeight: 300,
+    overscan: 2,
+  });
+  assert.equal(bottom.endIndex, 99);
+  assert.equal(bottom.bottomSpacerPx, 0);
+});
+
+test('computeScheduleOverviewStats (v2.8.1): counts unfinished/ongoing openings with all their shifts & conflicts while excluding finished/cancelled ones', () => {
+  const refToday = '2026-11-24';
+  const base: Omit<OpeningEvent, 'id' | 'startDate' | 'endDate' | 'status'> = {
+    customerName: 'Khách',
+    locationName: 'Store',
+    address: 'HCM',
+    lat: null,
+    lng: null,
+    mapsUrl: '',
+    notes: '',
+    createdBy: 'usr_mgr',
+    createdAt: '2026-11-01T00:00:00Z',
+    updatedAt: '2026-11-01T00:00:00Z',
+  };
+
+  // 1. Completely finished opening (20/11 - 22/11) -> excluded
+  const opPast: OpeningEvent = { ...base, id: 'op_past', startDate: '2026-11-20', endDate: '2026-11-22', status: 'active' };
+  // 2. Ongoing unfinished opening (21/11 - 26/11) -> included WITH ALL shifts (including 21/11!)
+  const opOngoing: OpeningEvent = { ...base, id: 'op_ongoing', startDate: '2026-11-21', endDate: '2026-11-26', status: 'active' };
+  // 3. Future unassigned opening (28/11 - 29/11) -> included
+  const opFuture: OpeningEvent = { ...base, id: 'op_future', startDate: '2026-11-28', endDate: '2026-11-29', status: 'active' };
+  // 4. Cancelled upcoming opening -> excluded
+  const opCancelled: OpeningEvent = { ...base, id: 'op_cancel', startDate: '2026-11-27', endDate: '2026-11-28', status: 'cancelled' };
+
+  const asgs: Assignment[] = [
+    // Past opening shifts
+    { id: 'ap1', openingId: 'op_past', userId: 'u1', workDate: '2026-11-21', session: 'morning', confirmationStatus: 'pending', busyNote: '', updatedAt: '' },
+    { id: 'ap2', openingId: 'op_past', userId: 'u2', workDate: '2026-11-22', session: 'afternoon', confirmationStatus: 'busy', busyNote: 'Nghỉ', updatedAt: '' },
+    // Ongoing opening shifts (21/11 pending + 26/11 busy) -> BOTH counted because op_ongoing is unfinished!
+    { id: 'ao1', openingId: 'op_ongoing', userId: 'u1', workDate: '2026-11-21', session: 'morning', confirmationStatus: 'pending', busyNote: '', updatedAt: '' },
+    { id: 'ao2', openingId: 'op_ongoing', userId: 'u2', workDate: '2026-11-26', session: 'full_day', confirmationStatus: 'busy', busyNote: 'Bận', updatedAt: '' },
+    // Cancelled opening shift
+    { id: 'ac1', openingId: 'op_cancel', userId: 'u1', workDate: '2026-11-27', session: 'morning', confirmationStatus: 'pending', busyNote: '', updatedAt: '' },
+  ];
+
+  const conflicts = [
+    // Past-only conflict (both openings finished) -> hidden
+    {
+      userId: 'u1',
+      userName: 'U1',
+      workDate: '2026-11-20',
+      assignmentAId: 'ap1',
+      assignmentBId: 'ap_other',
+      openingAId: 'op_past',
+      openingAName: 'Past',
+      sessionA: 'morning' as const,
+      openingBId: 'op_past_2',
+      openingBName: 'Past 2',
+      sessionB: 'morning' as const,
+    },
+    // Conflict involving op_ongoing on 21/11 -> kept because op_ongoing is unfinished!
+    {
+      userId: 'u1',
+      userName: 'U1',
+      workDate: '2026-11-21',
+      assignmentAId: 'ao1',
+      assignmentBId: 'ap1',
+      openingAId: 'op_ongoing',
+      openingAName: 'Ongoing',
+      sessionA: 'morning' as const,
+      openingBId: 'op_past',
+      openingBName: 'Past',
+      sessionB: 'morning' as const,
+    },
+  ];
+
+  assert.equal(isOpeningUnfinishedOnOrAfter(opPast, asgs, refToday), false);
+  assert.equal(isOpeningUnfinishedOnOrAfter(opOngoing, asgs, refToday), true);
+  assert.equal(isOpeningUnfinishedOnOrAfter(opFuture, asgs, refToday), true);
+  assert.equal(isOpeningUnfinishedOnOrAfter(opCancelled, asgs, refToday), false);
+
+  const stats = computeScheduleOverviewStats({
+    openings: [opPast, opOngoing, opFuture, opCancelled],
+    assignments: asgs,
+    conflicts,
+    referenceYMD: refToday,
+  });
+
+  assert.equal(stats.activeOps, 2); // op_ongoing + op_future
+  assert.equal(stats.pendingConfirmations, 1); // ao1 (21/11 of ongoing)
+  assert.equal(stats.busyCount, 1); // ao2 (26/11 of ongoing)
+  assert.equal(stats.conflictCount, 1); // only conflict involving op_ongoing
+  assert.deepEqual(stats.visibleConflicts.map((c) => c.workDate), ['2026-11-21']);
+});
+
+test('v2.8.1 UI & Component Wiring: Gantt/Event virtualization and Map label update', () => {
+  const ganttSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/GanttTimelineView.tsx'), 'utf8');
+  assert.equal(ganttSrc.includes('computeVirtualWindow'), true, 'GanttTimelineView must virtualize rows with computeVirtualWindow');
+  assert.equal(ganttSrc.includes('computeScheduleOverviewStats'), true, 'GanttTimelineView must compute stats via computeScheduleOverviewStats');
+  assert.equal(ganttSrc.includes('visibleBannerConflicts'), true, 'GanttTimelineView conflict banner must sync with unfinished stats');
+
+  const mapSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/LocationMapView.tsx'), 'utf8');
+  assert.equal(mapSrc.includes('Các điểm khai trương ({availableOpenings.length})'), true, 'LocationMapView must display "Các điểm khai trương" header');
+  assert.equal(mapSrc.includes('Điểm khả dụng'), false, 'LocationMapView must no longer contain "Điểm khả dụng"');
+});
+
+test('v2.8.2 Optimization: buildGanttLanesForUser matches exactly with and without precomputed maps/slice', () => {
+  const visibleDates = ['2026-11-24', '2026-11-25', '2026-11-26', '2026-11-27'];
+  const users = [makeUser('u1', 'Nguyễn Văn A'), makeUser('u2', 'Trần Thị B')];
+  const openings: OpeningEvent[] = [
+    makeOpening({ id: 'op_1', startDate: '2026-11-24', endDate: '2026-11-25' }),
+    makeOpening({ id: 'op_2', startDate: '2026-11-25', endDate: '2026-11-27' }),
+  ];
+  const assignments: Assignment[] = [
+    makeAssignment({ id: 'a1', openingId: 'op_1', userId: 'u1', workDate: '2026-11-24', session: 'morning', confirmationStatus: 'confirmed' }),
+    makeAssignment({ id: 'a2', openingId: 'op_1', userId: 'u1', workDate: '2026-11-25', session: 'morning', confirmationStatus: 'confirmed' }),
+    makeAssignment({ id: 'a3', openingId: 'op_2', userId: 'u1', workDate: '2026-11-25', session: 'afternoon', confirmationStatus: 'pending' }),
+    makeAssignment({ id: 'a4', openingId: 'op_2', userId: 'u2', workDate: '2026-11-26', session: 'full_day', confirmationStatus: 'confirmed' }),
+  ];
+  const { conflictedAssignmentIds } = computeConflicts(assignments, openings, users);
+
+  const baseline = buildGanttLanesForUser('u1', visibleDates, assignments, openings, conflictedAssignmentIds, false);
+  const dateIndexMap = new Map(visibleDates.map((d, idx) => [d, idx]));
+  const openingMap = new Map(openings.map((o) => [o.id, o]));
+  const userAssignments = assignments.filter((a) => a.userId === 'u1');
+
+  const optimized = buildGanttLanesForUser('u1', visibleDates, assignments, openings, conflictedAssignmentIds, false, {
+    dateIndexMap,
+    openingMap,
+    userAssignments,
+  });
+
+  assert.deepEqual(optimized, baseline);
+  assert.equal(optimized.bars.length, 2);
+});
+
+test('v2.8.2 Optimization: firestoreSyncMappers normalize, map, and sort documents safely', () => {
+  const normalized = normalizeStaffScheduleEntries([
+    { userId: 'u1', workDate: '2026-11-25', session: 'morning' },
+    { userId: 'u1', workDate: '2026-11-25', session: 'full_day' },
+    { userId: 'u2', workDate: '2026-11-26', session: 'afternoon' },
+    { userId: 'u2', workDate: '2026-11-26', session: 'afternoon' },
+  ]);
+  assert.deepEqual(normalized, [
+    { userId: 'u1', workDate: '2026-11-25', session: 'full_day' },
+    { userId: 'u2', workDate: '2026-11-26', session: 'afternoon' },
+  ]);
+
+  const mappedOp = mapOpeningDoc({
+    id: 'op_safe',
+    data: () => ({
+      customerName: 'Khách A',
+      locationName: 'Điểm 1',
+      address: 'Hà Nội',
+      lat: 21.0285,
+      lng: 105.8542,
+      mapsUrl: 'javascript:alert(1)',
+      startDate: '2026-11-25',
+      endDate: '2026-11-26',
+      status: 'active',
+      createdAt: { toDate: () => new Date('2026-11-20T00:00:00.000Z') },
+      updatedAt: '2026-11-21T00:00:00.000Z',
+    }),
+  });
+  assert.equal(mappedOp.mapsUrl, '');
+  assert.equal(mappedOp.createdAt, '2026-11-20T00:00:00.000Z');
+
+  const mappedAsg = mapAssignmentDoc({
+    id: 'asg_1',
+    data: () => ({
+      openingId: 'op_safe',
+      userId: 'u1',
+      workDate: '2026-11-25',
+      session: 'morning',
+      confirmationStatus: 'confirmed',
+      updatedAt: '2026-11-21T00:00:00.000Z',
+    }),
+  });
+  assert.equal(mappedAsg.busyNote, '');
+  assert.equal(mappedAsg.confirmationStatus, 'confirmed');
+
+  const sortedOps = sortOpeningsList([
+    makeOpening({ id: 'op_b', startDate: '2026-11-28', endDate: '2026-11-29' }),
+    makeOpening({ id: 'op_a', startDate: '2026-11-24', endDate: '2026-11-25' }),
+  ]);
+  assert.deepEqual(sortedOps.map((o) => o.id), ['op_a', 'op_b']);
+});
+
+test('v2.8.2 Optimization: lazy loading, dynamic export imports, and Vite chunk splitting are configured', () => {
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.equal(appSrc.includes('React.lazy(') || appSrc.includes('lazy('), true, 'App.tsx must use React.lazy for non-initial views/drawers');
+  assert.equal(appSrc.includes('<Suspense'), true, 'App.tsx must wrap lazy views in Suspense');
+  assert.equal(appSrc.includes('MapTabSkeleton'), true, 'App.tsx must use MapTabSkeleton fallback');
+  assert.equal(appSrc.includes('AdminTabSkeleton'), true, 'App.tsx must use AdminTabSkeleton fallback');
+
+  const fallbackPath = path.resolve(process.cwd(), 'src/components/LazyLoadFallbacks.tsx');
+  assert.equal(fs.existsSync(fallbackPath), true, 'LazyLoadFallbacks.tsx must exist');
+
+  const exportSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/utils/exportReports.ts'), 'utf8');
+  assert.equal(/^import\s+(?!type\b).*\s+from\s+['"]xlsx['"]/m.test(exportSrc), false, 'exportReports.ts must not statically import xlsx at runtime');
+  assert.equal(/^import\s+(?!type\b).*\s+from\s+['"]jspdf['"]/m.test(exportSrc), false, 'exportReports.ts must not statically import jspdf at runtime');
+  assert.equal(exportSrc.includes("import('xlsx')"), true, 'exportReports.ts must dynamically import xlsx');
+  assert.equal(exportSrc.includes("import('jspdf')"), true, 'exportReports.ts must dynamically import jspdf');
+
+  const ganttSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/GanttTimelineView.tsx'), 'utf8');
+  assert.equal(/^import\s+(?!type\b).*\s+from\s+['"]\.\.\/utils\/exportReports['"]/m.test(ganttSrc), false, 'GanttTimelineView.tsx must not statically import exportReports');
+  assert.equal(ganttSrc.includes("import('../utils/exportReports')"), true, 'GanttTimelineView.tsx must dynamically import exportReports');
+  assert.equal(ganttSrc.includes('DayOffCellModal'), true, 'GanttTimelineView.tsx must use extracted DayOffCellModal');
+
+  const distAssetsDir = path.resolve(process.cwd(), 'dist/assets');
+  if (fs.existsSync(distAssetsDir)) {
+    const assetFiles = fs.readdirSync(distAssetsDir).filter((f) => f.endsWith('.js'));
+    assert.equal(assetFiles.some((f) => f.includes('vendor-firebase')), true, 'dist/assets must split vendor-firebase chunk');
+    assert.equal(assetFiles.some((f) => f.includes('vendor-leaflet')), true, 'dist/assets must split vendor-leaflet chunk');
+    assert.equal(assetFiles.some((f) => f.includes('exportReports')), true, 'dist/assets must split lazy exportReports chunk');
+  }
+});
+
+test('v2.8.3 Firestore Connection Fix: configures experimentalForceLongPolling, databaseId, authInfo, and offline-aware testConnection', () => {
+  const fbSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/firebase.ts'), 'utf8');
+  assert.equal(fbSrc.includes('initializeFirestore'), true, 'firebase.ts must use initializeFirestore in browser');
+  assert.equal(fbSrc.includes('experimentalForceLongPolling: true'), true, 'firebase.ts must enable experimentalForceLongPolling to avoid WebChannel 10s proxy hangs');
+  assert.equal(fbSrc.includes('firebaseConfig.firestoreDatabaseId'), true, 'firebase.ts must bind configured firestoreDatabaseId');
+  assert.equal(fbSrc.includes('getDocFromServer'), true, 'firebase.ts must keep getDocFromServer connection probe');
+  assert.equal(fbSrc.includes('authInfo'), true, 'firebase.ts must include authInfo in FirestoreErrorInfo');
+  assert.equal(fbSrc.includes('navigator.onLine'), true, 'firebase.ts must defer startup probe when browser is offline');
+});
+
+test('v2.8.4 Pre-Publish Security, PWA & UI Readiness: enforces rules identity checks, server cache headers, and accessible UI', () => {
+  const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  assert.equal(
+    rulesSrc.includes('incoming().actorUserId == memberStaffId()'),
+    true,
+    'firestore.rules must enforce actorUserId == memberStaffId() on staff_response notifications'
+  );
+  assert.equal(
+    rulesSrc.includes('incoming().requiresConfirmation == false'),
+    true,
+    'firestore.rules must enforce requiresConfirmation == false on staff_response notifications'
+  );
+  assert.equal(
+    rulesSrc.includes('incoming().isRead == false'),
+    true,
+    'firestore.rules must enforce isRead == false on staff_response notifications'
+  );
+  assert.equal(
+    rulesSrc.includes('(isAdmin() || (isActiveMember() && incoming().staffId == memberStaffId()))'),
+    true,
+    'firestore.rules must enforce staffId == memberStaffId() on non-admin notification prefs and push device creation'
+  );
+
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.equal(serverSrc.includes("app.set('trust proxy', 1)"), true, 'server.ts must configure trust proxy for Cloud Run rate limiting');
+  assert.equal(serverSrc.includes("app.get('/api/health'"), true, 'server.ts must expose /api/health endpoint');
+  assert.equal(
+    serverSrc.includes("normalized.endsWith('/sw.js')") &&
+      serverSrc.includes("normalized.endsWith('/manifest.webmanifest')") &&
+      serverSrc.includes("res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate')"),
+    true,
+    'server.ts must serve sw.js, manifest.webmanifest, and index.html with no-cache headers'
+  );
+  assert.equal(
+    serverSrc.includes("res.setHeader('Cache-Control', 'public, max-age=31536000, immutable')"),
+    true,
+    'server.ts must serve hashed /assets/ with immutable cache headers'
+  );
+
+  const ebSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ErrorBoundary.tsx'), 'utf8');
+  assert.equal(ebSrc.includes('dark:bg-zinc-950'), true, 'ErrorBoundary.tsx must support dark mode');
+  assert.equal(ebSrc.includes('min-h-[44px]'), true, 'ErrorBoundary.tsx reload button must satisfy 44px touch target');
+
+  const pwaBtnSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/PWAInstallButton.tsx'), 'utf8');
+  assert.equal(pwaBtnSrc.includes('role="dialog"'), true, 'PWAInstallButton guide modal must declare role="dialog"');
+  assert.equal(pwaBtnSrc.includes('aria-modal="true"'), true, 'PWAInstallButton guide modal must declare aria-modal="true"');
+  assert.equal(pwaBtnSrc.includes("'Escape'"), true, 'PWAInstallButton guide modal must close on Escape');
+});
+
+test('v2.8.5 Brand & PWA Name Synchronization: manifest, iOS meta, HTML titles, and UI use "HCN Khai Trương"', () => {
+  const viteConfig = fs.readFileSync(path.resolve(process.cwd(), 'vite.config.ts'), 'utf8');
+  assert.equal(viteConfig.includes("name: 'HCN Khai Trương'"), true, 'vite.config.ts manifest.name must be HCN Khai Trương');
+  assert.equal(
+    viteConfig.includes("short_name: 'HCN Khai Trương'"),
+    true,
+    'vite.config.ts manifest.short_name must be HCN Khai Trương'
+  );
+  assert.equal(viteConfig.includes('HCN Lịch KT'), false, 'vite.config.ts must not contain legacy short_name HCN Lịch KT');
+
+  const htmlSrc = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+  assert.equal(
+    htmlSrc.includes('<title>HCN Khai Trương'),
+    true,
+    'index.html <title> must start with HCN Khai Trương'
+  );
+  assert.equal(
+    htmlSrc.includes('name="apple-mobile-web-app-title" content="HCN Khai Trương"'),
+    true,
+    'index.html apple-mobile-web-app-title must be HCN Khai Trương'
+  );
+  assert.equal(htmlSrc.includes('HCN Lịch KT'), false, 'index.html must not contain HCN Lịch KT');
+  assert.equal(htmlSrc.includes('HCN Khai trương'), false, 'index.html must not contain lowercase HCN Khai trương');
+
+  const manifestPath = path.resolve(process.cwd(), 'dist/manifest.webmanifest');
+  if (fs.existsSync(manifestPath)) {
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { name?: string; short_name?: string };
+    assert.equal(manifest.name, 'HCN Khai Trương');
+    assert.equal(manifest.short_name, 'HCN Khai Trương');
+  }
+
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  const loginSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/LoginView.tsx'), 'utf8');
+  const notifViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/NotificationsView.tsx'), 'utf8');
+  const pushHookSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/usePushNotifications.ts'), 'utf8');
+  assert.equal(appSrc.includes('HCN Khai Trương'), true);
+  assert.equal(loginSrc.includes('HCN Khai Trương'), true);
+  assert.equal(notifViewSrc.includes('HCN Lịch KT'), false);
+  assert.equal(pushHookSrc.includes('HCN Lịch KT'), false);
+});
+
+test('v2.8.6 Continuous PWA Update & Server Version Handshake: compares versions, guards reload loops, and triggers update toast', () => {
+  // Pure SemVer comparison
+  assert.equal(isRemoteVersionNewer('v2.8.1', '2.8.6'), true);
+  assert.equal(isRemoteVersionNewer('2.8.6', '2.9.0'), true);
+  assert.equal(isRemoteVersionNewer('2.8.6', '3.0.0'), true);
+  assert.equal(isRemoteVersionNewer('v2.8.6', 'v2.8.6'), false);
+  assert.equal(isRemoteVersionNewer('v2.8.6', '2.8.5'), false);
+  assert.equal(isRemoteVersionNewer('v2.8.6', 'invalid'), false);
+
+  // Anti-reload loop guard
+  const now = 1_700_000_000_000;
+  const serialized = serializeAutoReloadAttempt('2.8.6', now);
+  assert.equal(shouldAutoReloadForVersion('v2.8.6', now + 10_000, serialized, 60_000), false);
+  assert.equal(shouldAutoReloadForVersion('v2.8.6', now + 65_000, serialized, 60_000), true);
+  assert.equal(shouldAutoReloadForVersion('v2.8.7', now + 5_000, serialized, 60_000), true);
+  assert.equal(shouldAutoReloadForVersion('v2.8.6', now, null, 60_000), true);
+
+  // Service Worker lifecycle & server version handshake wiring
+  const swSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/sw.ts'), 'utf8');
+  assert.equal(
+    swSrc.includes('event.waitUntil(sw.skipWaiting())'),
+    true,
+    'src/sw.ts must wrap skipWaiting in event.waitUntil during install'
+  );
+
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.equal(
+    serverSrc.includes('version: SERVER_APP_VERSION'),
+    true,
+    'server.ts /api/health must expose SERVER_APP_VERSION'
+  );
+
+  const hookSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useAppVersionSync.ts'), 'utf8');
+  assert.equal(hookSrc.includes('/api/health'), true, 'useAppVersionSync must poll /api/health');
+  assert.equal(hookSrc.includes('visibilitychange'), true, 'useAppVersionSync must check updates on resume');
+  assert.equal(hookSrc.includes('controllerchange'), true, 'useAppVersionSync must listen for SW controllerchange');
+  assert.equal(
+    hookSrc.includes('clearStaticBrowserCaches'),
+    true,
+    'useAppVersionSync must clear stale caches before reload'
+  );
+
+  const toastSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AppUpdateToast.tsx'), 'utf8');
+  assert.equal(toastSrc.includes('min-h-[44px]'), true, 'AppUpdateToast button must meet 44px touch target');
+
+  const mainSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/main.tsx'), 'utf8');
+  assert.equal(mainSrc.includes('AppUpdateToast'), true, 'main.tsx must mount AppUpdateToast globally');
+});
+
+test('v2.8.7 NetworkFirst Navigation, Dev/Prod No-Cache & Force PWA Cache Reset', () => {
+  const swSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/sw.ts'), 'utf8');
+  assert.equal(swSrc.includes('NetworkFirst'), true, 'src/sw.ts must use NetworkFirst for shell & manifest');
+  assert.equal(
+    swSrc.includes("request.mode === 'navigate'"),
+    true,
+    'src/sw.ts must intercept document navigations before precacheAndRoute'
+  );
+  assert.equal(
+    swSrc.includes("endsWith('.webmanifest')"),
+    true,
+    'src/sw.ts must prefer fresh manifest.webmanifest from network'
+  );
+  assert.equal(swSrc.includes('matchPrecache'), true, 'src/sw.ts must fall back to precached index.html offline');
+  assert.equal(
+    swSrc.indexOf("request.mode === 'navigate'") < swSrc.indexOf('precacheAndRoute('),
+    true,
+    'NetworkFirst navigation route must be registered before precacheAndRoute'
+  );
+  assert.equal(swSrc.includes('SKIP_WAITING'), true, 'src/sw.ts must support SKIP_WAITING message');
+
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.equal(serverSrc.includes("reqPath === '/dev-sw.js'"), true, 'server.ts must prevent caching dev-sw.js');
+  assert.equal(
+    serverSrc.includes("reqPath.endsWith('.webmanifest')"),
+    true,
+    'server.ts must prevent caching manifest in dev mode'
+  );
+
+  const resetSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/pwaCacheReset.ts'), 'utf8');
+  assert.equal(resetSrc.includes('window.caches.delete'), true, 'pwaCacheReset.ts must clear CacheStorage');
+  assert.equal(resetSrc.includes('forceRefreshPwaApplication'), true, 'pwaCacheReset.ts must export forceRefreshPwaApplication');
+
+  const notifViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/NotificationsView.tsx'), 'utf8');
+  assert.equal(
+    notifViewSrc.includes('forceRefreshPwaApplication'),
+    true,
+    'NotificationsView.tsx must wire the Force PWA Cache Reset button'
+  );
+  assert.equal(
+    notifViewSrc.includes('Ép làm mới & Xóa cache PWA'),
+    true,
+    'NotificationsView.tsx must display Force PWA Cache Reset action label'
+  );
+});
+
+test('v2.8.8 Vite & SW Selective No-Store Headers: vite plugin, SW no-store fetchOptions, server Expires & HTML meta', () => {
+  const viteConfig = fs.readFileSync(path.resolve(process.cwd(), 'vite.config.ts'), 'utf8');
+  assert.equal(viteConfig.includes('pwa-no-store-headers'), true, 'vite.config.ts must include pwa-no-store-headers plugin');
+  assert.equal(viteConfig.includes('configureServer'), true, 'vite.config.ts must attach headers in configureServer');
+  assert.equal(viteConfig.includes('configurePreviewServer'), true, 'vite.config.ts must attach headers in configurePreviewServer');
+  assert.equal(
+    viteConfig.includes("'Cache-Control', 'no-cache, no-store, must-revalidate'") &&
+      viteConfig.includes("'Expires', '0'"),
+    true,
+    'vite.config.ts must set Cache-Control no-store and Expires 0 for HTML, manifest, and SW'
+  );
+
+  const swSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/sw.ts'), 'utf8');
+  const noStoreMatches = swSrc.match(/cache:\s*'no-store'/g) || [];
+  assert.equal(
+    noStoreMatches.length >= 2,
+    true,
+    'src/sw.ts must use fetchOptions { cache: "no-store" } on both navigate and manifest NetworkFirst strategies'
+  );
+
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.equal(serverSrc.includes("res.setHeader('Expires', '0')"), true, 'server.ts must include Expires: 0');
+
+  const htmlSrc = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+  assert.equal(
+    htmlSrc.includes('<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />'),
+    true,
+    'index.html must include Cache-Control no-store meta tag'
+  );
+  assert.equal(
+    htmlSrc.includes('<meta http-equiv="Expires" content="0" />'),
+    true,
+    'index.html must include Expires 0 meta tag'
+  );
+});
+
+test('v2.8.9 Static Hosting Version Sync: emits dist/version.json, routes via NetworkOnly, and falls back from /api/health HTML', () => {
+  const versionJsonPath = path.resolve(process.cwd(), 'dist/version.json');
+  assert.equal(fs.existsSync(versionJsonPath), true, 'dist/version.json must be emitted by vite build');
+  const versionPayload = JSON.parse(fs.readFileSync(versionJsonPath, 'utf8')) as { version?: string };
+  assert.equal(versionPayload.version, '2.8.12', 'dist/version.json must match current package.json version');
+
+  const swSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/sw.ts'), 'utf8');
+  assert.equal(swSrc.includes('NetworkOnly'), true, 'src/sw.ts must use NetworkOnly for version probes');
+  assert.equal(
+    swSrc.includes("url.pathname === '/version.json'"),
+    true,
+    'src/sw.ts must bypass cache for /version.json'
+  );
+
+  const hookSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useAppVersionSync.ts'), 'utf8');
+  assert.equal(hookSrc.includes('/version.json'), true, 'useAppVersionSync must fall back to /version.json');
+  assert.equal(
+    hookSrc.includes("contentType.includes('application/json')"),
+    true,
+    'useAppVersionSync must verify JSON content-type so static SPA HTML fallback does not break version parsing'
+  );
+
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.equal(serverSrc.includes("app.get('/version.json'"), true, 'server.ts must expose /version.json');
+});
+
+test('v2.8.10 Full Audit Hardening: SW auto-unregister, anti-loop guard preservation, and static Firestore auth fallback', () => {
+  const mappersSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/firestoreSyncMappers.ts'), 'utf8');
+  assert.equal(
+    mappersSrc.includes("key !== 'hcn_auto_reload_guard_v1'"),
+    true,
+    'purgeLegacyBrowserCaches must preserve hcn_auto_reload_guard_v1 in sessionStorage'
+  );
+
+  const pwaResetSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/pwaCacheReset.ts'), 'utf8');
+  assert.equal(
+    pwaResetSrc.includes('unregisterAllServiceWorkers') &&
+      pwaResetSrc.includes('reconcileBootVersionAndCleanStaleCaches'),
+    true,
+    'pwaCacheReset.ts must export unregisterAllServiceWorkers and reconcileBootVersionAndCleanStaleCaches'
+  );
+
+  const mainSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/main.tsx'), 'utf8');
+  assert.equal(
+    mainSrc.includes('reconcileBootVersionAndCleanStaleCaches(APP_VERSION_TAG)'),
+    true,
+    'src/main.tsx must run boot-time stale cache reconciliation'
+  );
+
+  const versionHookSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useAppVersionSync.ts'), 'utf8');
+  assert.equal(
+    versionHookSrc.includes('unregisterAllServiceWorkers'),
+    true,
+    'useAppVersionSync must unregister stuck Service Workers on server version mismatch'
+  );
+
+  const swSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/sw.ts'), 'utf8');
+  assert.equal(
+    swSrc.includes("url.pathname === '/index.html'") && swSrc.includes("url.pathname.startsWith('/api/')"),
+    true,
+    'src/sw.ts must route /index.html via NetworkFirst and /api/* via NetworkOnly'
+  );
+
+  const realtimeSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useRealtimeSync.ts'), 'utf8');
+  assert.equal(
+    realtimeSrc.includes('resolveSessionFromFirestore') &&
+      realtimeSrc.includes("contentType.includes('application/json')"),
+    true,
+    'useRealtimeSync must detect static HTML fallback on /api/* and resolve session capabilities via Firestore'
+  );
+});
+
+test('v2.8.11 Google AI Studio Dark Mode: scopes neutral charcoal palette to .dark and syncs browser theme-color', () => {
+  const cssSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf8');
+  assert.equal(cssSrc.includes(':root.dark'), true, 'src/index.css must scope lifted dark tokens to .dark');
+  assert.equal(cssSrc.includes('--color-zinc-950: #1e1f20;'), true, 'dark canvas token must lift to #1e1f20');
+  assert.equal(cssSrc.includes('--color-zinc-900: #28292c;'), true, 'dark surface token must lift to #28292c');
+  assert.equal(cssSrc.includes('--color-zinc-800: #333438;'), true, 'dark control token must lift to #333438');
+  assert.equal(cssSrc.includes('background-color: #28292c !important;'), true, 'dark Leaflet zoom controls must use #28292c');
+  assert.equal(cssSrc.includes('background: #1e1f20;'), true, 'dark Gantt scrollbar track must use #1e1f20');
+
+  const htmlSrc = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+  assert.equal(htmlSrc.includes('<meta name="theme-color" content="#1e1f20" />'), true, 'index.html theme-color must default to #1e1f20');
+  assert.equal(htmlSrc.includes("themeMeta.setAttribute('content', isDark ? '#1e1f20' : '#f6f4ef')"), true, 'index.html boot script must sync theme-color');
+
+  const themePrefSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/utils/themePreference.ts'), 'utf8');
+  assert.equal(
+    themePrefSrc.includes("themeMeta.setAttribute('content', effective === 'dark' ? '#1e1f20' : '#f6f4ef')"),
+    true,
+    'themePreference.ts must sync meta[name="theme-color"] dynamically'
+  );
+
+  const viteCfg = fs.readFileSync(path.resolve(process.cwd(), 'vite.config.ts'), 'utf8');
+  assert.equal(viteCfg.includes("theme_color: '#1e1f20'"), true, 'PWA manifest theme_color must be #1e1f20');
+  assert.equal(viteCfg.includes("background_color: '#f6f4ef'"), true, 'PWA manifest background_color must be warm ivory #f6f4ef');
+
+  const loginSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/LoginView.tsx'), 'utf8');
+  assert.equal(loginSrc.includes('dark:bg-[#232427]'), true, 'LoginView header must use lifted charcoal in dark mode');
+});
+
+test('v2.8.12 Warm Ivory Light Mode & Brand Accent Sync: aligns light surfaces, #1e1f20 chrome, and #ea580c active pills', () => {
+  const cssSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf8');
+  assert.equal(cssSrc.includes('--brand-black: #1e1f20;'), true, 'Light mode brand chrome must lift from #09090b to #1e1f20');
+  assert.equal(cssSrc.includes('--color-white: #fdfcfa;'), true, 'Light mode card surface must use warm ivory #fdfcfa');
+  assert.equal(cssSrc.includes('--color-zinc-50: #f6f4ef;'), true, 'Light mode page canvas must use warm ivory #f6f4ef');
+  assert.equal(cssSrc.includes('--color-zinc-950: #1e1f20;'), true, 'Light mode zinc-950 must lift to #1e1f20');
+  assert.equal(cssSrc.includes('background: #eeebe4;'), true, 'Light mode Gantt scrollbar track must use warm stone #eeebe4');
+
+  const componentFiles = [
+    'src/components/GanttTimelineView.tsx',
+    'src/components/LocationMapView.tsx',
+    'src/components/NotificationsView.tsx',
+    'src/components/OpeningDetailDrawer.tsx',
+    'src/components/NotificationPopupModal.tsx',
+    'src/components/LocationPicker.tsx',
+    'src/components/AdminUsersView.tsx',
+  ];
+  for (const relPath of componentFiles) {
+    const src = fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
+    assert.equal(
+      src.includes('bg-zinc-950 dark:bg-orange-600'),
+      false,
+      `${relPath} must use unified bg-orange-600 instead of black-in-light active toggles`
+    );
+  }
+});
+
+
+
+
+
+
+
+
+
+
+
+

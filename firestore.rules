@@ -1,0 +1,850 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED PRIMITIVES ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() &&
+        'email' in request.auth.token &&
+        'email_verified' in request.auth.token &&
+        request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidDateYMD(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidMapsUrl(val) {
+      return val is string && val.size() <= 1000 && (val == '' || val.matches('^https?://.*'));
+    }
+
+    function isBoundedStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified() && request.auth.token.email.lower() == 'giabao.vuphan@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isActiveMember() {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/members/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/members/$(request.auth.uid)).data.isActive == true;
+    }
+
+    function isManagerOrAdmin() {
+      return isAdmin() || (
+        isActiveMember() &&
+        get(/databases/$(database)/documents/members/$(request.auth.uid)).data.role in ['admin', 'manager']
+      );
+    }
+
+    function memberStaffId() {
+      return get(/databases/$(database)/documents/members/$(request.auth.uid)).data.staffId;
+    }
+
+    // --- ENTITY VALIDATION HELPERS ---
+    function isValidAdminGrant(data, uid) {
+      return data.keys().hasAll(['uid', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'createdBy', 'createdAt']) &&
+        data.uid == uid &&
+        isValidId(data.uid) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTeamMember(data, uid) {
+      return data.keys().hasAll(['uid', 'staffId', 'role', 'isActive', 'inviteId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'staffId', 'role', 'isActive', 'inviteId', 'createdAt', 'updatedAt']) &&
+        data.uid == uid &&
+        isValidId(data.uid) &&
+        isValidId(data.staffId) &&
+        data.role in ['admin', 'manager', 'staff'] &&
+        data.isActive is bool &&
+        isStr(data.inviteId, 0, 128) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaffProfile(data, staffId) {
+      return data.keys().hasAll([
+          'id', 'internalName', 'username', 'role', 'department',
+          'isActive', 'linkedUid', 'teamUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'internalName', 'username', 'role', 'department',
+          'isActive', 'linkedUid', 'teamUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == staffId &&
+        isValidId(data.id) &&
+        isStr(data.internalName, 1, 120) &&
+        data.username is string &&
+        data.username.size() >= 3 &&
+        data.username.size() <= 32 &&
+        data.username.matches('^[a-z0-9._-]+$') &&
+        data.role in ['admin', 'manager', 'staff'] &&
+        isStr(data.department, 0, 120) &&
+        data.isActive is bool &&
+        isStr(data.linkedUid, 0, 128) &&
+        isBoundedStringList(data.teamUids, 100) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaffPrivateInfo(data, staffId) {
+      return data.keys().hasAll(['staffId', 'phone', 'email', 'linkedUid', 'updatedAt']) &&
+        data.keys().hasOnly(['staffId', 'phone', 'email', 'linkedUid', 'updatedAt']) &&
+        data.staffId == staffId &&
+        isValidId(data.staffId) &&
+        isStr(data.phone, 0, 40) &&
+        isStr(data.email, 0, 200) &&
+        isStr(data.linkedUid, 0, 128) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEmailInvite(data, inviteId) {
+      return data.keys().hasAll(['id', 'email', 'staffId', 'role', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'email', 'staffId', 'role', 'createdBy', 'createdAt']) &&
+        data.id == inviteId &&
+        isValidId(data.id) &&
+        isStr(data.email, 3, 200) &&
+        isValidId(data.staffId) &&
+        data.role in ['admin', 'manager', 'staff'] &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidJoinRequest(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'phone', 'note', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'phone', 'note', 'status', 'createdAt', 'updatedAt']) &&
+        data.uid == uid &&
+        isValidId(data.uid) &&
+        isStr(data.email, 3, 200) &&
+        isStr(data.displayName, 0, 120) &&
+        isStr(data.phone, 0, 40) &&
+        isStr(data.note, 0, 200) &&
+        data.status in ['pending', 'linked'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOpeningEvent(data, openingId) {
+      return data.keys().hasAll([
+          'id', 'customerName', 'locationName', 'address', 'lat', 'lng',
+          'mapsUrl', 'startDate', 'endDate', 'notes', 'status',
+          'createdBy', 'createdByUid', 'teamUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'customerName', 'locationName', 'address', 'lat', 'lng',
+          'mapsUrl', 'startDate', 'endDate', 'notes', 'status',
+          'createdBy', 'createdByUid', 'teamUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == openingId &&
+        isValidId(data.id) &&
+        isStr(data.customerName, 1, 160) &&
+        isStr(data.locationName, 1, 160) &&
+        isStr(data.address, 1, 400) &&
+        (data.lat == null || (data.lat is number && data.lat >= -90 && data.lat <= 90)) &&
+        (data.lng == null || (data.lng is number && data.lng >= -180 && data.lng <= 180)) &&
+        isValidMapsUrl(data.mapsUrl) &&
+        isValidDateYMD(data.startDate) &&
+        isValidDateYMD(data.endDate) &&
+        data.startDate <= data.endDate &&
+        isStr(data.notes, 0, 2000) &&
+        data.status in ['active', 'cancelled'] &&
+        isStr(data.createdBy, 1, 128) &&
+        isValidId(data.createdByUid) &&
+        isBoundedStringList(data.teamUids, 100) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAssignment(data, assignmentId) {
+      return data.keys().hasAll([
+          'id', 'openingId', 'userId', 'assigneeUid', 'workDate',
+          'session', 'confirmationStatus', 'busyNote', 'teamUids',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'openingId', 'userId', 'assigneeUid', 'workDate',
+          'session', 'confirmationStatus', 'busyNote', 'teamUids',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id == assignmentId &&
+        isValidId(data.id) &&
+        isValidId(data.openingId) &&
+        isValidId(data.userId) &&
+        isStr(data.assigneeUid, 0, 128) &&
+        isValidDateYMD(data.workDate) &&
+        data.session in ['morning', 'afternoon', 'evening', 'full_day'] &&
+        data.confirmationStatus in ['pending', 'confirmed', 'busy'] &&
+        isStr(data.busyNote, 0, 500) &&
+        isBoundedStringList(data.teamUids, 100) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data, notifId) {
+      return data.keys().hasAll([
+          'id', 'recipientUserId', 'recipientUid', 'actorUserId', 'actorUid',
+          'openingId', 'type', 'title', 'message', 'requiresConfirmation',
+          'isRead', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'recipientUserId', 'recipientUid', 'actorUserId', 'actorUid',
+          'openingId', 'type', 'title', 'message', 'requiresConfirmation',
+          'isRead', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == notifId &&
+        isValidId(data.id) &&
+        isValidId(data.recipientUserId) &&
+        isStr(data.recipientUid, 0, 128) &&
+        isStr(data.actorUserId, 0, 128) &&
+        isValidId(data.actorUid) &&
+        isStr(data.openingId, 0, 128) &&
+        data.type in ['assigned', 'updated', 'cancelled', 'confirmation_requested', 'staff_response'] &&
+        isStr(data.title, 1, 200) &&
+        isStr(data.message, 1, 1000) &&
+        data.requiresConfirmation is bool &&
+        data.isRead is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAppMeta(data, metaId) {
+      return data.keys().hasAll([
+          'id', 'migratedBy', 'usersCount', 'openingsCount',
+          'assignmentsCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'migratedBy', 'usersCount', 'openingsCount',
+          'assignmentsCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == metaId &&
+        isValidId(data.id) &&
+        isValidId(data.migratedBy) &&
+        data.usersCount is number &&
+        data.openingsCount is number &&
+        data.assignmentsCount is number &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNotificationPrefs(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'staffId', 'pushEnabled', 'reminderBeforeDay', 'reminderHour', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'staffId', 'pushEnabled', 'reminderBeforeDay', 'reminderHour', 'updatedAt'
+        ]) &&
+        data.uid == uid &&
+        isValidId(data.uid) &&
+        isValidId(data.staffId) &&
+        data.pushEnabled is bool &&
+        data.reminderBeforeDay is bool &&
+        data.reminderHour is number &&
+        data.reminderHour >= 0 &&
+        data.reminderHour <= 23 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPushDevice(data, docId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'staffId', 'deviceId', 'endpoint',
+          'p256dh', 'auth', 'reminderBeforeDay', 'teamUids', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'uid', 'staffId', 'deviceId', 'endpoint',
+          'p256dh', 'auth', 'reminderBeforeDay', 'teamUids', 'updatedAt'
+        ]) &&
+        data.id == docId &&
+        isValidId(data.id) &&
+        isValidId(data.uid) &&
+        isValidId(data.staffId) &&
+        isValidId(data.deviceId) &&
+        isStr(data.endpoint, 10, 1000) &&
+        data.endpoint.matches('^https://.*') &&
+        isStr(data.p256dh, 1, 300) &&
+        isStr(data.auth, 1, 200) &&
+        data.reminderBeforeDay is bool &&
+        isBoundedStringList(data.teamUids, 100) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaffDayOff(data, dayOffId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'workDate', 'session', 'reason',
+          'createdByUserId', 'createdByUid', 'teamUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'workDate', 'session', 'reason',
+          'createdByUserId', 'createdByUid', 'teamUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == dayOffId &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        isValidDateYMD(data.workDate) &&
+        data.session in ['morning', 'afternoon', 'evening', 'full_day'] &&
+        isStr(data.reason, 0, 300) &&
+        isStr(data.createdByUserId, 1, 128) &&
+        isValidId(data.createdByUid) &&
+        isBoundedStringList(data.teamUids, 100) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReminderSchedule(data, docId) {
+      return data.keys().hasAll([
+          'id', 'openingId', 'customerName', 'locationName', 'address',
+          'startDate', 'endDate', 'status', 'recipientStaffIds',
+          'perDateStaff', 'teamUids', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'openingId', 'customerName', 'locationName', 'address',
+          'startDate', 'endDate', 'status', 'recipientStaffIds',
+          'perDateStaff', 'teamUids', 'updatedAt'
+        ]) &&
+        data.id == docId &&
+        isValidId(data.id) &&
+        data.openingId == docId &&
+        isStr(data.customerName, 0, 160) &&
+        isStr(data.locationName, 0, 160) &&
+        isStr(data.address, 0, 400) &&
+        isValidDateYMD(data.startDate) &&
+        isValidDateYMD(data.endDate) &&
+        data.startDate <= data.endDate &&
+        data.status in ['active', 'cancelled'] &&
+        isBoundedStringList(data.recipientStaffIds, 100) &&
+        data.perDateStaff is map &&
+        data.perDateStaff.keys().size() <= 120 &&
+        isBoundedStringList(data.teamUids, 100) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSentReminder(data, docId) {
+      return data.keys().hasAll([
+          'id', 'openingId', 'workDate', 'staffId', 'teamUids', 'sentAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'openingId', 'workDate', 'staffId', 'teamUids', 'sentAt'
+        ]) &&
+        data.id == docId &&
+        isValidId(data.id) &&
+        isValidId(data.openingId) &&
+        isValidDateYMD(data.workDate) &&
+        isValidId(data.staffId) &&
+        isBoundedStringList(data.teamUids, 100) &&
+        data.sentAt is timestamp;
+    }
+
+    // --- COLLECTION RULES ---
+
+    match /admins/{uid} {
+      allow get: if isVerified() && isValidId(uid) && (isAdmin() || request.auth.uid == uid);
+      allow list: if isAdmin();
+      allow create: if isVerified() &&
+        isValidId(uid) &&
+        isValidAdminGrant(incoming(), uid) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        (isAdmin() || (isBootstrapAdmin() && uid == request.auth.uid));
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(uid) && uid != request.auth.uid;
+    }
+
+    match /members/{uid} {
+      allow get: if isVerified() && isValidId(uid) && (isAdmin() || request.auth.uid == uid);
+      allow list: if isAdmin() || (isVerified() && existing().uid == request.auth.uid);
+      allow create: if isVerified() &&
+        isValidId(uid) &&
+        isValidTeamMember(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            uid == request.auth.uid &&
+            incoming().inviteId != '' &&
+            exists(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)) &&
+            get(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)).data.email == request.auth.token.email.lower() &&
+            get(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)).data.staffId == incoming().staffId &&
+            get(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)).data.role == incoming().role &&
+            incoming().role in ['manager', 'staff']
+          )
+        );
+      allow update: if isVerified() &&
+        isValidId(uid) &&
+        isValidTeamMember(incoming(), uid) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['staffId', 'role', 'isActive', 'inviteId', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(uid) && uid != request.auth.uid;
+    }
+
+    match /staffProfiles/{staffId} {
+      allow get: if isVerified() && isValidId(staffId) && (isAdmin() || isActiveMember());
+      allow list: if isManagerOrAdmin() || (isVerified() && (existing().linkedUid == request.auth.uid || request.auth.uid in existing().teamUids));
+      allow create: if isAdmin() &&
+        isValidId(staffId) &&
+        isValidStaffProfile(incoming(), staffId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() &&
+        isValidId(staffId) &&
+        isValidStaffProfile(incoming(), staffId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'internalName', 'username', 'role', 'department', 'isActive', 'linkedUid', 'teamUids', 'updatedAt'
+            ])
+          ) ||
+          (
+            isManagerOrAdmin() &&
+            incoming().teamUids.hasAll(existing().teamUids) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['teamUids', 'updatedAt'])
+          ) ||
+          (
+            existing().linkedUid == '' &&
+            incoming().linkedUid == request.auth.uid &&
+            incoming().teamUids.hasAll(existing().teamUids) &&
+            incoming().teamUids.size() <= existing().teamUids.size() + 1 &&
+            request.auth.uid in incoming().teamUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['linkedUid', 'teamUids', 'updatedAt']) &&
+            existsAfter(/databases/$(database)/documents/members/$(request.auth.uid)) &&
+            getAfter(/databases/$(database)/documents/members/$(request.auth.uid)).data.staffId == staffId &&
+            getAfter(/databases/$(database)/documents/members/$(request.auth.uid)).data.inviteId != ''
+          )
+        );
+      allow delete: if isAdmin() && isValidId(staffId);
+    }
+
+    match /staffPrivate/{staffId} {
+      allow get: if isVerified() && isValidId(staffId) && (isAdmin() || existing().linkedUid == request.auth.uid);
+      allow list: if isAdmin() || (isVerified() && existing().linkedUid == request.auth.uid);
+      allow create: if isAdmin() &&
+        isValidId(staffId) &&
+        isValidStaffPrivateInfo(incoming(), staffId) &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/staffProfiles/$(staffId));
+      allow update: if isVerified() &&
+        isValidId(staffId) &&
+        isValidStaffPrivateInfo(incoming(), staffId) &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'email', 'linkedUid', 'updatedAt'])
+          ) ||
+          (
+            existing().linkedUid == '' &&
+            incoming().linkedUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['linkedUid', 'updatedAt']) &&
+            existsAfter(/databases/$(database)/documents/members/$(request.auth.uid)) &&
+            getAfter(/databases/$(database)/documents/members/$(request.auth.uid)).data.staffId == staffId &&
+            getAfter(/databases/$(database)/documents/members/$(request.auth.uid)).data.inviteId != ''
+          )
+        );
+      allow delete: if isAdmin() && isValidId(staffId);
+    }
+
+    match /emailInvites/{inviteId} {
+      allow get: if isVerified() && isValidId(inviteId) && (isAdmin() || existing().email == request.auth.token.email.lower());
+      allow list: if isAdmin() || (isVerified() && existing().email == request.auth.token.email.lower());
+      allow create: if isAdmin() &&
+        isValidId(inviteId) &&
+        isValidEmailInvite(incoming(), inviteId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/staffProfiles/$(incoming().staffId));
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(inviteId) && (isAdmin() || existing().email == request.auth.token.email.lower());
+    }
+
+    match /joinRequests/{uid} {
+      allow get: if isVerified() && isValidId(uid) && (isAdmin() || request.auth.uid == uid);
+      allow list: if isAdmin() || (isVerified() && existing().uid == request.auth.uid);
+      allow create: if isVerified() &&
+        isValidId(uid) &&
+        uid == request.auth.uid &&
+        isValidJoinRequest(incoming(), uid) &&
+        incoming().email == request.auth.token.email.lower() &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() &&
+        isValidId(uid) &&
+        isValidJoinRequest(incoming(), uid) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          (
+            uid == request.auth.uid &&
+            existing().status == 'pending' &&
+            incoming().status == 'pending' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'note', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified() && isValidId(uid) && (isAdmin() || request.auth.uid == uid);
+    }
+
+    match /openings/{openingId} {
+      allow get: if isVerified() && isValidId(openingId) && (isAdmin() || isActiveMember());
+      allow list: if isManagerOrAdmin() || (isVerified() && request.auth.uid in existing().teamUids);
+      allow create: if isManagerOrAdmin() &&
+        isValidId(openingId) &&
+        isValidOpeningEvent(incoming(), openingId) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isManagerOrAdmin() &&
+        isValidId(openingId) &&
+        isValidOpeningEvent(incoming(), openingId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            incoming().teamUids.hasAll(existing().teamUids) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['teamUids', 'updatedAt'])
+          ) ||
+          (
+            incoming().status in ['active', 'cancelled'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          (
+            (isAdmin() || existing().status == 'active') &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'customerName', 'locationName', 'address', 'lat', 'lng',
+              'mapsUrl', 'startDate', 'endDate', 'notes', 'teamUids', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isManagerOrAdmin() && isValidId(openingId);
+    }
+
+    match /assignments/{assignmentId} {
+      allow get: if isVerified() && isValidId(assignmentId) && (isAdmin() || isActiveMember());
+      allow list: if isManagerOrAdmin() || (
+        isVerified() && (
+          request.auth.uid in existing().teamUids ||
+          existing().assigneeUid == request.auth.uid ||
+          (isActiveMember() && existing().userId == memberStaffId())
+        )
+      );
+      allow create: if isManagerOrAdmin() &&
+        isValidId(assignmentId) &&
+        isValidAssignment(incoming(), assignmentId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/openings/$(incoming().openingId)) &&
+        existsAfter(/databases/$(database)/documents/staffProfiles/$(incoming().userId));
+      allow update: if isVerified() &&
+        isValidId(assignmentId) &&
+        isValidAssignment(incoming(), assignmentId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().openingId == existing().openingId &&
+        incoming().userId == existing().userId &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isManagerOrAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'workDate', 'session', 'confirmationStatus', 'busyNote', 'assigneeUid', 'teamUids', 'updatedAt'
+            ])
+          ) ||
+          (
+            isActiveMember() &&
+            existing().userId == memberStaffId() &&
+            (existing().assigneeUid == '' || existing().assigneeUid == request.auth.uid) &&
+            incoming().assigneeUid == request.auth.uid &&
+            request.auth.uid in incoming().teamUids &&
+            incoming().teamUids.hasAll(existing().teamUids) &&
+            incoming().teamUids.size() <= existing().teamUids.size() + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['assigneeUid', 'teamUids', 'updatedAt'])
+          ) ||
+          (
+            isActiveMember() &&
+            (
+              existing().assigneeUid == request.auth.uid ||
+              (existing().assigneeUid == '' && existing().userId == memberStaffId())
+            ) &&
+            get(/databases/$(database)/documents/openings/$(existing().openingId)).data.status == 'active' &&
+            incoming().confirmationStatus in ['confirmed', 'busy'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['confirmationStatus', 'busyNote', 'updatedAt'])
+          )
+        );
+      allow delete: if isManagerOrAdmin() && isValidId(assignmentId);
+    }
+
+    match /notifications/{notifId} {
+      allow get: if isVerified() && isValidId(notifId) && (
+        isAdmin() ||
+        existing().recipientUid == request.auth.uid ||
+        (isManagerOrAdmin() && existing().openingId != '') ||
+        (isActiveMember() && existing().recipientUserId == memberStaffId())
+      );
+      allow list: if isAdmin() || (
+        isVerified() && (
+          existing().recipientUid == request.auth.uid ||
+          (isManagerOrAdmin() && existing().openingId != '') ||
+          (isActiveMember() && existing().recipientUserId == memberStaffId())
+        )
+      );
+      allow create: if (
+          isManagerOrAdmin() ||
+          (
+            isActiveMember() &&
+            incoming().type == 'staff_response' &&
+            incoming().actorUserId == memberStaffId() &&
+            incoming().requiresConfirmation == false &&
+            incoming().isRead == false
+          )
+        ) &&
+        isValidId(notifId) &&
+        isValidNotification(incoming(), notifId) &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() &&
+        isValidId(notifId) &&
+        isValidNotification(incoming(), notifId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().actorUid == existing().actorUid &&
+        incoming().recipientUserId == existing().recipientUserId &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['recipientUid', 'isRead', 'updatedAt'])
+          ) ||
+          (
+            isActiveMember() &&
+            existing().recipientUserId == memberStaffId() &&
+            (existing().recipientUid == '' || existing().recipientUid == request.auth.uid) &&
+            incoming().recipientUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['recipientUid', 'isRead', 'updatedAt'])
+          ) ||
+          (
+            existing().recipientUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'updatedAt'])
+          )
+        );
+      allow delete: if (isAdmin() || (isManagerOrAdmin() && existing().openingId != '')) && isValidId(notifId);
+    }
+
+    match /appMeta/{metaId} {
+      allow get: if isAdmin() && isValidId(metaId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(metaId) &&
+        isValidAppMeta(incoming(), metaId) &&
+        incoming().migratedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(metaId) &&
+        isValidAppMeta(incoming(), metaId) &&
+        incoming().migratedBy == request.auth.uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'migratedBy', 'usersCount', 'openingsCount', 'assignmentsCount', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /userNotificationPrefs/{uid} {
+      allow get: if isVerified() && isValidId(uid) && (isAdmin() || request.auth.uid == uid);
+      allow list: if isAdmin() || (isVerified() && existing().uid == request.auth.uid);
+      allow create: if (isAdmin() || (isActiveMember() && incoming().staffId == memberStaffId())) &&
+        isValidId(uid) &&
+        uid == request.auth.uid &&
+        isValidNotificationPrefs(incoming(), uid) &&
+        incoming().updatedAt == request.time;
+      allow update: if (isAdmin() || isActiveMember()) &&
+        isValidId(uid) &&
+        uid == request.auth.uid &&
+        isValidNotificationPrefs(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().staffId == existing().staffId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'pushEnabled', 'reminderBeforeDay', 'reminderHour', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    match /pushDevices/{deviceDocId} {
+      allow get: if isVerified() && isValidId(deviceDocId) && (
+        isManagerOrAdmin() ||
+        existing().uid == request.auth.uid ||
+        (isActiveMember() && request.auth.uid in existing().teamUids)
+      );
+      allow list: if isManagerOrAdmin() || (
+        isVerified() && (
+          existing().uid == request.auth.uid ||
+          request.auth.uid in existing().teamUids
+        )
+      );
+      allow create: if (isAdmin() || (isActiveMember() && incoming().staffId == memberStaffId())) &&
+        isValidId(deviceDocId) &&
+        isValidPushDevice(incoming(), deviceDocId) &&
+        incoming().uid == request.auth.uid &&
+        request.auth.uid in incoming().teamUids &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/staffProfiles/$(incoming().staffId));
+      allow update: if (isAdmin() || isActiveMember()) &&
+        isValidId(deviceDocId) &&
+        isValidPushDevice(incoming(), deviceDocId) &&
+        incoming().id == existing().id &&
+        incoming().uid == existing().uid &&
+        incoming().deviceId == existing().deviceId &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            existing().uid == request.auth.uid &&
+            request.auth.uid in incoming().teamUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'staffId', 'endpoint', 'p256dh', 'auth', 'reminderBeforeDay', 'teamUids', 'updatedAt'
+            ])
+          ) ||
+          (
+            isManagerOrAdmin() &&
+            incoming().teamUids.hasAll(existing().teamUids) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['teamUids', 'updatedAt'])
+          ) ||
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['teamUids', 'staffId', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified() && isValidId(deviceDocId) && (
+        isAdmin() ||
+        existing().uid == request.auth.uid
+      );
+    }
+
+    match /staffDayOffs/{dayOffId} {
+      allow get: if isVerified() && isValidId(dayOffId) && (
+        isManagerOrAdmin() ||
+        (isActiveMember() && request.auth.uid in existing().teamUids)
+      );
+      allow list: if isManagerOrAdmin() || (isVerified() && request.auth.uid in existing().teamUids);
+      allow create: if isVerified() &&
+        isValidId(dayOffId) &&
+        isValidStaffDayOff(incoming(), dayOffId) &&
+        incoming().createdByUid == request.auth.uid &&
+        request.auth.uid in incoming().teamUids &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/staffProfiles/$(incoming().userId)) &&
+        (
+          isManagerOrAdmin() ||
+          (
+            isActiveMember() &&
+            get(/databases/$(database)/documents/members/$(request.auth.uid)).data.staffId == incoming().userId
+          )
+        );
+      allow update: if isVerified() &&
+        isValidId(dayOffId) &&
+        isValidStaffDayOff(incoming(), dayOffId) &&
+        incoming().id == existing().id &&
+        incoming().userId == existing().userId &&
+        incoming().createdByUserId == existing().createdByUserId &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['teamUids', 'updatedAt'])
+          ) ||
+          (
+            isManagerOrAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['workDate', 'session', 'reason', 'teamUids', 'updatedAt'])
+          ) ||
+          (
+            isActiveMember() &&
+            get(/databases/$(database)/documents/members/$(request.auth.uid)).data.staffId == existing().userId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['workDate', 'session', 'reason', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified() && isValidId(dayOffId) && (
+        isManagerOrAdmin() ||
+        (
+          isActiveMember() &&
+          get(/databases/$(database)/documents/members/$(request.auth.uid)).data.staffId == existing().userId
+        )
+      );
+    }
+
+    match /reminderSchedules/{openingId} {
+      allow get: if isVerified() && isValidId(openingId) && (
+        isManagerOrAdmin() ||
+        (isActiveMember() && request.auth.uid in existing().teamUids)
+      );
+      allow list: if isManagerOrAdmin() || (isVerified() && request.auth.uid in existing().teamUids);
+      allow create, update: if isManagerOrAdmin() &&
+        isValidId(openingId) &&
+        isValidReminderSchedule(incoming(), openingId) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isManagerOrAdmin() && isValidId(openingId);
+    }
+
+    match /sentReminders/{reminderKey} {
+      allow get: if isVerified() && isValidId(reminderKey) && (
+        isManagerOrAdmin() ||
+        (isActiveMember() && request.auth.uid in existing().teamUids)
+      );
+      allow list: if isManagerOrAdmin() || (isVerified() && request.auth.uid in existing().teamUids);
+      allow create: if isManagerOrAdmin() &&
+        isValidId(reminderKey) &&
+        isValidSentReminder(incoming(), reminderKey) &&
+        incoming().sentAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(reminderKey);
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "KhaiTruong Sync",
+  "description": "Ứng dụng quản lý danh sách nhân sự đi khai trương theo thời gian thực trên desktop và mobile với biểu đồ Gantt, cảnh báo trùng lịch, định vị bản đồ và xuất báo cáo Excel/PDF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

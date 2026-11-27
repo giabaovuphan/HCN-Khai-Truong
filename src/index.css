@@ -1,0 +1,157 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+@import "leaflet/dist/leaflet.css";
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    --brand-black: #1e1f20;
+    --brand-orange: #ea580c;
+    --brand-orange-hover: #c2410c;
+    --color-white: #fdfcfa;
+    --color-zinc-50: #f6f4ef;
+    --color-zinc-100: #eeebe4;
+    --color-zinc-200: #e4e0d8;
+    --color-zinc-300: #d3cec3;
+    --color-zinc-400: #939088;
+    --color-zinc-500: #75736c;
+    --color-zinc-600: #5c5b56;
+    --color-zinc-700: #454440;
+    --color-zinc-800: #333438;
+    --color-zinc-900: #28292c;
+    --color-zinc-950: #1e1f20;
+  }
+
+  html {
+    font-family: var(--font-sans);
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+/* Google AI Studio–inspired neutral charcoal dark palette (scoped strictly to .dark so Light Mode remains warm ivory) */
+:root.dark,
+.dark {
+  --brand-black: #242528;
+  --color-white: #ffffff;
+  --color-zinc-950: #1e1f20;
+  --color-zinc-900: #28292c;
+  --color-zinc-800: #333438;
+  --color-zinc-700: #45474d;
+  --color-zinc-600: #60626a;
+  --color-zinc-500: #878992;
+  --color-zinc-400: #a8aab2;
+  --color-zinc-300: #c8cad0;
+  --color-zinc-200: #dedfe3;
+  --color-zinc-100: #e7e8eb;
+  --color-zinc-50: #f3f4f6;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pl-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+}
+
+.pr-safe {
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+.top-safe-toast {
+  top: calc(4rem + env(safe-area-inset-top, 0px));
+}
+
+/* Leaflet map container stacking & mobile touch ergonomics */
+.leaflet-container {
+  font-family: var(--font-sans);
+  position: relative;
+  isolation: isolate;
+  z-index: 0;
+  touch-action: pan-x pan-y pinch-zoom;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.leaflet-control-zoom a {
+  width: 34px !important;
+  height: 34px !important;
+  line-height: 34px !important;
+  font-size: 16px !important;
+  background-color: #fdfcfa !important;
+  color: #28292c !important;
+  border-color: #e4e0d8 !important;
+}
+
+.dark .leaflet-control-zoom a {
+  background-color: #28292c !important;
+  color: #e7e8eb !important;
+  border-color: #3c3e44 !important;
+}
+
+.dark .leaflet-control-zoom a:hover {
+  background-color: #333438 !important;
+}
+
+.leaflet-control-attribution {
+  font-size: 10px !important;
+  max-width: 65%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: rgba(253, 252, 250, 0.86) !important;
+  color: #5c5b56 !important;
+}
+
+.dark .leaflet-control-attribution {
+  background: rgba(30, 31, 32, 0.86) !important;
+  color: #a8aab2 !important;
+}
+
+/* Custom subtle scrollbars for Gantt matrix */
+.gantt-scroll::-webkit-scrollbar {
+  height: 8px;
+  width: 8px;
+}
+
+.gantt-scroll::-webkit-scrollbar-track {
+  background: #eeebe4;
+}
+
+.dark .gantt-scroll::-webkit-scrollbar-track {
+  background: #1e1f20;
+}
+
+.gantt-scroll::-webkit-scrollbar-thumb {
+  background: #cfc9bc;
+  border-radius: 4px;
+}
+
+.dark .gantt-scroll::-webkit-scrollbar-thumb {
+  background: #45474d;
+}
+
+.gantt-scroll::-webkit-scrollbar-thumb:hover {
+  background: #939088;
+}
+
+.dark .gantt-scroll::-webkit-scrollbar-thumb:hover {
+  background: #60626a;
+}
+
