@@ -1,0 +1,442 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  CalendarPlus,
+  Check,
+  Clock,
+  Loader2,
+  Search,
+  Store,
+  Users,
+  X,
+} from 'lucide-react';
+import type {
+  Assignment,
+  KioskShift,
+  KioskShiftPayloadInput,
+  OpeningEvent,
+  StaffDayOff,
+  TakeawayKiosk,
+  UserProfile,
+} from '../shared/types';
+import { formatFullDisplayDate, formatYMD } from '../utils/scheduleUtils';
+import { collectKioskShiftConflicts } from '../utils/takeawayUtils';
+import { ClearableInput } from './ClearableFields';
+import { MultiDateSelectInput } from './MultiDateSelectInput';
+
+interface KioskShiftFormModalProps {
+  isOpen: boolean;
+  kiosks: TakeawayKiosk[];
+  users: UserProfile[];
+  existingShifts: KioskShift[];
+  openings: OpeningEvent[];
+  assignments: Assignment[];
+  dayOffs: StaffDayOff[];
+  defaultKioskId?: string | null;
+  onClose: () => void;
+  onSubmit: (payload: KioskShiftPayloadInput) => Promise<void>;
+}
+
+export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
+  isOpen,
+  kiosks,
+  users,
+  existingShifts,
+  openings,
+  assignments,
+  dayOffs,
+  defaultKioskId,
+  onClose,
+  onSubmit,
+}) => {
+  const activeKiosks = useMemo(() => kiosks.filter((k) => k.isActive), [kiosks]);
+  const activeUsers = useMemo(
+    () =>
+      users
+        .filter((u) => u.isActive)
+        .sort((a, b) => a.internalName.localeCompare(b.internalName, 'vi')),
+    [users]
+  );
+
+  const [kioskId, setKioskId] = useState<string>('');
+  const [workDates, setWorkDates] = useState<string[]>(() => [formatYMD(new Date())]);
+  const [shiftTemplateId, setShiftTemplateId] = useState<string>('');
+  const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
+  const [staffSearch, setStaffSearch] = useState('');
+  const [notes, setNotes] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const preferredKiosk =
+      (defaultKioskId && activeKiosks.find((k) => k.id === defaultKioskId)) ||
+      activeKiosks[0] ||
+      kiosks[0] ||
+      null;
+    setKioskId(preferredKiosk?.id || '');
+    setShiftTemplateId(preferredKiosk?.shiftTemplates[0]?.id || '');
+    setWorkDates([formatYMD(new Date())]);
+    setSelectedUserIds([]);
+    setStaffSearch('');
+    setNotes('');
+    setError(null);
+    setSaving(false);
+  }, [isOpen, defaultKioskId, activeKiosks, kiosks]);
+
+  const selectedKiosk = useMemo(
+    () => kiosks.find((k) => k.id === kioskId) || null,
+    [kiosks, kioskId]
+  );
+
+  useEffect(() => {
+    if (!selectedKiosk) return;
+    if (!selectedKiosk.shiftTemplates.some((t) => t.id === shiftTemplateId)) {
+      setShiftTemplateId(selectedKiosk.shiftTemplates[0]?.id || '');
+    }
+  }, [selectedKiosk, shiftTemplateId]);
+
+  const selectedTemplate = useMemo(
+    () =>
+      selectedKiosk?.shiftTemplates.find((t) => t.id === shiftTemplateId) ||
+      selectedKiosk?.shiftTemplates[0] ||
+      null,
+    [selectedKiosk, shiftTemplateId]
+  );
+
+  const filteredUsers = useMemo(() => {
+    const q = staffSearch.trim().toLowerCase();
+    if (!q) return activeUsers;
+    return activeUsers.filter(
+      (u) =>
+        u.internalName.toLowerCase().includes(q) ||
+        u.username.toLowerCase().includes(q) ||
+        u.department.toLowerCase().includes(q)
+    );
+  }, [activeUsers, staffSearch]);
+
+  const conflicts = useMemo(() => {
+    if (!selectedKiosk || !selectedTemplate || selectedUserIds.length === 0 || workDates.length === 0) {
+      return [];
+    }
+    return collectKioskShiftConflicts({
+      targetUserIds: selectedUserIds,
+      targetWorkDates: workDates,
+      template: selectedTemplate,
+      targetKioskId: selectedKiosk.id,
+      users: activeUsers,
+      kiosks,
+      existingShifts,
+      openings,
+      assignments,
+      dayOffs,
+    });
+  }, [
+    selectedKiosk,
+    selectedTemplate,
+    selectedUserIds,
+    workDates,
+    activeUsers,
+    kiosks,
+    existingShifts,
+    openings,
+    assignments,
+    dayOffs,
+  ]);
+
+  if (!isOpen) return null;
+
+  function toggleUser(userId: string) {
+    setSelectedUserIds((prev) =>
+      prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId]
+    );
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (!kioskId) {
+      setError('Vui lòng chọn quầy Takeaway.');
+      return;
+    }
+    if (!shiftTemplateId) {
+      setError('Quầy này chưa có khung ca làm việc.');
+      return;
+    }
+    if (workDates.length === 0) {
+      setError('Vui lòng chọn ít nhất 1 ngày làm việc.');
+      return;
+    }
+    if (selectedUserIds.length === 0) {
+      setError('Vui lòng chọn ít nhất 1 nhân viên để xếp ca.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await onSubmit({
+        kioskId,
+        userIds: selectedUserIds,
+        workDates,
+        shiftTemplateId,
+        notes: notes.trim(),
+      });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể xếp ca làm việc.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const totalShiftsToCreate = workDates.length * selectedUserIds.length;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="kiosk-shift-modal-title"
+      className="fixed inset-0 z-50 bg-zinc-950/60 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4"
+    >
+      <div className="w-full max-w-2xl max-h-[92dvh] bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <div className="px-5 py-4 bg-zinc-950 dark:bg-[#232427] text-white border-b border-zinc-800 flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-orange-600 text-white flex items-center justify-center shrink-0">
+              <CalendarPlus className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h2 id="kiosk-shift-modal-title" className="text-base font-semibold truncate">
+                Xếp ca nhân viên tại Quầy Takeaway
+              </h2>
+              <p className="text-xs text-zinc-400 truncate">
+                Chọn điểm bán, khung ca, ngày làm việc & danh sách nhân sự
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng hộp thoại xếp ca"
+            className="min-w-[44px] min-h-[44px] w-10 h-10 rounded-xl text-zinc-400 hover:text-white hover:bg-zinc-800 flex items-center justify-center cursor-pointer touch-manipulation"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-5 space-y-4">
+          {error && (
+            <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/40 rounded-xl text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {/* Kiosk Selector */}
+          <div>
+            <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1.5">
+              1. Chọn quầy Takeaway <span className="text-red-600 dark:text-red-400">*</span>
+            </label>
+            {activeKiosks.length === 0 ? (
+              <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-800 dark:text-amber-200">
+                Hiện chưa có quầy Takeaway nào đang hoạt động để xếp ca.
+              </div>
+            ) : (
+              <div className="relative">
+                <Store className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <select
+                  value={kioskId}
+                  onChange={(e) => setKioskId(e.target.value)}
+                  className="w-full h-11 pl-9 pr-3 text-sm bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-xl text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-600"
+                >
+                  {activeKiosks.map((k) => (
+                    <option key={k.id} value={k.id}>
+                      {k.code} — {k.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
+          {/* Dates Selector */}
+          <div>
+            <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1.5">
+              2. Chọn ngày làm việc <span className="text-red-600 dark:text-red-400">*</span>
+            </label>
+            <MultiDateSelectInput
+              selectedDates={workDates}
+              onChange={(nextDates) => setWorkDates(nextDates)}
+            />
+          </div>
+
+          {/* Shift Template Selector */}
+          {selectedKiosk && (
+            <div>
+              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1.5">
+                3. Chọn khung ca cấu hình tại {selectedKiosk.code}
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {selectedKiosk.shiftTemplates.map((tpl) => {
+                  const active = tpl.id === selectedTemplate?.id;
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => setShiftTemplateId(tpl.id)}
+                      className={`p-3 rounded-xl border text-left transition-colors cursor-pointer touch-manipulation ${
+                        active
+                          ? 'bg-orange-50 dark:bg-orange-950/40 border-orange-600 text-zinc-900 dark:text-zinc-100'
+                          : 'bg-white dark:bg-zinc-950 border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800/60 text-zinc-700 dark:text-zinc-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold">{tpl.name}</span>
+                        {active && <Check className="w-4 h-4 text-orange-600 shrink-0" />}
+                      </div>
+                      <div className="mt-1 flex items-center gap-1.5 text-xs font-mono tabular-nums text-zinc-600 dark:text-zinc-400">
+                        <Clock className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                        <span>
+                          {tpl.startTime} – {tpl.endTime}
+                        </span>
+                        <span>·</span>
+                        <span>Trễ {tpl.lateGraceMinutes}p</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Staff Multi-Select */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300 inline-flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-orange-600" />
+                <span>
+                  4. Chọn nhân viên trực ca ({selectedUserIds.length} đã chọn)
+                </span>
+              </label>
+              {selectedUserIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedUserIds([])}
+                  className="text-xs font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 cursor-pointer"
+                >
+                  Bỏ chọn hết
+                </button>
+              )}
+            </div>
+
+            <ClearableInput
+              type="text"
+              value={staffSearch}
+              onChange={(e) => setStaffSearch(e.target.value)}
+              onClear={() => setStaffSearch('')}
+              clearButtonLabel="Xóa tìm nhân viên"
+              leftIcon={<Search className="w-3.5 h-3.5 text-zinc-400" />}
+              placeholder="Tìm tên nhân viên hoặc bộ phận..."
+              className="w-full h-9 pl-8 pr-3 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+            />
+
+            <div className="max-h-48 overflow-y-auto border border-zinc-200 dark:border-zinc-800 rounded-xl divide-y divide-zinc-100 dark:divide-zinc-800 bg-white dark:bg-zinc-950">
+              {filteredUsers.length === 0 ? (
+                <div className="p-4 text-center text-xs text-zinc-500 dark:text-zinc-400">
+                  Không tìm thấy nhân sự phù hợp.
+                </div>
+              ) : (
+                filteredUsers.map((u) => {
+                  const checked = selectedUserIds.includes(u.id);
+                  return (
+                    <label
+                      key={u.id}
+                      className={`px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                        checked
+                          ? 'bg-orange-50/70 dark:bg-orange-950/25'
+                          : 'hover:bg-zinc-50 dark:hover:bg-zinc-900'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleUser(u.id)}
+                          className="w-4 h-4 accent-orange-600 rounded cursor-pointer shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                            {u.internalName}
+                          </div>
+                          <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                            {u.department || 'Nhân sự'} · {u.username}
+                          </div>
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Conflict Warnings */}
+          {conflicts.length > 0 && (
+            <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-950/35 space-y-1.5">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>Cảnh báo trùng lịch ({conflicts.length})</span>
+              </div>
+              <div className="space-y-1 max-h-28 overflow-y-auto text-[11px] text-amber-900 dark:text-amber-200">
+                {conflicts.map((c, idx) => (
+                  <div key={`${c.userId}_${c.workDate}_${idx}`}>
+                    <strong>{c.userName}</strong> ({formatFullDisplayDate(c.workDate)}): {c.detail}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Notes */}
+          <div>
+            <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+              Ghi chú ca làm việc (tùy chọn)
+            </label>
+            <ClearableInput
+              type="text"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              onClear={() => setNotes('')}
+              clearButtonLabel="Xóa ghi chú ca"
+              placeholder="VD: Chuẩn bị thêm ly size L, bàn giao máy POS..."
+              className="w-full h-10 px-3 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+            />
+          </div>
+        </form>
+
+        <div className="px-5 py-3.5 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <span className="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
+            Sẽ tạo <strong className="text-zinc-900 dark:text-zinc-100">{totalShiftsToCreate}</strong> ca làm việc
+          </span>
+          <div className="flex items-center gap-2 ml-auto">
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[44px] px-4 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer touch-manipulation"
+            >
+              Hủy
+            </button>
+            <button
+              type="button"
+              disabled={saving || activeKiosks.length === 0 || selectedUserIds.length === 0 || workDates.length === 0}
+              onClick={(e) => void handleSubmit(e as unknown as React.FormEvent)}
+              className="min-h-[44px] px-5 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-55 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
+            >
+              {saving && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>{saving ? 'Đang lưu...' : `Xếp ${totalShiftsToCreate} ca`}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

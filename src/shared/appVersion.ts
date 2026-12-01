@@ -20,12 +20,23 @@ export interface SemVerParts {
   patch: number;
 }
 
+export const APP_RELEASE_STAGE = 'Beta';
+
 export function formatAppVersionTag(rawVersion?: string): string {
   const clean = String(rawVersion ?? '').trim().replace(/^v/i, '');
   if (SEMVER_REGEX.test(clean)) {
     return `v${clean}`;
   }
-  return 'v2.8.12';
+  return 'v3.0.0';
+}
+
+export function formatAppVersionDisplayTag(
+  rawVersion?: string,
+  releaseStage = APP_RELEASE_STAGE
+): string {
+  const tag = formatAppVersionTag(rawVersion);
+  const suffix = String(releaseStage ?? '').trim();
+  return suffix ? `${tag} ${suffix}` : tag;
 }
 
 export function parseSemVerParts(rawVersion: string): SemVerParts | null {
@@ -119,6 +130,8 @@ export function resolveNextAppVersion(
   };
 }
 
-export const APP_VERSION_TAG = formatAppVersionTag(
-  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2.8.12'
-);
+const RAW_BUILD_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '3.0.0';
+
+export const APP_VERSION_TAG = formatAppVersionTag(RAW_BUILD_VERSION);
+
+export const APP_VERSION_DISPLAY_TAG = formatAppVersionDisplayTag(RAW_BUILD_VERSION);

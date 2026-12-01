@@ -29,10 +29,11 @@ import type {
   ConfirmationStatus,
   OpeningEvent,
   RespondAssignmentOptions,
+  TakeawayKiosk,
   ThemePreference,
   UserProfile,
 } from '../shared/types';
-import { APP_VERSION_TAG } from '../shared/appVersion';
+import { APP_VERSION_DISPLAY_TAG } from '../shared/appVersion';
 import { forceRefreshPwaApplication } from '../lib/pwaCacheReset';
 import { addDays, confirmationLabel, formatFullDisplayDate, formatYMD } from '../utils/scheduleUtils';
 import { unlockNotificationAudio, useDeviceNotificationPrefs } from '../utils/notificationSound';
@@ -65,6 +66,7 @@ interface NotificationsViewProps {
   notifications: AppNotification[];
   openings: OpeningEvent[];
   assignments: Assignment[];
+  kiosks?: TakeawayKiosk[];
   pushState: PushNotificationControls;
   themePreference: ThemePreference;
   effectiveTheme: 'light' | 'dark';
@@ -81,6 +83,7 @@ interface NotificationsViewProps {
     options?: RespondAssignmentOptions
   ) => Promise<void>;
   onOpenOpening: (opening: OpeningEvent) => void;
+  onOpenTakeaway?: (tab?: 'tk_attendance' | 'tk_kiosks' | 'tk_feedback') => void;
   onTestSoundAndPopup: () => Promise<void> | void;
 }
 
@@ -89,6 +92,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   notifications,
   openings,
   assignments,
+  kiosks = [],
   pushState,
   themePreference,
   effectiveTheme,
@@ -100,6 +104,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   onMarkRead,
   onRespond,
   onOpenOpening,
+  onOpenTakeaway,
   onTestSoundAndPopup,
 }) => {
   const [filter, setFilter] = useState<'all' | 'unread' | 'action'>('all');
@@ -111,6 +116,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   const { prefs: devicePrefs, updatePrefs: updateDevicePrefs } = useDeviceNotificationPrefs();
 
   const openingMap = useMemo(() => new Map(openings.map((o) => [o.id, o])), [openings]);
+  const kioskMap = useMemo(() => new Map(kiosks.map((k) => [k.id, k])), [kiosks]);
   const tomorrowYMD = useMemo(() => addDays(formatYMD(new Date()), 1), []);
 
   const tomorrowOpenings = useMemo(() => {
@@ -647,8 +653,8 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         <div className="min-w-0">
           <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-2 flex-wrap">
             <span>Phiên bản & Bộ nhớ đệm ứng dụng</span>
-            <span className="font-mono text-xs font-semibold tabular-nums text-orange-600 dark:text-orange-400">
-              {APP_VERSION_TAG}
+            <span className="font-mono text-xs font-semibold tabular-nums text-orange-600 dark:text-orange-400 whitespace-nowrap">
+              {APP_VERSION_DISPLAY_TAG}
             </span>
           </h3>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
@@ -710,6 +716,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         ) : (
           filtered.map((notif) => {
             const linkedOpening = notif.openingId ? openingMap.get(notif.openingId) : undefined;
+            const linkedKiosk = notif.kioskId ? kioskMap.get(notif.kioskId) : undefined;
             const myAsgsForOpening = linkedOpening
               ? assignments.filter((a) => a.openingId === linkedOpening.id && a.userId === currentUser.id)
               : [];
@@ -743,8 +750,16 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
               >
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
                       <span className="font-semibold text-zinc-900 dark:text-zinc-100">{notif.title}</span>
+                      {linkedKiosk && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-orange-700 dark:text-orange-400 font-medium">
+                            Quầy {linkedKiosk.code}
+                          </span>
+                        </>
+                      )}
                       {!notif.isRead && <span className="text-orange-700 dark:text-orange-400 font-semibold">· Mới</span>}
                     </div>
                     <p className="text-sm text-zinc-700 dark:text-zinc-300 mt-1">{notif.message}</p>
@@ -771,6 +786,20 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                         className="min-h-[44px] px-3 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-medium rounded-lg inline-flex items-center gap-1 cursor-pointer touch-manipulation"
                       >
                         <span>Chi tiết</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </button>
+                    )}
+                    {!linkedOpening && notif.kioskId && onOpenTakeaway && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenTakeaway(
+                            notif.type === 'kiosk_feedback' ? 'tk_feedback' : 'tk_attendance'
+                          )
+                        }
+                        className="min-h-[44px] px-3 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-medium rounded-lg inline-flex items-center gap-1 cursor-pointer touch-manipulation"
+                      >
+                        <span>Mở Quầy Takeaway</span>
                         <ExternalLink className="w-3 h-3" />
                       </button>
                     )}

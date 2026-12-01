@@ -22,6 +22,7 @@ import type {
   BackupPayload,
   JoinRequestItem,
   OpeningEvent,
+  TakeawayKiosk,
   UpcomingUserAssignment,
   UserProfile,
   UserRole,
@@ -34,7 +35,77 @@ import {
   roleLabel,
   sessionLabel,
 } from '../utils/scheduleUtils';
+import { isChainOperatorRole, normalizeUserRole } from '../lib/firestoreValidation';
 import { ClearableInput } from './ClearableFields';
+
+function isChainManagerRole(role: UserRole | 'manager' | string): boolean {
+  const normalized = normalizeUserRole(role);
+  return normalized === 'chain_manager';
+}
+
+function renderRoleOptions() {
+  return (
+    <>
+      <option value="staff">{roleLabel('staff')}</option>
+      <option value="store_manager">{roleLabel('store_manager')}</option>
+      <option value="chain_manager">{roleLabel('chain_manager')}</option>
+      <option value="owner">{roleLabel('owner')}</option>
+      <option value="admin">{roleLabel('admin')}</option>
+    </>
+  );
+}
+
+function renderKioskMultiSelect(
+  kiosks: TakeawayKiosk[],
+  selectedIds: string[],
+  onToggle: (kioskId: string) => void,
+  disabled: boolean = false
+) {
+  return (
+    <div className="rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-950/60 p-3 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+          Quầy Takeaway phụ trách ({selectedIds.length})
+        </span>
+        <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+          Quản lý cửa hàng chỉ xem & quản lý các quầy được gán
+        </span>
+      </div>
+      {kiosks.length === 0 ? (
+        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+          Chưa có quầy takeaway nào. Hãy tạo quầy trong mục Quầy Takeaway trước để gán.
+        </p>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto pr-1">
+          {kiosks.map((k) => {
+            const checked = selectedIds.includes(k.id);
+            return (
+              <label
+                key={k.id}
+                className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border text-xs cursor-pointer transition-colors ${
+                  checked
+                    ? 'bg-orange-50/80 dark:bg-orange-950/40 border-orange-300 dark:border-orange-500/50 text-zinc-900 dark:text-zinc-100 font-medium'
+                    : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300'
+                } ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
+              >
+                <input
+                  type="checkbox"
+                  disabled={disabled}
+                  checked={checked}
+                  onChange={() => onToggle(k.id)}
+                  className="accent-orange-600 rounded shrink-0"
+                />
+                <span className="truncate">
+                  <strong className="font-mono text-[11px]">{k.code}</strong> · {k.name}
+                </span>
+              </label>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function slugifyUsername(raw: string): string {
   const ascii = raw
@@ -72,11 +143,15 @@ interface AdminUsersViewProps {
   users: UserProfile[];
   openings: OpeningEvent[];
   assignments: Assignment[];
+  kiosks?: TakeawayKiosk[];
   joinRequests: JoinRequestItem[];
   onCreateUser: (data: {
     internalName: string;
     username: string;
     role: UserRole;
+    canScheduleOpenings?: boolean;
+    canGoOpening?: boolean;
+    assignedKioskIds?: string[];
     phone: string;
     department: string;
     linkedEmail?: string;
@@ -87,19 +162,33 @@ interface AdminUsersViewProps {
       internalName: string;
       username: string;
       role: UserRole;
+      canScheduleOpenings: boolean;
+      canGoOpening: boolean;
+      assignedKioskIds: string[];
       phone: string;
       department: string;
       isActive: boolean;
       linkedEmail: string;
     }>
   ) => Promise<void>;
-  onLinkGoogleAccount: (staffId: string, uid: string, email: string, assignedRole?: UserRole) => Promise<void>;
+  onLinkGoogleAccount: (
+    staffId: string,
+    uid: string,
+    email: string,
+    assignedRole?: UserRole,
+    canScheduleOpenings?: boolean,
+    canGoOpening?: boolean,
+    assignedKioskIds?: string[]
+  ) => Promise<void>;
   onApproveAndCreateUser: (data: {
     uid: string;
     email: string;
     internalName: string;
     username: string;
     role: UserRole;
+    canScheduleOpenings?: boolean;
+    canGoOpening?: boolean;
+    assignedKioskIds?: string[];
     department: string;
     phone: string;
   }) => Promise<void>;
@@ -115,6 +204,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   users,
   openings,
   assignments,
+  kiosks = [],
   joinRequests,
   onCreateUser,
   onUpdateUser,
@@ -130,6 +220,9 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   const [internalName, setInternalName] = useState('');
   const [username, setUsername] = useState('');
   const [role, setRole] = useState<UserRole>('staff');
+  const [canScheduleOpenings, setCanScheduleOpenings] = useState(true);
+  const [canGoOpening, setCanGoOpening] = useState(true);
+  const [assignedKioskIds, setAssignedKioskIds] = useState<string[]>([]);
   const [phone, setPhone] = useState('');
   const [department, setDepartment] = useState('');
   const [linkedEmail, setLinkedEmail] = useState('');
@@ -138,6 +231,9 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   const [editInternalName, setEditInternalName] = useState('');
   const [editUsername, setEditUsername] = useState('');
   const [editRole, setEditRole] = useState<UserRole>('staff');
+  const [editCanScheduleOpenings, setEditCanScheduleOpenings] = useState(true);
+  const [editCanGoOpening, setEditCanGoOpening] = useState(true);
+  const [editAssignedKioskIds, setEditAssignedKioskIds] = useState<string[]>([]);
   const [editDepartment, setEditDepartment] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [editLinkedEmail, setEditLinkedEmail] = useState('');
@@ -145,6 +241,9 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
 
   const [selectedStaffForReq, setSelectedStaffForReq] = useState<Record<string, string>>({});
   const [selectedRoleForReq, setSelectedRoleForReq] = useState<Record<string, UserRole>>({});
+  const [selectedCanScheduleForReq, setSelectedCanScheduleForReq] = useState<Record<string, boolean>>({});
+  const [selectedCanGoOpeningForReq, setSelectedCanGoOpeningForReq] = useState<Record<string, boolean>>({});
+  const [selectedKiosksForReq, setSelectedKiosksForReq] = useState<Record<string, string[]>>({});
   const [createModeForReq, setCreateModeForReq] = useState<Record<string, boolean>>({});
   const [newUserFormForReq, setNewUserFormForReq] = useState<
     Record<string, { internalName: string; username: string; department: string; phone: string }>
@@ -159,6 +258,23 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   const [backupMsg, setBackupMsg] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const kioskMap = new Map(kiosks.map((k) => [k.id, k]));
+
+  async function handleToggleManagerSchedule(u: UserProfile) {
+    if (!isChainManagerRole(u.role) || u.id === currentUser.id) return;
+    const currentAllowed = u.canScheduleOpenings !== false;
+    setError(null);
+    setBackupMsg(null);
+    setBusyKey(`sched:${u.id}`);
+    try {
+      await onUpdateUser(u.id, { canScheduleOpenings: !currentAllowed });
+    } catch (err) {
+      setError(formatUserActionError(err, 'Không thể cập nhật quyền tạo và xếp lịch.'));
+    } finally {
+      setBusyKey(null);
+    }
+  }
 
   async function handleToggleUserActive(u: UserProfile) {
     setError(null);
@@ -199,10 +315,18 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   }
 
   function openEditModal(u: UserProfile) {
+    const normalized = normalizeUserRole(u.role);
     setEditModalUser(u);
     setEditInternalName(u.internalName);
     setEditUsername(u.username);
-    setEditRole(u.role);
+    setEditRole(normalized);
+    setEditCanScheduleOpenings(
+      normalized === 'chain_manager'
+        ? u.canScheduleOpenings !== false
+        : normalized === 'admin' || normalized === 'owner'
+    );
+    setEditCanGoOpening(u.canGoOpening !== false);
+    setEditAssignedKioskIds(Array.isArray(u.assignedKioskIds) ? [...u.assignedKioskIds] : []);
     setEditDepartment(u.department || '');
     setEditPhone(u.phone || '');
     setEditLinkedEmail(u.linkedEmail || '');
@@ -220,18 +344,28 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
         internalName: string;
         username: string;
         role: UserRole;
+        canScheduleOpenings: boolean;
+        canGoOpening: boolean;
+        assignedKioskIds: string[];
         phone: string;
         department: string;
         linkedEmail: string;
       }> = {
         internalName: editInternalName.trim(),
         username: editUsername.trim().toLowerCase(),
+        canGoOpening: editCanGoOpening,
         phone: editPhone.trim(),
         department: editDepartment.trim(),
         linkedEmail: editLinkedEmail.trim().toLowerCase(),
       };
       if (editModalUser.id !== currentUser.id) {
         payload.role = editRole;
+        if (editRole === 'chain_manager') {
+          payload.canScheduleOpenings = editCanScheduleOpenings;
+        }
+        payload.assignedKioskIds = editRole === 'store_manager' ? editAssignedKioskIds : [];
+      } else if (normalizeUserRole(editModalUser.role) === 'store_manager') {
+        payload.assignedKioskIds = editAssignedKioskIds;
       }
       await onUpdateUser(editModalUser.id, payload);
       setEditModalUser(null);
@@ -251,6 +385,9 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
         internalName,
         username,
         role,
+        canScheduleOpenings: role === 'chain_manager' ? canScheduleOpenings : undefined,
+        canGoOpening,
+        assignedKioskIds: role === 'store_manager' ? assignedKioskIds : [],
         phone,
         department,
         linkedEmail: linkedEmail.trim().toLowerCase(),
@@ -258,6 +395,9 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
       setInternalName('');
       setUsername('');
       setRole('staff');
+      setCanScheduleOpenings(true);
+      setCanGoOpening(true);
+      setAssignedKioskIds([]);
       setPhone('');
       setDepartment('');
       setLinkedEmail('');
@@ -435,8 +575,20 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                 createModeForReq[req.uid] !== undefined
                   ? createModeForReq[req.uid]
                   : unlinkedUsers.length === 0;
-              const assignedRole: UserRole =
-                selectedRoleForReq[req.uid] || matchedProfile?.role || 'staff';
+              const assignedRole: UserRole = normalizeUserRole(
+                selectedRoleForReq[req.uid] || matchedProfile?.role || 'staff'
+              );
+              const assignedCanSchedule =
+                selectedCanScheduleForReq[req.uid] ??
+                (!isCreateNew && matchedProfile && isChainManagerRole(matchedProfile.role)
+                  ? matchedProfile.canScheduleOpenings !== false
+                  : true);
+              const assignedCanGoOpening =
+                selectedCanGoOpeningForReq[req.uid] ??
+                (!isCreateNew && matchedProfile ? matchedProfile.canGoOpening !== false : true);
+              const assignedKiosksReq =
+                selectedKiosksForReq[req.uid] ??
+                (!isCreateNew && matchedProfile?.assignedKioskIds ? matchedProfile.assignedKioskIds : []);
               const newForm = newUserFormForReq[req.uid] || {
                 internalName: req.displayName || req.email.split('@')[0],
                 username: slugifyUsername(req.displayName || req.email.split('@')[0]),
@@ -494,76 +646,152 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                   </div>
 
                   {!isCreateNew ? (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <select
-                        value={selectedStaffId}
-                        onChange={(e) => {
-                          const nextId = e.target.value;
-                          const nextProf = unlinkedUsers.find((u) => u.id === nextId);
-                          setSelectedStaffForReq((prev) => ({ ...prev, [req.uid]: nextId }));
-                          if (nextProf) {
-                            setSelectedRoleForReq((prev) => ({ ...prev, [req.uid]: nextProf.role }));
-                          }
-                        }}
-                        className="h-9 px-2.5 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-800 dark:text-zinc-100 flex-1 min-w-[200px]"
-                      >
-                        {unlinkedUsers.map((u) => (
-                          <option key={u.id} value={u.id}>
-                            {u.internalName} ({u.username})
-                          </option>
-                        ))}
-                      </select>
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={selectedStaffId}
+                          onChange={(e) => {
+                            const nextId = e.target.value;
+                            const nextProf = unlinkedUsers.find((u) => u.id === nextId);
+                            setSelectedStaffForReq((prev) => ({ ...prev, [req.uid]: nextId }));
+                            if (nextProf) {
+                              setSelectedRoleForReq((prev) => ({ ...prev, [req.uid]: normalizeUserRole(nextProf.role) }));
+                              setSelectedCanGoOpeningForReq((prev) => ({
+                                ...prev,
+                                [req.uid]: nextProf.canGoOpening !== false,
+                              }));
+                              setSelectedKiosksForReq((prev) => ({
+                                ...prev,
+                                [req.uid]: nextProf.assignedKioskIds || [],
+                              }));
+                            }
+                          }}
+                          className="h-9 px-2.5 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-800 dark:text-zinc-100 flex-1 min-w-[200px]"
+                        >
+                          {unlinkedUsers.map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.internalName} ({u.username})
+                            </option>
+                          ))}
+                        </select>
 
-                      <select
-                        value={assignedRole}
-                        onChange={(e) =>
-                          setSelectedRoleForReq((prev) => ({
-                            ...prev,
-                            [req.uid]: e.target.value as UserRole,
-                          }))
-                        }
-                        aria-label="Cấp vai trò khi duyệt"
-                        className="h-9 px-2.5 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 font-medium"
-                      >
-                        <option value="staff">Vai trò: Nhân viên</option>
-                        <option value="manager">Vai trò: Quản lý</option>
-                        <option value="admin">Vai trò: Quản trị viên</option>
-                      </select>
+                        <select
+                          value={assignedRole}
+                          onChange={(e) => {
+                            const nextRole = e.target.value as UserRole;
+                            setSelectedRoleForReq((prev) => ({
+                              ...prev,
+                              [req.uid]: nextRole,
+                            }));
+                            if (nextRole === 'chain_manager') {
+                              setSelectedCanScheduleForReq((prev) => ({
+                                ...prev,
+                                [req.uid]:
+                                  prev[req.uid] ??
+                                  (matchedProfile && isChainManagerRole(matchedProfile.role)
+                                    ? matchedProfile.canScheduleOpenings !== false
+                                    : true),
+                              }));
+                            }
+                          }}
+                          aria-label="Cấp vai trò khi duyệt"
+                          className="h-9 px-2.5 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 font-medium"
+                        >
+                          <option value="staff">Vai trò: {roleLabel('staff')}</option>
+                          <option value="store_manager">Vai trò: {roleLabel('store_manager')}</option>
+                          <option value="chain_manager">Vai trò: {roleLabel('chain_manager')}</option>
+                          <option value="owner">Vai trò: {roleLabel('owner')}</option>
+                          <option value="admin">Vai trò: {roleLabel('admin')}</option>
+                        </select>
 
-                      <button
-                        type="button"
-                        disabled={busyKey === `req:${req.uid}` || !selectedStaffId}
-                        onClick={async () => {
-                          setError(null);
-                          setBusyKey(`req:${req.uid}`);
-                          try {
-                            await onLinkGoogleAccount(selectedStaffId, req.uid, req.email, assignedRole);
-                          } catch (err) {
-                            setError(err instanceof Error ? err.message : 'Không thể duyệt tài khoản.');
-                          } finally {
-                            setBusyKey(null);
-                          }
-                        }}
-                        className="min-h-[44px] sm:min-h-0 sm:h-9 px-3.5 bg-orange-600 hover:bg-orange-700 disabled:bg-orange-300 text-white text-xs font-semibold rounded-lg cursor-pointer"
-                      >
-                        Duyệt & Cấp vai trò
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyKey === `req:${req.uid}`}
-                        onClick={async () => {
-                          setError(null);
-                          setBusyKey(`req:${req.uid}`);
-                          try {
-                            await onDismissJoinRequest(req.uid);
-                          } finally {
-                            setBusyKey(null);
-                          }
-                        }}
-                        className="min-h-[44px] sm:min-h-0 sm:h-9 px-2.5 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs rounded-lg cursor-pointer"
-                      >
-                        Từ chối
-                      </button>
+                        {assignedRole === 'chain_manager' && (
+                          <label className="h-9 px-2.5 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded-lg inline-flex items-center gap-2 text-xs text-zinc-800 dark:text-zinc-200 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={assignedCanSchedule}
+                              onChange={(e) =>
+                                setSelectedCanScheduleForReq((prev) => ({
+                                  ...prev,
+                                  [req.uid]: e.target.checked,
+                                }))
+                              }
+                              className="accent-orange-600 rounded"
+                            />
+                            <span>Cho phép tạo & xếp lịch</span>
+                          </label>
+                        )}
+
+                        <label className="h-9 px-2.5 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded-lg inline-flex items-center gap-2 text-xs text-zinc-800 dark:text-zinc-200 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={assignedCanGoOpening}
+                            onChange={(e) =>
+                              setSelectedCanGoOpeningForReq((prev) => ({
+                                ...prev,
+                                [req.uid]: e.target.checked,
+                              }))
+                            }
+                            className="accent-orange-600 rounded"
+                          />
+                          <span>Có thể đi khai trương</span>
+                        </label>
+
+                        <button
+                          type="button"
+                          disabled={busyKey === `req:${req.uid}` || !selectedStaffId}
+                          onClick={async () => {
+                            setError(null);
+                            setBusyKey(`req:${req.uid}`);
+                            try {
+                              await onLinkGoogleAccount(
+                                selectedStaffId,
+                                req.uid,
+                                req.email,
+                                assignedRole,
+                                assignedRole === 'chain_manager' ? assignedCanSchedule : undefined,
+                                assignedCanGoOpening,
+                                assignedRole === 'store_manager' ? assignedKiosksReq : []
+                              );
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : 'Không thể duyệt tài khoản.');
+                            } finally {
+                              setBusyKey(null);
+                            }
+                          }}
+                          className="min-h-[44px] sm:min-h-0 sm:h-9 px-3.5 bg-orange-600 hover:bg-orange-700 disabled:bg-orange-300 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                        >
+                          Duyệt & Cấp vai trò
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyKey === `req:${req.uid}`}
+                          onClick={async () => {
+                            setError(null);
+                            setBusyKey(`req:${req.uid}`);
+                            try {
+                              await onDismissJoinRequest(req.uid);
+                            } finally {
+                              setBusyKey(null);
+                            }
+                          }}
+                          className="min-h-[44px] sm:min-h-0 sm:h-9 px-2.5 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs rounded-lg cursor-pointer"
+                        >
+                          Từ chối
+                        </button>
+                      </div>
+
+                      {assignedRole === 'store_manager' &&
+                        renderKioskMultiSelect(kiosks, assignedKiosksReq, (kioskId) => {
+                          setSelectedKiosksForReq((prev) => {
+                            const cur = prev[req.uid] || assignedKiosksReq;
+                            return {
+                              ...prev,
+                              [req.uid]: cur.includes(kioskId)
+                                ? cur.filter((id) => id !== kioskId)
+                                : [...cur, kioskId],
+                            };
+                          });
+                        })}
                     </div>
                   ) : (
                     <div className="space-y-2">
@@ -616,9 +844,11 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                           }
                           className="h-9 px-2.5 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 font-medium"
                         >
-                          <option value="staff">Vai trò: Nhân viên</option>
-                          <option value="manager">Vai trò: Quản lý</option>
-                          <option value="admin">Vai trò: Quản trị viên</option>
+                          <option value="staff">Vai trò: {roleLabel('staff')}</option>
+                          <option value="store_manager">Vai trò: {roleLabel('store_manager')}</option>
+                          <option value="chain_manager">Vai trò: {roleLabel('chain_manager')}</option>
+                          <option value="owner">Vai trò: {roleLabel('owner')}</option>
+                          <option value="admin">Vai trò: {roleLabel('admin')}</option>
                         </select>
                         <ClearableInput
                           type="text"
@@ -659,49 +889,100 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                           className="w-full h-9 px-2.5 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
                         />
                       </div>
-                      <div className="flex justify-end gap-2">
-                        <button
-                          type="button"
-                          disabled={busyKey === `req:${req.uid}`}
-                          onClick={async () => {
-                            setError(null);
-                            setBusyKey(`req:${req.uid}`);
-                            try {
-                              await onDismissJoinRequest(req.uid);
-                            } finally {
-                              setBusyKey(null);
-                            }
-                          }}
-                          className="min-h-[44px] sm:min-h-0 sm:h-9 px-3 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs rounded-lg cursor-pointer"
-                        >
-                          Từ chối
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyKey === `req:${req.uid}` || !newForm.internalName.trim() || !newForm.username.trim()}
-                          onClick={async () => {
-                            setError(null);
-                            setBusyKey(`req:${req.uid}`);
-                            try {
-                              await onApproveAndCreateUser({
-                                uid: req.uid,
-                                email: req.email,
-                                internalName: newForm.internalName,
-                                username: newForm.username,
-                                role: assignedRole,
-                                department: newForm.department,
-                                phone: newForm.phone,
-                              });
-                            } catch (err) {
-                              setError(err instanceof Error ? err.message : 'Không thể tạo và duyệt người dùng.');
-                            } finally {
-                              setBusyKey(null);
-                            }
-                          }}
-                          className="min-h-[44px] sm:min-h-0 sm:h-9 px-3.5 bg-orange-600 hover:bg-orange-700 disabled:bg-orange-300 text-white text-xs font-semibold rounded-lg cursor-pointer"
-                        >
-                          Tạo hồ sơ, Duyệt & Cấp vai trò
-                        </button>
+
+                      {assignedRole === 'store_manager' &&
+                        renderKioskMultiSelect(kiosks, assignedKiosksReq, (kioskId) => {
+                          setSelectedKiosksForReq((prev) => {
+                            const cur = prev[req.uid] || assignedKiosksReq;
+                            return {
+                              ...prev,
+                              [req.uid]: cur.includes(kioskId)
+                                ? cur.filter((id) => id !== kioskId)
+                                : [...cur, kioskId],
+                            };
+                          });
+                        })}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {assignedRole === 'chain_manager' && (
+                            <label className="h-9 px-2.5 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded-lg inline-flex items-center gap-2 text-xs text-zinc-800 dark:text-zinc-200 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={assignedCanSchedule}
+                                onChange={(e) =>
+                                  setSelectedCanScheduleForReq((prev) => ({
+                                    ...prev,
+                                    [req.uid]: e.target.checked,
+                                  }))
+                                }
+                                className="accent-orange-600 rounded"
+                              />
+                              <span>Cho phép Quản lý tạo & xếp lịch khai trương</span>
+                            </label>
+                          )}
+                          <label className="h-9 px-2.5 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded-lg inline-flex items-center gap-2 text-xs text-zinc-800 dark:text-zinc-200 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={assignedCanGoOpening}
+                              onChange={(e) =>
+                                setSelectedCanGoOpeningForReq((prev) => ({
+                                  ...prev,
+                                  [req.uid]: e.target.checked,
+                                }))
+                              }
+                              className="accent-orange-600 rounded"
+                            />
+                            <span>Có thể đi khai trương</span>
+                          </label>
+                        </div>
+                        <div className="flex items-center gap-2 ml-auto">
+                          <button
+                            type="button"
+                            disabled={busyKey === `req:${req.uid}`}
+                            onClick={async () => {
+                              setError(null);
+                              setBusyKey(`req:${req.uid}`);
+                              try {
+                                await onDismissJoinRequest(req.uid);
+                              } finally {
+                                setBusyKey(null);
+                              }
+                            }}
+                            className="min-h-[44px] sm:min-h-0 sm:h-9 px-3 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs rounded-lg cursor-pointer"
+                          >
+                            Từ chối
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyKey === `req:${req.uid}` || !newForm.internalName.trim() || !newForm.username.trim()}
+                            onClick={async () => {
+                              setError(null);
+                              setBusyKey(`req:${req.uid}`);
+                              try {
+                                await onApproveAndCreateUser({
+                                  uid: req.uid,
+                                  email: req.email,
+                                  internalName: newForm.internalName,
+                                  username: newForm.username,
+                                  role: assignedRole,
+                                  canScheduleOpenings: assignedRole === 'chain_manager' ? assignedCanSchedule : undefined,
+                                  canGoOpening: assignedCanGoOpening,
+                                  assignedKioskIds: assignedRole === 'store_manager' ? assignedKiosksReq : [],
+                                  department: newForm.department,
+                                  phone: newForm.phone,
+                                });
+                              } catch (err) {
+                                setError(err instanceof Error ? err.message : 'Không thể tạo và duyệt người dùng.');
+                              } finally {
+                                setBusyKey(null);
+                              }
+                            }}
+                            className="min-h-[44px] sm:min-h-0 sm:h-9 px-3.5 bg-orange-600 hover:bg-orange-700 disabled:bg-orange-300 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                          >
+                            Tạo hồ sơ, Duyệt & Cấp vai trò
+                          </button>
+                        </div>
                       </div>
                     </div>
                   )}
@@ -762,12 +1043,16 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
               <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Phân vai trò</label>
               <select
                 value={role}
-                onChange={(e) => setRole(e.target.value as UserRole)}
+                onChange={(e) => {
+                  const nextRole = e.target.value as UserRole;
+                  setRole(nextRole);
+                  if (nextRole === 'chain_manager') {
+                    setCanScheduleOpenings(true);
+                  }
+                }}
                 className="w-full h-10 px-3 text-sm bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
               >
-                <option value="staff">Nhân viên</option>
-                <option value="manager">Quản lý</option>
-                <option value="admin">Quản trị viên</option>
+                {renderRoleOptions()}
               </select>
             </div>
 
@@ -813,6 +1098,69 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
             </div>
           </div>
 
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-950/60 px-3.5 py-2.5">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                Có thể đi khai trương
+              </div>
+              <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                Hiển thị nhân sự này trong danh sách chọn khi tạo mới và chỉnh sửa lịch khai trương.
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={canGoOpening}
+              aria-label="Cho phép chọn nhân sự đi khai trương"
+              onClick={() => setCanGoOpening((v) => !v)}
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                canGoOpening ? 'bg-orange-600' : 'bg-zinc-300 dark:bg-zinc-700'
+              }`}
+            >
+              <span
+                className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
+                  canGoOpening ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
+
+          {role === 'chain_manager' && (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-950/60 px-3.5 py-2.5">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                  Cho phép tạo & xếp lịch khai trương
+                </div>
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  Bật sẵn theo mặc định. Khi tắt, Quản lý vẫn xem toàn bộ lịch và báo/sửa lịch off hộ nhân viên.
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={canScheduleOpenings}
+                aria-label="Cho phép tạo và xếp lịch khai trương cho tài khoản mới"
+                onClick={() => setCanScheduleOpenings((v) => !v)}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                  canScheduleOpenings ? 'bg-orange-600' : 'bg-zinc-300 dark:bg-zinc-700'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
+                    canScheduleOpenings ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+          )}
+
+          {role === 'store_manager' &&
+            renderKioskMultiSelect(kiosks, assignedKioskIds, (kioskId) =>
+              setAssignedKioskIds((prev) =>
+                prev.includes(kioskId) ? prev.filter((id) => id !== kioskId) : [...prev, kioskId]
+              )
+            )}
+
           <div className="flex justify-end gap-2 pt-1">
             <button
               type="button"
@@ -838,12 +1186,24 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
         {/* Mobile Card Directory */}
         <div className="md:hidden divide-y divide-zinc-100 dark:divide-zinc-800">
           {users.map((u) => {
+            const normalizedRole = normalizeUserRole(u.role);
             const isSelf = u.id === currentUser.id;
             const activeAdminCount = users.filter((x) => x.role === 'admin' && x.isActive).length;
-            const isSoleActiveAdmin = u.role === 'admin' && u.isActive && activeAdminCount <= 1;
+            const isSoleActiveAdmin = normalizedRole === 'admin' && u.isActive && activeAdminCount <= 1;
             const isToggling = busyKey === `toggle:${u.id}`;
             const isDeleting = busyKey === `delete:${u.id}`;
             const isUpdatingRole = busyKey === `role:${u.id}`;
+            const isUpdatingSchedule = busyKey === `sched:${u.id}`;
+            const canSchedule = isChainManagerRole(normalizedRole)
+              ? u.canScheduleOpenings !== false
+              : isChainOperatorRole(normalizedRole);
+            const canOpening = u.canGoOpening !== false;
+            const assignedKioskSummary =
+              normalizedRole === 'store_manager'
+                ? (u.assignedKioskIds || [])
+                    .map((kid) => kioskMap.get(kid)?.code || kioskMap.get(kid)?.name || kid)
+                    .join(', ')
+                : '';
 
             return (
               <div
@@ -870,6 +1230,12 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                           <span className="font-mono tabular-nums">{u.phone}</span>
                         </>
                       )}
+                      {!canOpening && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-amber-700 dark:text-amber-400 font-medium">Không đi khai trương</span>
+                        </>
+                      )}
                     </div>
                   </div>
                   <span
@@ -882,6 +1248,17 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                     {u.isActive ? 'Hoạt động' : 'Đã khóa'}
                   </span>
                 </div>
+
+                {normalizedRole === 'store_manager' && (
+                  <div className="text-[11px] text-zinc-600 dark:text-zinc-400">
+                    Quầy phụ trách:{' '}
+                    {assignedKioskSummary ? (
+                      <strong className="font-medium text-zinc-800 dark:text-zinc-200">{assignedKioskSummary}</strong>
+                    ) : (
+                      <span className="text-amber-700 dark:text-amber-400 font-medium">Chưa gán quầy</span>
+                    )}
+                  </div>
+                )}
 
                 <div className="text-xs">
                   {u.linkedUid ? (
@@ -899,9 +1276,49 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                   )}
                 </div>
 
+                {isChainManagerRole(normalizedRole) && (
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-950/50 px-3 py-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                        Quyền tạo & xếp lịch
+                      </div>
+                      <div
+                        className={`text-[11px] font-medium ${
+                          canSchedule
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-zinc-500 dark:text-zinc-400'
+                        }`}
+                      >
+                        {canSchedule ? 'Được tạo & xếp lịch' : 'Chỉ xem & lịch off'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={canSchedule}
+                      aria-label={`Quyền tạo và xếp lịch của ${u.internalName}`}
+                      disabled={isSelf || isUpdatingSchedule || isUpdatingRole}
+                      onClick={() => void handleToggleManagerSchedule(u)}
+                      className="min-h-[44px] min-w-[44px] flex items-center justify-end cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed touch-manipulation"
+                    >
+                      <span
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                          canSchedule ? 'bg-orange-600' : 'bg-zinc-300 dark:bg-zinc-700'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
+                            canSchedule ? 'translate-x-6' : 'translate-x-1'
+                          }`}
+                        />
+                      </span>
+                    </button>
+                  </div>
+                )}
+
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <select
-                    value={u.role}
+                    value={normalizedRole}
                     disabled={isSelf || isUpdatingRole}
                     onChange={async (e) => {
                       setError(null);
@@ -917,9 +1334,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                     aria-label={`Vai trò của ${u.internalName}`}
                     className="min-h-[44px] px-3 text-xs bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded-xl text-zinc-800 dark:text-zinc-200 disabled:bg-zinc-50 dark:disabled:bg-zinc-900 disabled:text-zinc-500"
                   >
-                    <option value="admin">{roleLabel('admin')}</option>
-                    <option value="manager">{roleLabel('manager')}</option>
-                    <option value="staff">{roleLabel('staff')}</option>
+                    {renderRoleOptions()}
                   </select>
 
                   {deleteConfirmId === u.id ? (
@@ -1020,12 +1435,24 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
             </thead>
             <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800 text-sm">
               {users.map((u) => {
+                const normalizedRole = normalizeUserRole(u.role);
                 const isSelf = u.id === currentUser.id;
                 const activeAdminCount = users.filter((x) => x.role === 'admin' && x.isActive).length;
-                const isSoleActiveAdmin = u.role === 'admin' && u.isActive && activeAdminCount <= 1;
+                const isSoleActiveAdmin = normalizedRole === 'admin' && u.isActive && activeAdminCount <= 1;
                 const isToggling = busyKey === `toggle:${u.id}`;
                 const isDeleting = busyKey === `delete:${u.id}`;
                 const isUpdatingRole = busyKey === `role:${u.id}`;
+                const isUpdatingSchedule = busyKey === `sched:${u.id}`;
+                const canSchedule = isChainManagerRole(normalizedRole)
+                  ? u.canScheduleOpenings !== false
+                  : isChainOperatorRole(normalizedRole);
+                const canOpening = u.canGoOpening !== false;
+                const assignedKioskSummary =
+                  normalizedRole === 'store_manager'
+                    ? (u.assignedKioskIds || [])
+                        .map((kid) => kioskMap.get(kid)?.code || kioskMap.get(kid)?.name || kid)
+                        .join(', ')
+                    : '';
                 return (
                   <tr
                     key={u.id}
@@ -1040,7 +1467,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                           <span className="text-xs font-normal text-orange-600 dark:text-orange-400">(Bạn)</span>
                         )}
                       </div>
-                      <div className="mt-0.5 text-[11px] font-medium">
+                      <div className="mt-0.5 text-[11px] font-medium flex flex-wrap items-center gap-x-1.5">
                         <span
                           className={
                             u.isActive
@@ -1050,6 +1477,12 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                         >
                           {u.isActive ? 'Hoạt động' : 'Đã khóa'}
                         </span>
+                        {!canOpening && (
+                          <>
+                            <span aria-hidden="true" className="text-zinc-400">·</span>
+                            <span className="text-amber-700 dark:text-amber-400">Không đi khai trương</span>
+                          </>
+                        )}
                       </div>
                     </td>
                     <td className="py-3 px-4">
@@ -1071,27 +1504,77 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                       )}
                     </td>
                     <td className="py-3 px-4">
-                      <select
-                        value={u.role}
-                        disabled={isSelf || isUpdatingRole}
-                        onChange={async (e) => {
-                          setError(null);
-                          setBusyKey(`role:${u.id}`);
-                          try {
-                            await onUpdateUser(u.id, { role: e.target.value as UserRole });
-                          } catch (err) {
-                            setError(formatUserActionError(err, 'Lỗi phân vai trò.'));
-                          } finally {
-                            setBusyKey(null);
-                          }
-                        }}
-                        aria-label={`Vai trò của ${u.internalName}`}
-                        className="h-8 px-2.5 text-xs bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded-lg text-zinc-800 dark:text-zinc-200 disabled:bg-zinc-50 dark:disabled:bg-zinc-900 disabled:text-zinc-500"
-                      >
-                        <option value="admin">{roleLabel('admin')}</option>
-                        <option value="manager">{roleLabel('manager')}</option>
-                        <option value="staff">{roleLabel('staff')}</option>
-                      </select>
+                      <div className="space-y-1.5">
+                        <select
+                          value={normalizedRole}
+                          disabled={isSelf || isUpdatingRole}
+                          onChange={async (e) => {
+                            setError(null);
+                            setBusyKey(`role:${u.id}`);
+                            try {
+                              await onUpdateUser(u.id, { role: e.target.value as UserRole });
+                            } catch (err) {
+                              setError(formatUserActionError(err, 'Lỗi phân vai trò.'));
+                            } finally {
+                              setBusyKey(null);
+                            }
+                          }}
+                          aria-label={`Vai trò của ${u.internalName}`}
+                          className="h-8 px-2.5 text-xs bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded-lg text-zinc-800 dark:text-zinc-200 disabled:bg-zinc-50 dark:disabled:bg-zinc-900 disabled:text-zinc-500"
+                        >
+                          {renderRoleOptions()}
+                        </select>
+
+                        {isChainManagerRole(normalizedRole) && (
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={canSchedule}
+                              aria-label={`Quyền tạo và xếp lịch của ${u.internalName}`}
+                              disabled={isSelf || isUpdatingSchedule || isUpdatingRole}
+                              onClick={() => void handleToggleManagerSchedule(u)}
+                              title={
+                                canSchedule
+                                  ? 'Đang bật quyền tạo & xếp lịch khai trương — bấm để tắt'
+                                  : 'Đang tắt quyền tạo & xếp lịch (chỉ xem & báo/sửa lịch off) — bấm để bật'
+                              }
+                              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                                canSchedule ? 'bg-orange-600' : 'bg-zinc-300 dark:bg-zinc-700'
+                              }`}
+                            >
+                              <span
+                                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${
+                                  canSchedule ? 'translate-x-4.5' : 'translate-x-0.5'
+                                }`}
+                              />
+                            </button>
+                            <span
+                              className={`text-[11px] font-medium whitespace-nowrap ${
+                                canSchedule
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-zinc-500 dark:text-zinc-400'
+                              }`}
+                            >
+                              {isUpdatingSchedule
+                                ? 'Đang lưu...'
+                                : canSchedule
+                                ? 'Được xếp lịch'
+                                : 'Chỉ xem & lịch off'}
+                            </span>
+                          </div>
+                        )}
+
+                        {normalizedRole === 'store_manager' && (
+                          <div className="text-[11px] text-zinc-600 dark:text-zinc-400 max-w-[220px] truncate">
+                            {assignedKioskSummary ? (
+                              <span>Quầy: <strong className="font-medium text-zinc-800 dark:text-zinc-200">{assignedKioskSummary}</strong></span>
+                            ) : (
+                              <span className="text-amber-700 dark:text-amber-400">Chưa gán quầy</span>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3 px-4 text-xs text-zinc-600 dark:text-zinc-400">
                       <div>{u.department || '—'}</div>
@@ -1201,16 +1684,16 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
           <form
             onSubmit={handleSaveEdit}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden shadow-xl"
+            className="w-full max-w-lg max-h-[90dvh] flex flex-col bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden shadow-xl"
           >
-            <div className="bg-zinc-950 dark:bg-[#232427] px-5 py-4 flex items-center justify-between border-b border-zinc-800">
+            <div className="bg-zinc-950 dark:bg-[#232427] px-5 py-4 flex items-center justify-between border-b border-zinc-800 shrink-0">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-orange-600 text-white flex items-center justify-center shrink-0">
                   <Pencil className="w-4 h-4" />
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-white dark:text-zinc-100">Chỉnh sửa thông tin người dùng</h3>
-                  <p className="text-[11px] text-zinc-400">Cập nhật hồ sơ, tên đăng nhập & email Google</p>
+                  <p className="text-[11px] text-zinc-400">Cập nhật hồ sơ, vai trò, quyền khai trương & quầy takeaway</p>
                 </div>
               </div>
               <button
@@ -1223,7 +1706,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
               </button>
             </div>
 
-            <div className="p-5 space-y-3.5">
+            <div className="p-5 space-y-3.5 overflow-y-auto">
               {editError && (
                 <div className="text-xs text-red-700 dark:text-red-200 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/40 rounded-xl px-3.5 py-2.5">
                   {editError}
@@ -1271,12 +1754,24 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                   <select
                     value={editRole}
                     disabled={editModalUser.id === currentUser.id}
-                    onChange={(e) => setEditRole(e.target.value as UserRole)}
+                    onChange={(e) => {
+                      const nextRole = e.target.value as UserRole;
+                      setEditRole(nextRole);
+                      if (nextRole === 'chain_manager') {
+                        setEditCanScheduleOpenings(
+                          isChainManagerRole(editModalUser.role)
+                            ? editModalUser.canScheduleOpenings !== false
+                            : true
+                        );
+                      } else if (nextRole === 'admin' || nextRole === 'owner') {
+                        setEditCanScheduleOpenings(true);
+                      } else {
+                        setEditCanScheduleOpenings(false);
+                      }
+                    }}
                     className="w-full h-10 px-3 text-sm bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600 disabled:bg-zinc-100 dark:disabled:bg-zinc-800 disabled:text-zinc-500"
                   >
-                    <option value="staff">Nhân viên</option>
-                    <option value="manager">Quản lý</option>
-                    <option value="admin">Quản trị viên</option>
+                    {renderRoleOptions()}
                   </select>
                 </div>
 
@@ -1293,6 +1788,70 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                   />
                 </div>
               </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-950/60 px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                    Có thể đi khai trương
+                  </div>
+                  <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                    Bật để hiển thị trong danh sách nhân sự khi tạo mới hoặc chỉnh sửa lịch khai trương. Khi tắt, nhân sự sẽ được ẩn khỏi danh sách chọn lịch khai trương.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={editCanGoOpening}
+                  aria-label="Có thể chọn nhân sự này đi khai trương"
+                  onClick={() => setEditCanGoOpening((v) => !v)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    editCanGoOpening ? 'bg-orange-600' : 'bg-zinc-300 dark:bg-zinc-700'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
+                      editCanGoOpening ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {editRole === 'chain_manager' && (
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-950/60 px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                      Cho phép tạo & xếp lịch khai trương
+                    </div>
+                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      Khi tắt, Quản lý vẫn xem toàn bộ lịch trình và báo/sửa lịch off hộ nhân viên.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={editCanScheduleOpenings}
+                    aria-label="Cho phép Quản lý tạo và xếp lịch khai trương"
+                    disabled={editModalUser.id === currentUser.id}
+                    onClick={() => setEditCanScheduleOpenings((v) => !v)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                      editCanScheduleOpenings ? 'bg-orange-600' : 'bg-zinc-300 dark:bg-zinc-700'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
+                        editCanScheduleOpenings ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+              )}
+
+              {editRole === 'store_manager' &&
+                renderKioskMultiSelect(kiosks, editAssignedKioskIds, (kioskId) =>
+                  setEditAssignedKioskIds((prev) =>
+                    prev.includes(kioskId) ? prev.filter((id) => id !== kioskId) : [...prev, kioskId]
+                  )
+                )}
 
               <div>
                 <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Bộ phận / Khu vực</label>

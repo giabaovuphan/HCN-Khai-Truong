@@ -3,7 +3,7 @@ import { CalendarRange, CheckCircle2, Clock, LogOut, Send, ShieldAlert } from 'l
 import type { User as FirebaseUser } from 'firebase/auth';
 import type { AuthGateState } from '../hooks/useRealtimeSync';
 import { PWAInstallButton } from './PWAInstallButton';
-import { APP_VERSION_TAG } from '../shared/appVersion';
+import { APP_VERSION_DISPLAY_TAG } from '../shared/appVersion';
 import { ClearableInput } from './ClearableFields';
 
 interface LoginViewProps {
@@ -82,8 +82,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
           <div className="min-w-0">
             <div className="inline-flex flex-col items-end">
               <h1 className="text-xl font-bold tracking-tight text-white dark:text-zinc-100 leading-tight">HCN Khai Trương</h1>
-              <span className="text-[10px] font-mono font-normal text-zinc-400/85 tabular-nums leading-none mt-0.5 select-none">
-                {APP_VERSION_TAG}
+              <span className="text-[10px] font-mono font-normal text-zinc-400/85 tabular-nums leading-none mt-0.5 select-none whitespace-nowrap">
+                {APP_VERSION_DISPLAY_TAG}
               </span>
             </div>
             <p className="text-xs text-zinc-400 mt-1">Điều phối nhân sự khai trương theo thời gian thực</p>
@@ -261,6 +261,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </div>
         </div>
       </div>
+
+      <p className="mt-4 text-center text-[11px] text-zinc-500 dark:text-zinc-400">
+        Ứng dụng đang trong quá trình thử nghiệm.
+      </p>
     </div>
   );
 };

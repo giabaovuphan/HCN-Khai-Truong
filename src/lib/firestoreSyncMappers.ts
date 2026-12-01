@@ -1,14 +1,37 @@
 import type { WriteBatch } from 'firebase/firestore';
-import { sanitizeSafeHttpUrl, VALID_SESSIONS } from './firestoreValidation';
+import {
+  clampRadiusMeters,
+  normalizeUserRole,
+  resolveCanGoOpening,
+  resolveCanScheduleOpenings,
+  sanitizeKioskIds,
+  sanitizeStoreIds,
+  sanitizeSafeHttpUrl,
+  sanitizeShiftTemplates,
+  VALID_FEEDBACK_CATEGORIES,
+  VALID_FEEDBACK_PRIORITIES,
+  VALID_FEEDBACK_STATUSES,
+  VALID_KIOSK_SHIFT_STATUSES,
+  VALID_SESSIONS,
+} from './firestoreValidation';
 import type {
   AppNotification,
   Assignment,
   ConfirmationStatus,
   JoinRequestItem,
+  KioskAttendance,
+  KioskFeedback,
+  KioskFeedbackCategory,
+  KioskFeedbackPriority,
+  KioskFeedbackStatus,
+  KioskShift,
+  KioskShiftStatus,
   NotificationType,
   OpeningEvent,
   OpeningStatus,
   StaffDayOff,
+  TakeawayKiosk,
+  TakeawayStore,
   UserRole,
   WorkSession,
 } from '../shared/types';
@@ -20,6 +43,11 @@ export interface RawStaffProfile {
   internalName: string;
   username: string;
   role: UserRole;
+  canScheduleOpenings: boolean;
+  canGoOpening: boolean;
+  storeId: string;
+  assignedStoreIds: string[];
+  assignedKioskIds: string[];
   department: string;
   isActive: boolean;
   linkedUid: string;
@@ -83,6 +111,15 @@ export function tsToIso(val: unknown): string {
   return new Date().toISOString();
 }
 
+export function nullableTsToIso(val: unknown): string | null {
+  if (!val) return null;
+  if (typeof (val as { toDate?: () => Date }).toDate === 'function') {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  if (typeof val === 'string' && val.trim()) return val;
+  return null;
+}
+
 export function normalizeStaffScheduleEntries(
   entries: Array<{ userId: string; workDate: string; session: WorkSession }>
 ): Array<{ userId: string; workDate: string; session: WorkSession }> {
@@ -114,11 +151,17 @@ export function normalizeStaffScheduleEntries(
 
 export function mapStaffProfileDoc(d: FirestoreDocLike): RawStaffProfile {
   const data = d.data();
+  const role = normalizeUserRole(data.role);
   return {
     id: d.id,
     internalName: String(data.internalName || ''),
     username: String(data.username || ''),
-    role: (data.role as UserRole) || 'staff',
+    role,
+    canScheduleOpenings: resolveCanScheduleOpenings(role, data.canScheduleOpenings),
+    canGoOpening: resolveCanGoOpening(data.canGoOpening),
+    storeId: String(data.storeId || ''),
+    assignedStoreIds: sanitizeStoreIds(data.assignedStoreIds),
+    assignedKioskIds: sanitizeKioskIds(data.assignedKioskIds),
     department: String(data.department || ''),
     isActive: Boolean(data.isActive),
     linkedUid: String(data.linkedUid || ''),
@@ -168,6 +211,7 @@ export function mapNotificationDoc(d: FirestoreDocLike): AppNotification {
     recipientUserId: String(data.recipientUserId || ''),
     actorUserId: data.actorUserId ? String(data.actorUserId) : null,
     openingId: data.openingId ? String(data.openingId) : null,
+    kioskId: data.kioskId ? String(data.kioskId) : null,
     type: (data.type as NotificationType) || 'assigned',
     title: String(data.title || ''),
     message: String(data.message || ''),
@@ -204,6 +248,139 @@ export function mapJoinRequestDoc(d: FirestoreDocLike): JoinRequestItem {
   };
 }
 
+export function mapStoreDoc(d: FirestoreDocLike): TakeawayStore {
+  const data = d.data();
+  return {
+    id: d.id,
+    code: String(data.code || ''),
+    name: String(data.name || ''),
+    address: String(data.address || ''),
+    notes: String(data.notes || ''),
+    isActive: data.isActive !== false,
+    createdBy: String(data.createdBy || ''),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
+export function mapTakeawayKioskDoc(d: FirestoreDocLike): TakeawayKiosk {
+  const data = d.data();
+  return {
+    id: d.id,
+    storeId: String(data.storeId || ''),
+    code: String(data.code || ''),
+    name: String(data.name || ''),
+    address: String(data.address || ''),
+    lat: data.lat !== null && data.lat !== undefined ? Number(data.lat) : null,
+    lng: data.lng !== null && data.lng !== undefined ? Number(data.lng) : null,
+    mapsUrl: sanitizeSafeHttpUrl(data.mapsUrl, 1000),
+    radiusMeters: clampRadiusMeters(data.radiusMeters),
+    checkInNotice: String(data.checkInNotice || ''),
+    shiftTemplates: sanitizeShiftTemplates(data.shiftTemplates),
+    isActive: data.isActive !== false,
+    createdBy: String(data.createdBy || ''),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
+export function mapKioskShiftDoc(d: FirestoreDocLike): KioskShift {
+  const data = d.data();
+  const rawStatus = String(data.status || 'scheduled') as KioskShiftStatus;
+  return {
+    id: d.id,
+    kioskId: String(data.kioskId || ''),
+    userId: String(data.userId || ''),
+    workDate: String(data.workDate || ''),
+    shiftTemplateId: String(data.shiftTemplateId || ''),
+    shiftName: String(data.shiftName || ''),
+    startTime: String(data.startTime || '07:00'),
+    endTime: String(data.endTime || '12:00'),
+    earlyCheckInMinutes: Number.isFinite(Number(data.earlyCheckInMinutes))
+      ? Number(data.earlyCheckInMinutes)
+      : 30,
+    lateGraceMinutes: Number.isFinite(Number(data.lateGraceMinutes))
+      ? Number(data.lateGraceMinutes)
+      : 10,
+    status: VALID_KIOSK_SHIFT_STATUSES.includes(rawStatus) ? rawStatus : 'scheduled',
+    notes: String(data.notes || ''),
+    createdBy: String(data.createdBy || ''),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
+export function mapKioskAttendanceDoc(d: FirestoreDocLike): KioskAttendance {
+  const data = d.data();
+  const checkInStatusRaw = data.checkInStatus ? String(data.checkInStatus) : null;
+  const checkOutStatusRaw = data.checkOutStatus ? String(data.checkOutStatus) : null;
+  return {
+    id: d.id,
+    shiftId: String(data.shiftId || ''),
+    kioskId: String(data.kioskId || ''),
+    userId: String(data.userId || ''),
+    workDate: String(data.workDate || ''),
+    shiftName: String(data.shiftName || ''),
+    expectedStartTime: String(data.expectedStartTime || ''),
+    expectedEndTime: String(data.expectedEndTime || ''),
+    checkInAt: nullableTsToIso(data.checkInAt),
+    checkInLat:
+      data.checkInLat !== null && data.checkInLat !== undefined ? Number(data.checkInLat) : null,
+    checkInLng:
+      data.checkInLng !== null && data.checkInLng !== undefined ? Number(data.checkInLng) : null,
+    checkInDistanceMeters:
+      data.checkInDistanceMeters !== null && data.checkInDistanceMeters !== undefined
+        ? Number(data.checkInDistanceMeters)
+        : null,
+    checkInGpsWarning: Boolean(data.checkInGpsWarning),
+    checkInStatus:
+      checkInStatusRaw === 'early' || checkInStatusRaw === 'on_time' || checkInStatusRaw === 'late'
+        ? checkInStatusRaw
+        : null,
+    checkInNote: String(data.checkInNote || ''),
+    noticeAcknowledged: Boolean(data.noticeAcknowledged),
+    checkOutAt: nullableTsToIso(data.checkOutAt),
+    checkOutLat:
+      data.checkOutLat !== null && data.checkOutLat !== undefined ? Number(data.checkOutLat) : null,
+    checkOutLng:
+      data.checkOutLng !== null && data.checkOutLng !== undefined ? Number(data.checkOutLng) : null,
+    checkOutDistanceMeters:
+      data.checkOutDistanceMeters !== null && data.checkOutDistanceMeters !== undefined
+        ? Number(data.checkOutDistanceMeters)
+        : null,
+    checkOutGpsWarning: Boolean(data.checkOutGpsWarning),
+    checkOutStatus:
+      checkOutStatusRaw === 'completed' || checkOutStatusRaw === 'early_checkout'
+        ? checkOutStatusRaw
+        : null,
+    checkOutNote: String(data.checkOutNote || ''),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
+export function mapKioskFeedbackDoc(d: FirestoreDocLike): KioskFeedback {
+  const data = d.data();
+  const rawCat = String(data.category || 'other') as KioskFeedbackCategory;
+  const rawPriority = String(data.priority || 'medium') as KioskFeedbackPriority;
+  const rawStatus = String(data.status || 'open') as KioskFeedbackStatus;
+  return {
+    id: d.id,
+    kioskId: String(data.kioskId || ''),
+    userId: String(data.userId || ''),
+    workDate: String(data.workDate || ''),
+    category: VALID_FEEDBACK_CATEGORIES.includes(rawCat) ? rawCat : 'other',
+    priority: VALID_FEEDBACK_PRIORITIES.includes(rawPriority) ? rawPriority : 'medium',
+    title: String(data.title || ''),
+    description: String(data.description || ''),
+    status: VALID_FEEDBACK_STATUSES.includes(rawStatus) ? rawStatus : 'open',
+    resolutionNote: String(data.resolutionNote || ''),
+    resolvedByUserId: String(data.resolvedByUserId || ''),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
 export function sortOpeningsList(list: OpeningEvent[]): OpeningEvent[] {
   return [...list].sort(
     (a, b) => a.startDate.localeCompare(b.startDate) || b.createdAt.localeCompare(a.createdAt)
@@ -225,3 +402,48 @@ export function sortDayOffsList(list: StaffDayOff[]): StaffDayOff[] {
     (a, b) => a.workDate.localeCompare(b.workDate) || a.userId.localeCompare(b.userId)
   );
 }
+
+export function sortStoresList(list: TakeawayStore[]): TakeawayStore[] {
+  return [...list].sort(
+    (a, b) =>
+      Number(b.isActive) - Number(a.isActive) ||
+      a.name.localeCompare(b.name, 'vi') ||
+      a.code.localeCompare(b.code)
+  );
+}
+
+export function sortTakeawayKiosksList(list: TakeawayKiosk[]): TakeawayKiosk[] {
+  return [...list].sort(
+    (a, b) =>
+      Number(b.isActive) - Number(a.isActive) ||
+      a.name.localeCompare(b.name, 'vi') ||
+      a.code.localeCompare(b.code)
+  );
+}
+
+export function sortKioskShiftsList(list: KioskShift[]): KioskShift[] {
+  return [...list].sort(
+    (a, b) =>
+      a.workDate.localeCompare(b.workDate) ||
+      a.startTime.localeCompare(b.startTime) ||
+      a.kioskId.localeCompare(b.kioskId)
+  );
+}
+
+export function sortKioskAttendancesList(list: KioskAttendance[]): KioskAttendance[] {
+  return [...list].sort(
+    (a, b) =>
+      b.workDate.localeCompare(a.workDate) ||
+      (b.checkInAt || b.createdAt).localeCompare(a.checkInAt || a.createdAt)
+  );
+}
+
+export function sortKioskFeedbacksList(list: KioskFeedback[]): KioskFeedback[] {
+  const statusWeight = { open: 0, in_progress: 1, resolved: 2 };
+  return [...list].sort(
+    (a, b) =>
+      statusWeight[a.status] - statusWeight[b.status] ||
+      b.createdAt.localeCompare(a.createdAt)
+  );
+}
+

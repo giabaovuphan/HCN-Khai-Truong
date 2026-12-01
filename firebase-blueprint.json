@@ -26,7 +26,7 @@
     },
     "TeamMember": {
       "title": "TeamMember",
-      "description": "Authoritative RBAC membership record binding a Firebase Auth UID to an internal staff profile and role.",
+      "description": "Authoritative RBAC membership record binding a Firebase Auth UID to an internal staff profile, 5-tier role, and assigned kiosk IDs.",
       "type": "object",
       "properties": {
         "uid": {
@@ -43,7 +43,16 @@
         },
         "role": {
           "type": "string",
-          "enum": ["admin", "manager", "staff"]
+          "enum": ["admin", "owner", "chain_manager", "manager", "store_manager", "staff"]
+        },
+        "canScheduleOpenings": {
+          "type": "boolean"
+        },
+        "assignedStoreIds": {
+          "type": "array"
+        },
+        "assignedKioskIds": {
+          "type": "array"
         },
         "isActive": {
           "type": "boolean"
@@ -65,7 +74,7 @@
     },
     "StaffProfile": {
       "title": "StaffProfile",
-      "description": "Non-PII staff directory entry displayed on the scheduling timeline.",
+      "description": "Non-PII staff directory entry displayed on the Grand Opening and Takeaway timelines.",
       "type": "object",
       "properties": {
         "id": {
@@ -87,7 +96,23 @@
         },
         "role": {
           "type": "string",
-          "enum": ["admin", "manager", "staff"]
+          "enum": ["admin", "owner", "chain_manager", "manager", "store_manager", "staff"]
+        },
+        "canScheduleOpenings": {
+          "type": "boolean"
+        },
+        "canGoOpening": {
+          "type": "boolean"
+        },
+        "storeId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "assignedStoreIds": {
+          "type": "array"
+        },
+        "assignedKioskIds": {
+          "type": "array"
         },
         "department": {
           "type": "string",
@@ -157,7 +182,7 @@
     },
     "EmailInvite": {
       "title": "EmailInvite",
-      "description": "Admin-issued Google email link pre-authorizing a team member to claim their staff profile and role.",
+      "description": "Admin-issued Google email link pre-authorizing a team member to claim their staff profile, role, and kiosk scope.",
       "type": "object",
       "properties": {
         "id": {
@@ -179,7 +204,16 @@
         },
         "role": {
           "type": "string",
-          "enum": ["admin", "manager", "staff"]
+          "enum": ["admin", "owner", "chain_manager", "manager", "store_manager", "staff"]
+        },
+        "canScheduleOpenings": {
+          "type": "boolean"
+        },
+        "assignedStoreIds": {
+          "type": "array"
+        },
+        "assignedKioskIds": {
+          "type": "array"
         },
         "createdBy": {
           "type": "string",
@@ -409,7 +443,7 @@
     },
     "AppNotification": {
       "title": "AppNotification",
-      "description": "Real-time notification for assignment updates, reminders, and staff confirmations.",
+      "description": "Real-time notification for grand opening updates, kiosk shifts, and kiosk feedback.",
       "type": "object",
       "properties": {
         "id": {
@@ -442,9 +476,21 @@
           "type": "string",
           "maxLength": 128
         },
+        "kioskId": {
+          "type": "string",
+          "maxLength": 128
+        },
         "type": {
           "type": "string",
-          "enum": ["assigned", "updated", "cancelled", "confirmation_requested", "staff_response"]
+          "enum": [
+            "assigned",
+            "updated",
+            "cancelled",
+            "confirmation_requested",
+            "staff_response",
+            "kiosk_shift_assigned",
+            "kiosk_feedback"
+          ]
         },
         "title": {
           "type": "string",
@@ -805,6 +851,531 @@
         }
       },
       "required": ["id", "openingId", "workDate", "staffId", "teamUids", "sentAt"]
+    },
+    "Store": {
+      "title": "Store",
+      "description": "Parent Store / Department configuration that groups takeaway kiosks and staff memberships.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teamUids": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "code",
+        "name",
+        "address",
+        "notes",
+        "isActive",
+        "createdBy",
+        "createdByUid",
+        "teamUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TakeawayKiosk": {
+      "title": "TakeawayKiosk",
+      "description": "Takeaway kiosk point of sale configuration including parent storeId, GPS pin, check-in radius, shift time templates, and pop-up check-in notice.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "storeId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "address": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "lat": {
+          "type": "number"
+        },
+        "lng": {
+          "type": "number"
+        },
+        "mapsUrl": {
+          "type": "string",
+          "maxLength": 1000,
+          "pattern": "^(|https?://.*)$"
+        },
+        "radiusMeters": {
+          "type": "number"
+        },
+        "checkInNotice": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "shiftTemplates": {
+          "type": "array"
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "managerUids": {
+          "type": "array"
+        },
+        "viewerUids": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "code",
+        "name",
+        "address",
+        "lat",
+        "lng",
+        "mapsUrl",
+        "radiusMeters",
+        "checkInNotice",
+        "shiftTemplates",
+        "isActive",
+        "createdBy",
+        "createdByUid",
+        "managerUids",
+        "viewerUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "KioskShift": {
+      "title": "KioskShift",
+      "description": "Assigned work shift for a staff member at a specific takeaway kiosk and date using kiosk-configured shift window.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kioskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "assigneeUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "workDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "shiftTemplateId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "shiftName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "startTime": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^([01]\\d|2[0-3]):([0-5]\\d)$"
+        },
+        "endTime": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^([01]\\d|2[0-3]):([0-5]\\d)$"
+        },
+        "earlyCheckInMinutes": {
+          "type": "number"
+        },
+        "lateGraceMinutes": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["scheduled", "cancelled"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "managerUids": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "kioskId",
+        "userId",
+        "assigneeUid",
+        "workDate",
+        "shiftTemplateId",
+        "shiftName",
+        "startTime",
+        "endTime",
+        "earlyCheckInMinutes",
+        "lateGraceMinutes",
+        "status",
+        "notes",
+        "createdBy",
+        "createdByUid",
+        "managerUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "KioskAttendance": {
+      "title": "KioskAttendance",
+      "description": "GPS-verified check-in and check-out record for a scheduled takeaway shift with notice confirmation and out-of-radius soft warning.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shiftId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kioskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "shiftName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "expectedStartTime": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5
+        },
+        "expectedEndTime": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5
+        },
+        "checkInAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "checkInLat": {
+          "type": "number"
+        },
+        "checkInLng": {
+          "type": "number"
+        },
+        "checkInDistanceMeters": {
+          "type": "number"
+        },
+        "checkInGpsWarning": {
+          "type": "boolean"
+        },
+        "checkInStatus": {
+          "type": "string",
+          "enum": ["early", "on_time", "late"]
+        },
+        "checkInNote": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "noticeAcknowledged": {
+          "type": "boolean"
+        },
+        "checkOutAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "checkOutLat": {
+          "type": "number"
+        },
+        "checkOutLng": {
+          "type": "number"
+        },
+        "checkOutDistanceMeters": {
+          "type": "number"
+        },
+        "checkOutGpsWarning": {
+          "type": "boolean"
+        },
+        "checkOutStatus": {
+          "type": "string",
+          "enum": ["completed", "early_checkout"]
+        },
+        "checkOutNote": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "managerUids": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "shiftId",
+        "kioskId",
+        "userId",
+        "userUid",
+        "workDate",
+        "shiftName",
+        "expectedStartTime",
+        "expectedEndTime",
+        "checkInAt",
+        "checkInLat",
+        "checkInLng",
+        "checkInDistanceMeters",
+        "checkInGpsWarning",
+        "checkInStatus",
+        "checkInNote",
+        "noticeAcknowledged",
+        "checkOutAt",
+        "checkOutLat",
+        "checkOutLng",
+        "checkOutDistanceMeters",
+        "checkOutGpsWarning",
+        "checkOutStatus",
+        "checkOutNote",
+        "managerUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "KioskFeedback": {
+      "title": "KioskFeedback",
+      "description": "Staff-submitted operational feedback or incident report scoped to a takeaway kiosk.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kioskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["location", "equipment", "customer_sales", "security_parking", "other"]
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["low", "medium", "high"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "in_progress", "resolved"]
+        },
+        "resolutionNote": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "resolvedByUserId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "managerUids": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "kioskId",
+        "userId",
+        "authorUid",
+        "workDate",
+        "category",
+        "priority",
+        "title",
+        "description",
+        "status",
+        "resolutionNote",
+        "resolvedByUserId",
+        "managerUids",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -897,6 +1468,36 @@
         "$ref": "#/entities/SentReminder"
       },
       "description": "Sent 18:00 reminder deduplication records."
+    },
+    "/stores/{storeId}": {
+      "schema": {
+        "$ref": "#/entities/Store"
+      },
+      "description": "Configured stores / departments serving as parent scope for takeaway kiosks and staff profiles."
+    },
+    "/takeawayKiosks/{kioskId}": {
+      "schema": {
+        "$ref": "#/entities/TakeawayKiosk"
+      },
+      "description": "Takeaway kiosks with GPS geofence, shift templates, and check-in pop-up notices."
+    },
+    "/kioskShifts/{shiftId}": {
+      "schema": {
+        "$ref": "#/entities/KioskShift"
+      },
+      "description": "Scheduled takeaway kiosk shifts per staff, kiosk, date, and shift template."
+    },
+    "/kioskAttendances/{attendanceId}": {
+      "schema": {
+        "$ref": "#/entities/KioskAttendance"
+      },
+      "description": "GPS-verified check-in and check-out logs for takeaway kiosk shifts."
+    },
+    "/kioskFeedbacks/{feedbackId}": {
+      "schema": {
+        "$ref": "#/entities/KioskFeedback"
+      },
+      "description": "Point-of-sale operational feedbacks submitted by staff and tracked by managers."
     }
   }
 }

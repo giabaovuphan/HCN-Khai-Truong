@@ -41,6 +41,7 @@ interface OpeningDetailDrawerProps {
   opening: OpeningEvent | null;
   currentUser: UserProfile;
   canManageSchedule: boolean;
+  canScheduleOpenings?: boolean;
   users: UserProfile[];
   allOpenings?: OpeningEvent[];
   assignments: Assignment[];
@@ -64,6 +65,7 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
   opening,
   currentUser,
   canManageSchedule,
+  canScheduleOpenings,
   users,
   allOpenings,
   assignments,
@@ -194,7 +196,7 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
 
   if (!opening) return null;
 
-  const isManagerOrAdmin = canManageSchedule;
+  const canEditOpenings = canScheduleOpenings ?? canManageSchedule;
   const myGroup = staffGroups.find((g) => g.userId === currentUser.id);
   const totalUniqueDays = new Set(openingAssignments.map((a) => a.workDate)).size;
   const hasPending = staffGroups.some((g) => g.status === 'pending');
@@ -487,7 +489,7 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
               <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
                 Danh sách nhân sự phân công ({staffGroups.length})
               </h3>
-              {isManagerOrAdmin && opening.status === 'active' && hasPending && (
+              {canEditOpenings && opening.status === 'active' && hasPending && (
                 <button
                   type="button"
                   onClick={() => onRemind(opening.id)}
@@ -596,7 +598,7 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
         </div>
 
         {/* Manager / Admin Footer Actions */}
-        {isManagerOrAdmin && (
+        {canEditOpenings && (
           <div className="px-4 sm:px-5 py-3.5 pb-safe border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 space-y-2.5 shrink-0">
             {confirmCancelStep ? (
               <div className="flex items-center justify-between gap-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/40 rounded-xl px-3.5 py-2.5">

@@ -1,10 +1,29 @@
-import type { ConfirmationStatus, NotificationType, OpeningStatus, UserRole, WorkSession } from '../shared/types';
+import type {
+  ConfirmationStatus,
+  KioskFeedbackCategory,
+  KioskFeedbackPriority,
+  KioskFeedbackStatus,
+  KioskShiftStatus,
+  LegacyUserRole,
+  NotificationType,
+  OpeningStatus,
+  TakeawayShiftTemplate,
+  UserRole,
+  WorkSession,
+} from '../shared/types';
 
 export const ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 export const USERNAME_REGEX = /^[a-z0-9._-]+$/;
 export const DATE_YMD_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+export const TIME_HHMM_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
-export const VALID_ROLES: UserRole[] = ['admin', 'manager', 'staff'];
+export const VALID_ROLES: UserRole[] = [
+  'admin',
+  'owner',
+  'chain_manager',
+  'store_manager',
+  'staff',
+];
 export const VALID_SESSIONS: WorkSession[] = ['morning', 'afternoon', 'evening', 'full_day'];
 export const VALID_CONFIRMATIONS: ConfirmationStatus[] = ['pending', 'confirmed', 'busy'];
 export const VALID_OPENING_STATUSES: OpeningStatus[] = ['active', 'cancelled'];
@@ -14,7 +33,47 @@ export const VALID_NOTIFICATION_TYPES: NotificationType[] = [
   'cancelled',
   'confirmation_requested',
   'staff_response',
+  'kiosk_shift_assigned',
+  'kiosk_feedback',
 ];
+export const VALID_KIOSK_SHIFT_STATUSES: KioskShiftStatus[] = ['scheduled', 'cancelled'];
+export const VALID_FEEDBACK_CATEGORIES: KioskFeedbackCategory[] = [
+  'location',
+  'equipment',
+  'customer_sales',
+  'security_parking',
+  'other',
+];
+export const VALID_FEEDBACK_PRIORITIES: KioskFeedbackPriority[] = ['low', 'medium', 'high'];
+export const VALID_FEEDBACK_STATUSES: KioskFeedbackStatus[] = ['open', 'in_progress', 'resolved'];
+
+export const DEFAULT_KIOSK_RADIUS_METERS = 150;
+export const MIN_KIOSK_RADIUS_METERS = 10;
+export const MAX_KIOSK_RADIUS_METERS = 5000;
+
+export function normalizeUserRole(raw: unknown): UserRole {
+  const val = String(raw ?? '').trim();
+  if (val === 'admin') return 'admin';
+  if (val === 'owner') return 'owner';
+  if (val === 'chain_manager' || val === 'manager') return 'chain_manager';
+  if (val === 'store_manager') return 'store_manager';
+  return 'staff';
+}
+
+export function isValidRoleInput(raw: unknown): boolean {
+  const val = String(raw ?? '').trim();
+  return VALID_ROLES.includes(val as UserRole) || val === 'manager';
+}
+
+export function isChainOperatorRole(raw: unknown): boolean {
+  const role = normalizeUserRole(raw);
+  return role === 'admin' || role === 'owner' || role === 'chain_manager';
+}
+
+export function canManageAnyTakeawayRole(raw: unknown): boolean {
+  const role = normalizeUserRole(raw);
+  return role === 'admin' || role === 'owner' || role === 'chain_manager' || role === 'store_manager';
+}
 
 export function clampString(value: unknown, maxLength: number): string {
   return String(value ?? '').trim().slice(0, maxLength);
@@ -54,12 +113,30 @@ export function validateDateYMD(raw: unknown, label = 'Ngày'): string {
   return val;
 }
 
+export function isValidTimeHHmm(raw: unknown): boolean {
+  return TIME_HHMM_REGEX.test(String(raw ?? '').trim());
+}
+
+export function validateTimeHHmm(raw: unknown, label = 'Giờ'): string {
+  const val = String(raw ?? '').trim();
+  if (!TIME_HHMM_REGEX.test(val)) {
+    throw new Error(`${label} phải theo định dạng HH:mm (ví dụ 06:30).`);
+  }
+  return val;
+}
+
 export function clampCoord(raw: unknown, min: number, max: number): number | null {
   if (raw === null || raw === undefined || raw === '') return null;
   const num = Number(raw);
   if (Number.isNaN(num) || !Number.isFinite(num)) return null;
   if (num < min || num > max) return null;
   return Number(num.toFixed(6));
+}
+
+export function clampRadiusMeters(raw: unknown): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return DEFAULT_KIOSK_RADIUS_METERS;
+  return Math.max(MIN_KIOSK_RADIUS_METERS, Math.min(MAX_KIOSK_RADIUS_METERS, Math.round(num)));
 }
 
 export function boundTeamUids(uids: string[]): string[] {
@@ -69,7 +146,108 @@ export function boundTeamUids(uids: string[]): string[] {
   return clean.slice(0, 100);
 }
 
-export { sanitizeSafeHttpUrl } from './securityUtils';
+export function sanitizeKioskIds(kioskIds: unknown): string[] {
+  if (!Array.isArray(kioskIds)) return [];
+  const clean = Array.from(
+    new Set(
+      kioskIds
+        .map((id) => String(id ?? '').trim())
+        .filter((id) => id.length > 0 && id.length <= 128 && ID_REGEX.test(id))
+    )
+  );
+  return clean.slice(0, 100);
+}
+
+export function sanitizeStoreIds(storeIds: unknown): string[] {
+  return sanitizeKioskIds(storeIds);
+}
+
+export function normalizeStoreNameKey(name: unknown): string {
+  return String(name ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+export function resolveEffectiveAssignedKioskIds(params: {
+  assignedStoreIds?: string[];
+  assignedKioskIds?: string[];
+  kiosks: Array<{ id: string; storeId?: string }>;
+  fallbackToLegacyKiosks?: boolean;
+}): string[] {
+  const storeIds = sanitizeStoreIds(params.assignedStoreIds ?? []);
+  if (storeIds.length > 0) {
+    const storeSet = new Set(storeIds);
+    return sanitizeKioskIds(
+      params.kiosks
+        .filter((k) => Boolean(k.storeId) && storeSet.has(String(k.storeId)))
+        .map((k) => k.id)
+    );
+  }
+  if (params.fallbackToLegacyKiosks !== false) {
+    return sanitizeKioskIds(params.assignedKioskIds ?? []);
+  }
+  return [];
+}
+
+export function sanitizeShiftTemplates(rawList: unknown): TakeawayShiftTemplate[] {
+  if (!Array.isArray(rawList)) return [];
+  const out: TakeawayShiftTemplate[] = [];
+  const seenIds = new Set<string>();
+  for (const item of rawList.slice(0, 20)) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<TakeawayShiftTemplate>;
+    const name = clampString(obj.name || '', 80);
+    const startTime = String(obj.startTime || '').trim();
+    const endTime = String(obj.endTime || '').trim();
+    if (!name || !TIME_HHMM_REGEX.test(startTime) || !TIME_HHMM_REGEX.test(endTime)) continue;
+    let id = sanitizeId(obj.id || `tpl_${out.length + 1}`, 'tpl');
+    while (seenIds.has(id)) {
+      id = sanitizeId(`${id}_${out.length + 1}`, 'tpl');
+    }
+    seenIds.add(id);
+    const earlyRaw = Number(obj.earlyCheckInMinutes);
+    const lateRaw = Number(obj.lateGraceMinutes);
+    out.push({
+      id,
+      name,
+      startTime,
+      endTime,
+      earlyCheckInMinutes: Number.isFinite(earlyRaw)
+        ? Math.max(0, Math.min(180, Math.round(earlyRaw)))
+        : 30,
+      lateGraceMinutes: Number.isFinite(lateRaw)
+        ? Math.max(0, Math.min(180, Math.round(lateRaw)))
+        : 10,
+    });
+  }
+  return out;
+}
+
+export { sanitizeSafeHttpUrl } from './securityUtils.ts';
+
+export function defaultCanScheduleOpeningsForRole(role: LegacyUserRole): boolean {
+  const normalized = normalizeUserRole(role);
+  return normalized === 'admin' || normalized === 'owner' || normalized === 'chain_manager';
+}
+
+export function resolveCanScheduleOpenings(role: LegacyUserRole, rawValue?: unknown): boolean {
+  const defaultAllowed = defaultCanScheduleOpeningsForRole(role);
+  return typeof rawValue === 'boolean' ? rawValue : defaultAllowed;
+}
+
+export function resolveCanGoOpening(rawValue?: unknown): boolean {
+  return rawValue !== false;
+}
+
+export function canEditSchedulePermissionRole(role: LegacyUserRole): boolean {
+  return normalizeUserRole(role) === 'admin';
+}
+
+export function canEditGoOpeningRole(role: LegacyUserRole): boolean {
+  const normalized = normalizeUserRole(role);
+  return normalized === 'admin' || normalized === 'chain_manager';
+}
 
 export interface UserAccessSyncPlan {
   syncMemberDoc: boolean;
@@ -79,28 +257,51 @@ export interface UserAccessSyncPlan {
 export function resolveUserAccessSyncPlan(params: {
   linkedUid: string;
   actorUid: string;
-  previousRole: UserRole;
-  nextRole: UserRole;
+  previousRole: LegacyUserRole;
+  nextRole: LegacyUserRole;
   previousIsActive: boolean;
   nextIsActive: boolean;
+  previousCanScheduleOpenings?: boolean;
+  nextCanScheduleOpenings?: boolean;
+  previousAssignedStoreIds?: string[];
+  nextAssignedStoreIds?: string[];
+  previousAssignedKioskIds?: string[];
+  nextAssignedKioskIds?: string[];
 }): UserAccessSyncPlan {
   const uid = params.linkedUid.trim();
   if (!uid) {
     return { syncMemberDoc: false, adminGrantAction: 'none' };
   }
 
-  const roleChanged = params.previousRole !== params.nextRole;
+  const prevRole = normalizeUserRole(params.previousRole);
+  const nextRole = normalizeUserRole(params.nextRole);
+  const roleChanged = prevRole !== nextRole;
   const activeChanged = params.previousIsActive !== params.nextIsActive;
-  const syncMemberDoc = roleChanged || activeChanged;
+  const prevCanSchedule = resolveCanScheduleOpenings(
+    prevRole,
+    params.previousCanScheduleOpenings
+  );
+  const nextCanSchedule = resolveCanScheduleOpenings(
+    nextRole,
+    params.nextCanScheduleOpenings
+  );
+  const schedulePermChanged = prevCanSchedule !== nextCanSchedule;
+
+  const prevStores = sanitizeStoreIds(params.previousAssignedStoreIds ?? []).sort().join(',');
+  const nextStores = sanitizeStoreIds(params.nextAssignedStoreIds ?? []).sort().join(',');
+  const storesChanged = prevStores !== nextStores;
+
+  const prevKiosks = sanitizeKioskIds(params.previousAssignedKioskIds ?? []).sort().join(',');
+  const nextKiosks = sanitizeKioskIds(params.nextAssignedKioskIds ?? []).sort().join(',');
+  const kiosksChanged = prevKiosks !== nextKiosks;
+
+  const syncMemberDoc =
+    roleChanged || activeChanged || schedulePermChanged || storesChanged || kiosksChanged;
 
   let adminGrantAction: UserAccessSyncPlan['adminGrantAction'] = 'none';
-  if (params.nextRole === 'admin' && params.previousRole !== 'admin') {
+  if (nextRole === 'admin' && prevRole !== 'admin') {
     adminGrantAction = 'create_if_missing';
-  } else if (
-    params.nextRole !== 'admin' &&
-    params.previousRole === 'admin' &&
-    uid !== params.actorUid
-  ) {
+  } else if (nextRole !== 'admin' && prevRole === 'admin' && uid !== params.actorUid) {
     adminGrantAction = 'delete';
   }
 
@@ -108,7 +309,13 @@ export function resolveUserAccessSyncPlan(params: {
 }
 
 export function resolveDayOffTeamUids(params: {
-  staffProfiles: Array<{ id: string; role: UserRole; isActive: boolean; linkedUid?: string }>;
+  staffProfiles: Array<{
+    id: string;
+    role: LegacyUserRole;
+    isActive: boolean;
+    canScheduleOpenings?: boolean;
+    linkedUid?: string;
+  }>;
   targetUserId: string;
   actorUid?: string;
 }): string[] {
@@ -117,7 +324,8 @@ export function resolveDayOffTeamUids(params: {
       (p) =>
         p.isActive &&
         Boolean(p.linkedUid) &&
-        (p.role === 'admin' || p.role === 'manager')
+        (isChainOperatorRole(p.role) ||
+          resolveCanScheduleOpenings(p.role, p.canScheduleOpenings))
     )
     .map((p) => String(p.linkedUid));
 
@@ -131,4 +339,5 @@ export function resolveDayOffTeamUids(params: {
   }
   return boundTeamUids(uids);
 }
+
 

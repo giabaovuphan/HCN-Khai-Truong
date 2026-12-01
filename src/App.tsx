@@ -3,23 +3,27 @@ import {
   Bell,
   BellRing,
   CalendarRange,
+  ClipboardCheck,
   LogOut,
   Map as MapIcon,
+  MessageSquare,
   Monitor,
   Moon,
   Plus,
   RefreshCw,
+  Store,
   Sun,
   Users,
   X,
 } from 'lucide-react';
 import type {
+  AppWorkspace,
   ConfirmationStatus,
   OpeningEvent,
   OpeningPayloadInput,
   RespondAssignmentOptions,
 } from './shared/types';
-import { APP_VERSION_TAG } from './shared/appVersion';
+import { APP_VERSION_DISPLAY_TAG } from './shared/appVersion';
 import { useRealtimeSync } from './hooks/useRealtimeSync';
 import { usePushNotifications } from './hooks/usePushNotifications';
 import { computeConflicts } from './utils/scheduleUtils';
@@ -42,6 +46,7 @@ import {
   DrawerSkeleton,
   MapTabSkeleton,
   NotificationsTabSkeleton,
+  TakeawayTabSkeleton,
 } from './components/LazyLoadFallbacks';
 
 const LocationMapView = lazy(() =>
@@ -68,6 +73,20 @@ const NotificationPopupModal = lazy(() =>
 const OnboardingTourOverlay = lazy(() =>
   import('./components/OnboardingTourOverlay').then((m) => ({ default: m.OnboardingTourOverlay }))
 );
+const TakeawayAttendanceView = lazy(() =>
+  import('./components/TakeawayAttendanceView').then((m) => ({
+    default: m.TakeawayAttendanceView,
+  }))
+);
+const TakeawayKiosksView = lazy(() =>
+  import('./components/TakeawayKiosksView').then((m) => ({ default: m.TakeawayKiosksView }))
+);
+const TakeawayMapView = lazy(() =>
+  import('./components/TakeawayMapView').then((m) => ({ default: m.TakeawayMapView }))
+);
+const TakeawayFeedbackView = lazy(() =>
+  import('./components/TakeawayFeedbackView').then((m) => ({ default: m.TakeawayFeedbackView }))
+);
 import {
   buildOnboardingStepsForRole,
   getOnboardingTipsSeenAt,
@@ -78,8 +97,16 @@ import {
 } from './utils/onboardingTips';
 
 const PUSH_BANNER_DISMISSED_KEY = 'hcn_push_banner_dismissed_v1';
+const WORKSPACE_STORAGE_KEY = 'hcn_workspace_v1';
 
 type AppTab = 'schedule' | 'map' | 'notifications' | 'admin';
+type TakeawayTab =
+  | 'tk_attendance'
+  | 'tk_kiosks'
+  | 'tk_map'
+  | 'tk_feedback'
+  | 'notifications'
+  | 'admin';
 
 export default function App() {
   const {
@@ -93,6 +120,10 @@ export default function App() {
     joinRequests,
     currentUser,
     snapshot,
+    takeawayKiosks,
+    kioskShifts,
+    kioskAttendances,
+    kioskFeedbacks,
     isBooting,
     wsConnected,
     toasts,
@@ -112,6 +143,7 @@ export default function App() {
     deleteOpening,
     respondAssignment,
     requestConfirmationReminder,
+    sendUpcoming24hReminders,
     saveDayOffs,
     updateDayOff,
     deleteDayOff,
@@ -124,6 +156,15 @@ export default function App() {
     dismissJoinRequest,
     syncTeamUidsEverywhere,
     deleteUser,
+    createKiosk,
+    updateKiosk,
+    toggleKioskActive,
+    createKioskShifts,
+    deleteKioskShift,
+    checkInKioskShift,
+    checkOutKioskShift,
+    createKioskFeedback,
+    updateKioskFeedbackStatus,
     exportBackupJson,
     importBackupJson,
   } = useRealtimeSync();
@@ -134,7 +175,17 @@ export default function App() {
     setPreference: setThemePreference,
   } = useThemePreference();
 
+  const [activeWorkspace, setActiveWorkspace] = useState<AppWorkspace>(() => {
+    if (typeof window === 'undefined') return 'opening';
+    try {
+      const saved = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
+      return saved === 'takeaway' ? 'takeaway' : 'opening';
+    } catch {
+      return 'opening';
+    }
+  });
   const [activeTab, setActiveTab] = useState<AppTab>('schedule');
+  const [takeawayTab, setTakeawayTab] = useState<TakeawayTab>('tk_attendance');
   const [formOpen, setFormOpen] = useState(false);
   const [dayOffOpen, setDayOffOpen] = useState(false);
   const [editingOpening, setEditingOpening] = useState<OpeningEvent | null>(null);
@@ -168,8 +219,8 @@ export default function App() {
     [sessionCapabilities]
   );
   const onboardingSteps = useMemo(
-    () => buildOnboardingStepsForRole(onboardingRoleGroup),
-    [onboardingRoleGroup]
+    () => buildOnboardingStepsForRole(onboardingRoleGroup, sessionCapabilities.canScheduleOpenings),
+    [onboardingRoleGroup, sessionCapabilities.canScheduleOpenings]
   );
 
   useEffect(() => {
@@ -216,13 +267,23 @@ export default function App() {
     [onboardingAccountKey]
   );
 
+  const handleSelectWorkspace = useCallback((nextWorkspace: AppWorkspace) => {
+    setActiveWorkspace(nextWorkspace);
+    try {
+      window.localStorage.setItem(WORKSPACE_STORAGE_KEY, nextWorkspace);
+    } catch {
+      // Ignore storage limits
+    }
+  }, []);
+
   const handleReplayOnboardingTips = useCallback(() => {
     if (onboardingAccountKey) {
       tipsAutoTriggeredUidRef.current = onboardingAccountKey;
     }
+    handleSelectWorkspace('opening');
     setActiveTab('schedule');
     setTipsOpen(true);
-  }, [onboardingAccountKey]);
+  }, [onboardingAccountKey, handleSelectWorkspace]);
 
   const handleTestSoundAndPopup = useCallback(async () => {
     await unlockNotificationAudio();
@@ -270,14 +331,27 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    setAdminDirectoryActive(activeTab === 'admin' && sessionCapabilities.canManageUsers);
-  }, [activeTab, sessionCapabilities.canManageUsers, setAdminDirectoryActive]);
+    const isAdminTabOpen =
+      (activeWorkspace === 'opening' && activeTab === 'admin') ||
+      (activeWorkspace === 'takeaway' && takeawayTab === 'admin');
+    setAdminDirectoryActive(isAdminTabOpen && sessionCapabilities.canManageUsers);
+  }, [activeWorkspace, activeTab, takeawayTab, sessionCapabilities.canManageUsers, setAdminDirectoryActive]);
 
   useEffect(() => {
     if (activeTab === 'admin' && !sessionCapabilities.canManageUsers) {
       setActiveTab('schedule');
     }
-  }, [activeTab, sessionCapabilities.canManageUsers]);
+    if (takeawayTab === 'admin' && !sessionCapabilities.canManageUsers) {
+      setTakeawayTab('tk_attendance');
+    }
+  }, [activeTab, takeawayTab, sessionCapabilities.canManageUsers]);
+
+  useEffect(() => {
+    if (formOpen && !sessionCapabilities.canScheduleOpenings) {
+      setFormOpen(false);
+      setEditingOpening(null);
+    }
+  }, [formOpen, sessionCapabilities.canScheduleOpenings]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -366,24 +440,57 @@ export default function App() {
     );
   }
 
-  const isManagerOrAdmin = sessionCapabilities.canManageSchedule;
+  const canScheduleOpenings = sessionCapabilities.canScheduleOpenings;
   const isAdmin = sessionCapabilities.canManageUsers;
 
-  const navItems: Array<{ id: AppTab; label: string; icon: typeof CalendarRange; badge?: number }> = [
+  const openingNavItems: Array<{
+    id: AppTab;
+    label: string;
+    icon: typeof CalendarRange;
+    badge?: number;
+  }> = [
     { id: 'schedule', label: 'Lịch trình', icon: CalendarRange },
     { id: 'map', label: 'Bản đồ', icon: MapIcon },
     { id: 'notifications', label: 'Thông báo', icon: Bell, badge: unreadCount },
   ];
   if (isAdmin) {
-    navItems.push({ id: 'admin', label: 'Tài khoản', icon: Users });
+    openingNavItems.push({ id: 'admin', label: 'Tài khoản', icon: Users });
+  }
+
+  const takeawayNavItems: Array<{
+    id: TakeawayTab;
+    label: string;
+    icon: typeof CalendarRange;
+    badge?: number;
+  }> = [
+    { id: 'tk_attendance', label: 'Chấm công', icon: ClipboardCheck },
+    { id: 'tk_kiosks', label: 'Quầy & Ca', icon: Store },
+    { id: 'tk_map', label: 'Bản đồ', icon: MapIcon },
+    { id: 'tk_feedback', label: 'Phản hồi', icon: MessageSquare },
+    { id: 'notifications', label: 'Thông báo', icon: Bell, badge: unreadCount },
+  ];
+  if (isAdmin) {
+    takeawayNavItems.push({ id: 'admin', label: 'Tài khoản', icon: Users });
   }
 
   const pageTitle =
-    activeTab === 'schedule'
-      ? 'Điều phối khai trương'
-      : activeTab === 'map'
-      ? 'Bản đồ điểm khai trương'
-      : activeTab === 'notifications'
+    activeWorkspace === 'opening'
+      ? activeTab === 'schedule'
+        ? 'Điều phối khai trương'
+        : activeTab === 'map'
+        ? 'Bản đồ điểm khai trương'
+        : activeTab === 'notifications'
+        ? 'Thông báo & Xác nhận'
+        : 'Quản trị nhân sự & Tài khoản'
+      : takeawayTab === 'tk_attendance'
+      ? 'Chấm công Quầy Takeaway'
+      : takeawayTab === 'tk_kiosks'
+      ? 'Quản lý Quầy & Xếp ca'
+      : takeawayTab === 'tk_map'
+      ? 'Bản đồ Quầy Takeaway'
+      : takeawayTab === 'tk_feedback'
+      ? 'Phản hồi điểm bán'
+      : takeawayTab === 'notifications'
       ? 'Thông báo & Xác nhận'
       : 'Quản trị nhân sự & Tài khoản';
 
@@ -394,28 +501,75 @@ export default function App() {
         <div>
           <div className="h-14 px-5 border-b border-zinc-800 flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-orange-600 text-white flex items-center justify-center shrink-0">
-              <CalendarRange className="w-4 h-4" />
+              {activeWorkspace === 'opening' ? (
+                <CalendarRange className="w-4 h-4" />
+              ) : (
+                <Store className="w-4 h-4" />
+              )}
             </div>
             <span className="inline-flex flex-col leading-tight min-w-0">
               <span className="text-base font-bold tracking-tight text-white dark:text-zinc-100 whitespace-nowrap">
-                HCN Khai Trương
+                {activeWorkspace === 'opening' ? 'HCN Khai Trương' : 'Quầy Takeaway'}
               </span>
-              <span className="self-end text-[10px] font-mono font-normal text-zinc-400/85 tabular-nums leading-none mt-0.5 select-none">
-                {APP_VERSION_TAG}
+              <span className="self-end text-[10px] font-mono font-normal text-zinc-400/85 tabular-nums leading-none mt-0.5 select-none whitespace-nowrap">
+                {APP_VERSION_DISPLAY_TAG}
               </span>
             </span>
           </div>
 
+          {/* Dual Workspace Switcher (Desktop Sidebar) */}
+          <div className="px-3 pt-3 pb-1">
+            <div
+              role="group"
+              aria-label="Chuyển không gian làm việc"
+              className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-zinc-900 border border-zinc-800"
+            >
+              <button
+                type="button"
+                onClick={() => handleSelectWorkspace('opening')}
+                className={`h-8 px-2 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                  activeWorkspace === 'opening'
+                    ? 'bg-orange-600 text-white'
+                    : 'text-zinc-400 hover:text-white hover:bg-zinc-800/70'
+                }`}
+              >
+                <CalendarRange className="w-3.5 h-3.5 shrink-0" />
+                <span>Khai Trương</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectWorkspace('takeaway')}
+                className={`h-8 px-2 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                  activeWorkspace === 'takeaway'
+                    ? 'bg-orange-600 text-white'
+                    : 'text-zinc-400 hover:text-white hover:bg-zinc-800/70'
+                }`}
+              >
+                <Store className="w-3.5 h-3.5 shrink-0" />
+                <span>Takeaway</span>
+              </button>
+            </div>
+          </div>
+
           <nav className="p-3 space-y-1">
-            {navItems.map((item) => {
+            {(activeWorkspace === 'opening' ? openingNavItems : takeawayNavItems).map((item) => {
               const Icon = item.icon;
-              const isActive = activeTab === item.id;
+              const isActive =
+                activeWorkspace === 'opening'
+                  ? activeTab === item.id
+                  : takeawayTab === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
                   data-tour={`nav-${item.id}`}
-                  onClick={() => setActiveTab(item.id)}
+                  onClick={() => {
+                    if (activeWorkspace === 'opening') {
+                      setActiveTab(item.id as AppTab);
+                    } else {
+                      setTakeawayTab(item.id as TakeawayTab);
+                    }
+                  }}
                   className={`w-full h-10 px-3 rounded-xl flex items-center justify-between text-sm font-medium transition-colors cursor-pointer ${
                     isActive
                       ? 'bg-orange-600 text-white font-semibold'
@@ -513,6 +667,10 @@ export default function App() {
             <LogOut className="w-3.5 h-3.5" />
             <span>Đăng xuất</span>
           </button>
+
+          <p className="text-[11px] text-zinc-400 text-center leading-relaxed pt-0.5">
+            Ứng dụng đang trong quá trình thử nghiệm.
+          </p>
         </div>
       </aside>
 
@@ -523,14 +681,18 @@ export default function App() {
           <div className="h-14 px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2 sm:gap-4">
             <div className="flex items-center gap-2 min-w-0">
               <div className="lg:hidden w-7 h-7 rounded-lg bg-orange-600 text-white flex items-center justify-center shrink-0">
-                <CalendarRange className="w-3.5 h-3.5" />
+                {activeWorkspace === 'opening' ? (
+                  <CalendarRange className="w-3.5 h-3.5" />
+                ) : (
+                  <Store className="w-3.5 h-3.5" />
+                )}
               </div>
               <div className="min-w-0">
                 <h1 className="text-sm lg:text-base font-bold text-white dark:text-zinc-100 truncate">
                   <span className="lg:hidden inline-flex flex-col leading-tight">
-                    <span>HCN Khai Trương</span>
-                    <span className="self-end text-[10px] font-mono font-normal text-zinc-400/85 tabular-nums leading-none mt-0.5 select-none">
-                      {APP_VERSION_TAG}
+                    <span>{activeWorkspace === 'opening' ? 'HCN Khai Trương' : 'Quầy Takeaway'}</span>
+                    <span className="self-end text-[10px] font-mono font-normal text-zinc-400/85 tabular-nums leading-none mt-0.5 select-none whitespace-nowrap">
+                      {APP_VERSION_DISPLAY_TAG}
                     </span>
                   </span>
                   <span className="hidden lg:inline">{pageTitle}</span>
@@ -545,7 +707,7 @@ export default function App() {
 
               <PWAInstallButton variant="mobile-header" />
 
-              {isManagerOrAdmin && (
+              {activeWorkspace === 'opening' && canScheduleOpenings && (
                 <button
                   type="button"
                   data-tour="create-opening-btn"
@@ -593,6 +755,40 @@ export default function App() {
               </button>
             </div>
           </div>
+
+          {/* Mobile Compact Dual Workspace Switcher */}
+          <div className="lg:hidden px-3 pb-2">
+            <div
+              role="group"
+              aria-label="Chuyển phân hệ làm việc"
+              className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-zinc-900 border border-zinc-800"
+            >
+              <button
+                type="button"
+                onClick={() => handleSelectWorkspace('opening')}
+                className={`min-h-[36px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap touch-manipulation ${
+                  activeWorkspace === 'opening'
+                    ? 'bg-orange-600 text-white'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <CalendarRange className="w-3.5 h-3.5 shrink-0" />
+                <span>Khai Trương</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectWorkspace('takeaway')}
+                className={`min-h-[36px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap touch-manipulation ${
+                  activeWorkspace === 'takeaway'
+                    ? 'bg-orange-600 text-white'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Store className="w-3.5 h-3.5 shrink-0" />
+                <span>Quầy Takeaway</span>
+              </button>
+            </div>
+          </div>
         </header>
 
         {/* Viewport Content */}
@@ -623,7 +819,10 @@ export default function App() {
                   {pushState.isIOSNeedsInstall ? (
                     <button
                       type="button"
-                      onClick={() => setActiveTab('notifications')}
+                      onClick={() => {
+                        if (activeWorkspace === 'opening') setActiveTab('notifications');
+                        else setTakeawayTab('notifications');
+                      }}
                       className="min-h-[44px] px-3.5 bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold rounded-xl cursor-pointer"
                     >
                       Xem hướng dẫn
@@ -660,10 +859,11 @@ export default function App() {
               </div>
             )}
 
-          {activeTab === 'schedule' && (
+          {activeWorkspace === 'opening' && activeTab === 'schedule' && (
             <GanttTimelineView
               currentUser={currentUser}
               canManageSchedule={sessionCapabilities.canManageSchedule}
+              canScheduleOpenings={sessionCapabilities.canScheduleOpenings}
               users={snapshot.users}
               openings={snapshot.openings}
               assignments={snapshot.assignments}
@@ -672,12 +872,13 @@ export default function App() {
               conflictedAssignmentIds={conflictedAssignmentIds}
               onOpenCreate={handleOpenCreate}
               onOpenDayOff={handleOpenDayOff}
+              onRemindUpcoming24h={sendUpcoming24hReminders}
               onSelectOpening={handleSelectOpening}
               onQuickRespond={handleQuickRespond}
             />
           )}
 
-          {activeTab === 'map' && (
+          {activeWorkspace === 'opening' && activeTab === 'map' && (
             <Suspense fallback={<MapTabSkeleton />}>
               <LocationMapView
                 openings={snapshot.openings}
@@ -687,13 +888,78 @@ export default function App() {
             </Suspense>
           )}
 
-          {activeTab === 'notifications' && (
+          {activeWorkspace === 'takeaway' && takeawayTab === 'tk_attendance' && (
+            <Suspense fallback={<TakeawayTabSkeleton />}>
+              <TakeawayAttendanceView
+                currentUser={currentUser}
+                canManageAssignedKiosks={sessionCapabilities.canManageAssignedKiosks}
+                sessionRole={sessionCapabilities.role}
+                assignedKioskIds={sessionCapabilities.assignedKioskIds}
+                kiosks={takeawayKiosks}
+                shifts={kioskShifts}
+                attendances={kioskAttendances}
+                users={snapshot.users}
+                onCheckIn={checkInKioskShift}
+                onCheckOut={checkOutKioskShift}
+                onOpenScheduleModal={() => setTakeawayTab('tk_kiosks')}
+              />
+            </Suspense>
+          )}
+
+          {activeWorkspace === 'takeaway' && takeawayTab === 'tk_kiosks' && (
+            <Suspense fallback={<TakeawayTabSkeleton />}>
+              <TakeawayKiosksView
+                sessionCapabilities={sessionCapabilities}
+                kiosks={takeawayKiosks}
+                shifts={kioskShifts}
+                users={snapshot.users}
+                openings={snapshot.openings}
+                assignments={snapshot.assignments}
+                dayOffs={snapshot.dayOffs}
+                apiFetch={apiFetch}
+                onCreateKiosk={createKiosk}
+                onUpdateKiosk={updateKiosk}
+                onToggleKioskActive={toggleKioskActive}
+                onCreateShifts={createKioskShifts}
+                onDeleteShift={deleteKioskShift}
+              />
+            </Suspense>
+          )}
+
+          {activeWorkspace === 'takeaway' && takeawayTab === 'tk_map' && (
+            <Suspense fallback={<MapTabSkeleton />}>
+              <TakeawayMapView
+                kiosks={takeawayKiosks}
+                shifts={kioskShifts}
+                users={snapshot.users}
+                canManageKiosks={sessionCapabilities.canManageAssignedKiosks}
+                onOpenKiosksTab={() => setTakeawayTab('tk_kiosks')}
+              />
+            </Suspense>
+          )}
+
+          {activeWorkspace === 'takeaway' && takeawayTab === 'tk_feedback' && (
+            <Suspense fallback={<TakeawayTabSkeleton />}>
+              <TakeawayFeedbackView
+                sessionCapabilities={sessionCapabilities}
+                kiosks={takeawayKiosks}
+                feedbacks={kioskFeedbacks}
+                users={snapshot.users}
+                onCreateFeedback={createKioskFeedback}
+                onUpdateFeedbackStatus={updateKioskFeedbackStatus}
+              />
+            </Suspense>
+          )}
+
+          {((activeWorkspace === 'opening' && activeTab === 'notifications') ||
+            (activeWorkspace === 'takeaway' && takeawayTab === 'notifications')) && (
             <Suspense fallback={<NotificationsTabSkeleton />}>
               <NotificationsView
                 currentUser={currentUser}
                 notifications={snapshot.notifications}
                 openings={snapshot.openings}
                 assignments={snapshot.assignments}
+                kiosks={takeawayKiosks}
                 pushState={pushState}
                 themePreference={themePreference}
                 effectiveTheme={effectiveTheme}
@@ -704,50 +970,81 @@ export default function App() {
                 onMarkAllRead={markAllNotificationsRead}
                 onMarkRead={markNotificationRead}
                 onRespond={handleQuickRespond}
-                onOpenOpening={handleSelectOpening}
+                onOpenOpening={(op) => {
+                  handleSelectWorkspace('opening');
+                  handleSelectOpening(op);
+                }}
+                onOpenTakeaway={(tab) => {
+                  handleSelectWorkspace('takeaway');
+                  setTakeawayTab(tab || 'tk_attendance');
+                }}
                 onTestSoundAndPopup={handleTestSoundAndPopup}
               />
             </Suspense>
           )}
 
-          {activeTab === 'admin' && isAdmin && (
-            <Suspense fallback={<AdminTabSkeleton />}>
-              <AdminUsersView
-                currentUser={currentUser}
-                users={adminUsers}
-                openings={snapshot.openings}
-                assignments={snapshot.assignments}
-                joinRequests={joinRequests}
-                onCreateUser={createUser}
-                onUpdateUser={updateUser}
-                onLinkGoogleAccount={linkGoogleAccountToStaff}
-                onApproveAndCreateUser={approveAndCreateUserFromRequest}
-                onDismissJoinRequest={dismissJoinRequest}
-                onSyncTeamAccess={() => syncTeamUidsEverywhere()}
-                onDeleteUser={deleteUser}
-                onExportBackup={exportBackupJson}
-                onImportBackup={importBackupJson}
-              />
-            </Suspense>
-          )}
+          {((activeWorkspace === 'opening' && activeTab === 'admin') ||
+            (activeWorkspace === 'takeaway' && takeawayTab === 'admin')) &&
+            isAdmin && (
+              <Suspense fallback={<AdminTabSkeleton />}>
+                <AdminUsersView
+                  currentUser={currentUser}
+                  users={adminUsers}
+                  openings={snapshot.openings}
+                  assignments={snapshot.assignments}
+                  kiosks={takeawayKiosks}
+                  joinRequests={joinRequests}
+                  onCreateUser={createUser}
+                  onUpdateUser={updateUser}
+                  onLinkGoogleAccount={linkGoogleAccountToStaff}
+                  onApproveAndCreateUser={approveAndCreateUserFromRequest}
+                  onDismissJoinRequest={dismissJoinRequest}
+                  onSyncTeamAccess={() => syncTeamUidsEverywhere()}
+                  onDeleteUser={deleteUser}
+                  onExportBackup={exportBackupJson}
+                  onImportBackup={importBackupJson}
+                />
+              </Suspense>
+            )}
+
+          <footer className="lg:hidden pt-1 text-center text-[11px] text-zinc-500 dark:text-zinc-400">
+            Ứng dụng đang trong quá trình thử nghiệm.
+          </footer>
         </main>
       </div>
 
       {/* Mobile Bottom Tab Navigation (Black Chrome in Light, Elevated Charcoal in Dark) */}
       <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-zinc-950/95 dark:bg-zinc-900/95 backdrop-blur-md border-t border-zinc-800 dark:border-zinc-700/80 pb-safe">
         <div
-          className={`grid ${isAdmin ? 'grid-cols-4' : 'grid-cols-3'} items-center h-15`}
+          className={`grid ${
+            activeWorkspace === 'opening'
+              ? isAdmin
+                ? 'grid-cols-4'
+                : 'grid-cols-3'
+              : isAdmin
+              ? 'grid-cols-6'
+              : 'grid-cols-5'
+          } items-center h-15`}
         >
-          {navItems.map((item) => {
+          {(activeWorkspace === 'opening' ? openingNavItems : takeawayNavItems).map((item) => {
             const Icon = item.icon;
-            const isActive = activeTab === item.id;
+            const isActive =
+              activeWorkspace === 'opening'
+                ? activeTab === item.id
+                : takeawayTab === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
                 data-tour={`nav-${item.id}`}
-                onClick={() => setActiveTab(item.id)}
-                className={`min-h-[44px] flex flex-col items-center justify-center relative cursor-pointer transition-colors ${
+                onClick={() => {
+                  if (activeWorkspace === 'opening') {
+                    setActiveTab(item.id as AppTab);
+                  } else {
+                    setTakeawayTab(item.id as TakeawayTab);
+                  }
+                }}
+                className={`min-h-[44px] px-0.5 flex flex-col items-center justify-center relative cursor-pointer transition-colors ${
                   isActive ? 'text-orange-500' : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
@@ -759,7 +1056,9 @@ export default function App() {
                     </span>
                   )}
                 </div>
-                <span className="text-[10px] font-medium mt-0.5 tracking-tight">{item.label}</span>
+                <span className="text-[10px] font-medium mt-0.5 tracking-tight whitespace-nowrap truncate max-w-full">
+                  {item.label}
+                </span>
               </button>
             );
           })}
@@ -807,7 +1106,7 @@ export default function App() {
       )}
 
       {/* Drawers (lazily loaded & conditionally mounted when open) */}
-      {formOpen && (
+      {formOpen && canScheduleOpenings && (
         <Suspense fallback={<DrawerSkeleton />}>
           <OpeningFormDrawer
             isOpen={formOpen}
@@ -848,6 +1147,7 @@ export default function App() {
             opening={selectedOpening}
             currentUser={currentUser}
             canManageSchedule={sessionCapabilities.canManageSchedule}
+            canScheduleOpenings={sessionCapabilities.canScheduleOpenings}
             users={snapshot.users}
             allOpenings={snapshot.openings}
             assignments={snapshot.assignments}
@@ -883,10 +1183,10 @@ export default function App() {
         </Suspense>
       )}
 
-      {tipsOpen && (
+      {tipsOpen && activeWorkspace === 'opening' && (
         <Suspense fallback={null}>
           <OnboardingTourOverlay
-            isOpen={tipsOpen}
+            isOpen={tipsOpen && activeWorkspace === 'opening'}
             steps={onboardingSteps}
             roleGroup={onboardingRoleGroup}
             activeTab={activeTab}

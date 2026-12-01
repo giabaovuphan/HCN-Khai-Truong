@@ -22,10 +22,18 @@ import {
 } from './src/lib/securityUtils.ts';
 import { normalizeVapidSubject } from './src/server/pushConfig.ts';
 import { verifyCronSecret } from './src/server/cronAuth.ts';
+import {
+  isChainOperatorRole,
+  normalizeUserRole,
+  resolveCanScheduleOpenings,
+  sanitizeKioskIds,
+  sanitizeStoreIds,
+} from './src/lib/firestoreValidation.ts';
 import type {
   AppNotification,
   Assignment,
   ConfirmationStatus,
+  LegacyUserRole,
   NotificationType,
   OpeningEvent,
   OpeningStatus,
@@ -43,9 +51,9 @@ function readServerAppVersion(): string {
   try {
     const pkgRaw = fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8');
     const parsed = JSON.parse(pkgRaw) as { version?: string };
-    return typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '2.8.12';
+    return typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '3.0.0';
   } catch {
-    return '2.8.12';
+    return '3.0.0';
   }
 }
 
@@ -71,6 +79,12 @@ interface FirebaseTokenClaims {
 interface MemberAccessContext {
   isActive: boolean;
   role: UserRole;
+  canScheduleOpenings: boolean;
+  canEditGoOpening: boolean;
+  canManageTakeawayChain: boolean;
+  canManageAssignedKiosks: boolean;
+  assignedStoreIds: string[];
+  assignedKioskIds: string[];
   staffId: string | null;
 }
 
@@ -199,13 +213,22 @@ async function resolveMemberAccess(
         fields?: {
           isActive?: { booleanValue?: boolean };
           role?: { stringValue?: string };
+          canScheduleOpenings?: { booleanValue?: boolean };
+          assignedStoreIds?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
+          assignedKioskIds?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
           staffId?: { stringValue?: string };
         };
       };
       const isActive = docJson.fields?.isActive?.booleanValue === true;
       const rawRole = docJson.fields?.role?.stringValue;
-      let role: UserRole =
-        rawRole === 'admin' || rawRole === 'manager' || rawRole === 'staff' ? rawRole : 'staff';
+      let role: UserRole = normalizeUserRole(rawRole);
+      const rawCanSchedule = docJson.fields?.canScheduleOpenings?.booleanValue;
+      const assignedStoreIds = sanitizeStoreIds(
+        docJson.fields?.assignedStoreIds?.arrayValue?.values?.map((v) => v.stringValue || '') || []
+      );
+      const assignedKioskIds = sanitizeKioskIds(
+        docJson.fields?.assignedKioskIds?.arrayValue?.values?.map((v) => v.stringValue || '') || []
+      );
       docStaffId = docJson.fields?.staffId?.stringValue || null;
 
       if (!isBootstrap && isActive && role !== 'admin') {
@@ -225,17 +248,67 @@ async function resolveMemberAccess(
         }
       }
 
+      const canScheduleOpenings = isBootstrap
+        ? true
+        : resolveCanScheduleOpenings(role, rawCanSchedule);
+      const canEditGoOpening = isBootstrap || role === 'admin' || role === 'chain_manager';
+      const canManageTakeawayChain = isBootstrap || isChainOperatorRole(role);
+      const canManageAssignedKiosks =
+        canManageTakeawayChain ||
+        (role === 'store_manager' &&
+          (assignedKioskIds.length > 0 || assignedStoreIds.length > 0));
+
       const access: MemberAccessContext = isBootstrap
-        ? { isActive: true, role: 'admin', staffId: docStaffId }
-        : { isActive, role, staffId: docStaffId };
+        ? {
+            isActive: true,
+            role: 'admin',
+            canScheduleOpenings: true,
+            canEditGoOpening: true,
+            canManageTakeawayChain: true,
+            canManageAssignedKiosks: true,
+            assignedStoreIds: [],
+            assignedKioskIds: [],
+            staffId: docStaffId,
+          }
+        : {
+            isActive,
+            role,
+            canScheduleOpenings,
+            canEditGoOpening,
+            canManageTakeawayChain,
+            canManageAssignedKiosks,
+            assignedStoreIds: role === 'store_manager' ? assignedStoreIds : [],
+            assignedKioskIds: role === 'store_manager' ? assignedKioskIds : [],
+            staffId: docStaffId,
+          };
       memberAccessCache.set(claims.uid, { access, expiresAt: Date.now() + 15_000 });
       return access;
     }
 
     if (resp.status === 404) {
       const access: MemberAccessContext = isBootstrap
-        ? { isActive: true, role: 'admin', staffId: null }
-        : { isActive: false, role: 'staff', staffId: null };
+        ? {
+            isActive: true,
+            role: 'admin',
+            canScheduleOpenings: true,
+            canEditGoOpening: true,
+            canManageTakeawayChain: true,
+            canManageAssignedKiosks: true,
+            assignedStoreIds: [],
+            assignedKioskIds: [],
+            staffId: null,
+          }
+        : {
+            isActive: false,
+            role: 'staff',
+            canScheduleOpenings: false,
+            canEditGoOpening: false,
+            canManageTakeawayChain: false,
+            canManageAssignedKiosks: false,
+            assignedStoreIds: [],
+            assignedKioskIds: [],
+            staffId: null,
+          };
       memberAccessCache.set(claims.uid, { access, expiresAt: Date.now() + 15_000 });
       return access;
     }
@@ -244,7 +317,17 @@ async function resolveMemberAccess(
   }
 
   if (isBootstrap) {
-    const fallback: MemberAccessContext = { isActive: true, role: 'admin', staffId: docStaffId };
+    const fallback: MemberAccessContext = {
+      isActive: true,
+      role: 'admin',
+      canScheduleOpenings: true,
+      canEditGoOpening: true,
+      canManageTakeawayChain: true,
+      canManageAssignedKiosks: true,
+      assignedStoreIds: [],
+      assignedKioskIds: [],
+      staffId: docStaffId,
+    };
     memberAccessCache.set(claims.uid, { access: fallback, expiresAt: Date.now() + 15_000 });
     return fallback;
   }
@@ -285,7 +368,7 @@ async function requireActiveMember(req: AuthedRequest, res: Response, next: Next
   next();
 }
 
-async function requireManagerOrAdmin(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
+async function requireOpeningScheduler(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
   if (!req.firebaseClaims || !req.firebaseToken) {
     res.status(401).json({ error: 'Phiên đăng nhập không hợp lệ.' });
     return;
@@ -295,8 +378,8 @@ async function requireManagerOrAdmin(req: AuthedRequest, res: Response, next: Ne
     res.status(403).json({ error: 'Tài khoản chưa được kích hoạt trong hệ thống.' });
     return;
   }
-  if (access.role !== 'admin' && access.role !== 'manager') {
-    res.status(403).json({ error: 'Chỉ Quản trị viên hoặc Điều phối mới có quyền thực hiện thao tác này.' });
+  if (!access.canScheduleOpenings) {
+    res.status(403).json({ error: 'Tài khoản của bạn chưa được cấp quyền tạo hoặc xếp lịch khai trương.' });
     return;
   }
   req.memberAccess = access;
@@ -371,7 +454,7 @@ function readLegacySqliteSnapshot(): {
       id: String(row.id),
       internalName: String(row.internal_name),
       username: String(row.username),
-      role: row.role as UserRole,
+      role: normalizeUserRole(row.role as LegacyUserRole),
       phone: String(row.phone || ''),
       department: String(row.department || ''),
       isActive: Number(row.is_active) === 1,
@@ -1646,12 +1729,34 @@ async function startServer(): Promise<void> {
     const isBootstrapSession = claims.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
     const access = await resolveMemberAccess(claims, req.firebaseToken!, bypassCache);
 
+    const accessRole: UserRole = isBootstrapSession
+      ? 'admin'
+      : access?.role || 'staff';
+    const isActiveMemberSession = Boolean(access?.isActive);
+    const canManageSchedule = Boolean(isActiveMemberSession && isChainOperatorRole(accessRole));
+    const canManageTakeawayChain = canManageSchedule;
+    const assignedStoreIds =
+      isActiveMemberSession && accessRole === 'store_manager' ? access?.assignedStoreIds || [] : [];
+    const assignedKioskIds =
+      isActiveMemberSession && accessRole === 'store_manager' ? access?.assignedKioskIds || [] : [];
+    const canManageAssignedKiosks = Boolean(
+      canManageTakeawayChain ||
+        (isActiveMemberSession &&
+          accessRole === 'store_manager' &&
+          (assignedKioskIds.length > 0 || assignedStoreIds.length > 0))
+    );
+
     const payload: SessionCapabilities = {
-      isActive: Boolean(access?.isActive),
-      canManageSchedule: Boolean(
-        access?.isActive && (access.role === 'admin' || access.role === 'manager')
-      ),
-      canManageUsers: Boolean(access?.isActive && access.role === 'admin'),
+      isActive: isActiveMemberSession,
+      role: accessRole,
+      canManageSchedule,
+      canScheduleOpenings: Boolean(isActiveMemberSession && access?.canScheduleOpenings),
+      canEditGoOpening: Boolean(isActiveMemberSession && access?.canEditGoOpening),
+      canManageUsers: Boolean(isActiveMemberSession && accessRole === 'admin'),
+      canManageTakeawayChain,
+      canManageAssignedKiosks,
+      assignedStoreIds,
+      assignedKioskIds,
       isBootstrapSession,
       staffId: access?.staffId || null,
     };
@@ -1824,8 +1929,8 @@ async function startServer(): Promise<void> {
           };
         };
         const isActive = json.fields?.isActive?.booleanValue === true;
-        const role = String(json.fields?.role?.stringValue || 'staff');
-        if (isActive && (role === 'admin' || role === 'manager')) {
+        const role = normalizeUserRole(json.fields?.role?.stringValue);
+        if (isActive && (isChainOperatorRole(role) || role === 'store_manager')) {
           return staffId;
         }
         return null;
@@ -1843,10 +1948,18 @@ async function startServer(): Promise<void> {
   app.post('/api/push/dispatch', requireFirebaseAuth, requireActiveMember, pushLimiter, async (req: AuthedRequest, res: Response) => {
     const callerUid = req.firebaseClaims!.uid;
     const callerEmail = req.firebaseClaims!.email.toLowerCase();
-    const isAdminUser = req.memberAccess?.role === 'admin';
-    const isManagerUser = req.memberAccess?.role === 'manager';
+    const callerRole = req.memberAccess?.role || 'staff';
+    const isAdminUser = callerRole === 'admin';
+    const isChainOperator = isChainOperatorRole(callerRole);
+    const rawKioskId = String(req.body?.kioskId || '').trim().slice(0, 128);
+    const kioskId = /^[a-zA-Z0-9_-]+$/.test(rawKioskId) ? rawKioskId : '';
+    const isScopedStoreManager =
+      callerRole === 'store_manager' &&
+      Boolean(kioskId) &&
+      Boolean(req.memberAccess?.assignedKioskIds.includes(kioskId));
     const isBootstrap = callerEmail === BOOTSTRAP_ADMIN_EMAIL;
-    const canManageAll = isBootstrap || isAdminUser || isManagerUser;
+    const canManageAll = isBootstrap || isChainOperator;
+    const canDispatchToStaff = canManageAll || isScopedStoreManager;
 
     const rawSenderDeviceId = String(req.body?.senderDeviceId || '').trim().slice(0, 128);
     const senderDeviceId = /^[a-zA-Z0-9_-]+$/.test(rawSenderDeviceId) ? rawSenderDeviceId : '';
@@ -1873,11 +1986,11 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const recipientStaffIds = canManageAll
+    const recipientStaffIds = canDispatchToStaff
       ? requestedRecipientIds
       : await filterManagerOrAdminStaffIds(req.firebaseToken, requestedRecipientIds);
 
-    if (!canManageAll && recipientStaffIds.length === 0) {
+    if (!canDispatchToStaff && recipientStaffIds.length === 0) {
       res.status(403).json({
         error: 'Nhân viên chỉ được gửi thông báo đẩy phản hồi tới Quản lý hoặc Quản trị viên.',
       });
@@ -1913,7 +2026,7 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, sentCount: result.sentCount });
   });
 
-  app.post('/api/reminders/sync', requireFirebaseAuth, requireManagerOrAdmin, pushLimiter, (req: AuthedRequest, res: Response) => {
+  app.post('/api/reminders/sync', requireFirebaseAuth, requireOpeningScheduler, pushLimiter, (req: AuthedRequest, res: Response) => {
     const rawItems = Array.isArray(req.body?.openings) ? (req.body.openings as unknown[]).slice(0, 200) : [];
     const nowIso = new Date().toISOString();
 
@@ -1988,7 +2101,7 @@ async function startServer(): Promise<void> {
     const uid = req.firebaseClaims!.uid;
     const isBootstrap = req.firebaseClaims!.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
     const role = req.memberAccess?.role || 'staff';
-    const canManageAll = isBootstrap || role === 'admin' || role === 'manager';
+    const canManageAll = isBootstrap || isChainOperatorRole(role);
 
     const hydrated = await hydrateRemindersFromCloud(req.firebaseToken!, uid, canManageAll);
     const checkSummary = await runDaily18ReminderCheck().catch(() => null);

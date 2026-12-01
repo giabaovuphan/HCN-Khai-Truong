@@ -21,15 +21,23 @@ import {
   mapAssignmentDoc,
   mapDayOffDoc,
   mapJoinRequestDoc,
+  mapKioskAttendanceDoc,
+  mapKioskFeedbackDoc,
+  mapKioskShiftDoc,
   mapNotificationDoc,
   mapOpeningDoc,
   mapStaffProfileDoc,
+  mapTakeawayKioskDoc,
   normalizeStaffScheduleEntries,
   purgeLegacyBrowserCaches,
   sortAssignmentsList,
   sortDayOffsList,
+  sortKioskAttendancesList,
+  sortKioskFeedbacksList,
+  sortKioskShiftsList,
   sortNotificationsList,
   sortOpeningsList,
+  sortTakeawayKiosksList,
   type RawPrivateInfo,
   type RawStaffProfile,
 } from '../lib/firestoreSyncMappers';
@@ -44,12 +52,22 @@ import {
   assertValidId,
   boundTeamUids,
   clampCoord,
+  clampRadiusMeters,
   clampString,
+  isChainOperatorRole,
+  normalizeUserRole,
+  resolveCanGoOpening,
+  resolveCanScheduleOpenings,
   resolveDayOffTeamUids,
   resolveUserAccessSyncPlan,
   sanitizeId,
+  sanitizeKioskIds,
   sanitizeSafeHttpUrl,
+  sanitizeShiftTemplates,
   VALID_CONFIRMATIONS,
+  VALID_FEEDBACK_CATEGORIES,
+  VALID_FEEDBACK_PRIORITIES,
+  VALID_FEEDBACK_STATUSES,
   VALID_NOTIFICATION_TYPES,
   VALID_OPENING_STATUSES,
   VALID_ROLES,
@@ -65,23 +83,38 @@ import type {
   BackupPayload,
   ConfirmationStatus,
   JoinRequestItem,
+  KioskAttendance,
+  KioskFeedback,
+  KioskFeedbackCategory,
+  KioskFeedbackPayloadInput,
+  KioskFeedbackPriority,
+  KioskFeedbackStatus,
+  KioskShift,
+  KioskShiftPayloadInput,
+  LegacyUserRole,
   NotificationType,
   OpeningEvent,
   OpeningPayloadInput,
   OpeningStatus,
   RespondAssignmentOptions,
+  SendUpcoming24hRemindersResult,
   SessionCapabilities,
   StaffDayOff,
   StaffDayOffPayloadInput,
   StaffDayOffUpdateInput,
+  TakeawayKiosk,
+  TakeawayKioskPayloadInput,
   UserProfile,
   UserRole,
   WorkSession,
 } from '../shared/types';
 import {
   buildReminderSchedulePayload,
+  collectUpcoming24hPendingReminders,
   enumerateDates,
   formatDateRunsSummary,
+  formatDisplayDate,
+  formatUpcomingShiftsBrief,
   getOpeningEffectiveDates,
   planDayOffSingleUpdate,
   planDayOffUpsert,
@@ -89,6 +122,11 @@ import {
   resolveOpeningUpdatePlan,
   scopeSnapshotForRole,
 } from '../utils/scheduleUtils';
+import {
+  evaluateCheckInTiming,
+  evaluateCheckOutTiming,
+  evaluateGpsRadius,
+} from '../utils/takeawayUtils';
 import type { NotificationPopupItem } from '../components/NotificationPopupModal';
 import {
   getDeviceNotificationPrefs,
@@ -121,7 +159,12 @@ export type AuthGateState =
 
 const DEFAULT_CAPABILITIES: SessionCapabilities = {
   isActive: false,
+  role: 'staff',
   canManageSchedule: false,
+  canScheduleOpenings: false,
+  canManageTakeawayChain: false,
+  canManageAssignedKiosks: false,
+  assignedKioskIds: [],
   canManageUsers: false,
   isBootstrapSession: false,
   staffId: null,
@@ -145,6 +188,11 @@ export function useRealtimeSync() {
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [dayOffs, setDayOffs] = useState<StaffDayOff[]>([]);
   const [joinRequests, setJoinRequests] = useState<JoinRequestItem[]>([]);
+
+  const [takeawayKiosks, setTakeawayKiosks] = useState<TakeawayKiosk[]>([]);
+  const [kioskShifts, setKioskShifts] = useState<KioskShift[]>([]);
+  const [kioskAttendances, setKioskAttendances] = useState<KioskAttendance[]>([]);
+  const [kioskFeedbacks, setKioskFeedbacks] = useState<KioskFeedback[]>([]);
 
   const [isBooting, setIsBooting] = useState<boolean>(true);
   const [wsConnected, setWsConnected] = useState<boolean>(false);
@@ -213,19 +261,35 @@ export function useRealtimeSync() {
   }, []);
 
   const publicUsers: UserProfile[] = useMemo(() => {
+    const canViewRoles =
+      sessionCapabilities.canManageSchedule || sessionCapabilities.canManageAssignedKiosks;
     return staffProfilesRaw
       .map((p) => ({
         id: p.id,
         internalName: p.internalName,
         username: p.username,
-        role: sessionCapabilities.canManageSchedule ? p.role : ('staff' as UserRole),
+        role: canViewRoles
+          ? p.role
+          : p.id === myStaffId
+          ? sessionCapabilities.role
+          : ('staff' as UserRole),
+        canScheduleOpenings: sessionCapabilities.canManageSchedule ? p.canScheduleOpenings : false,
+        canGoOpening: p.canGoOpening !== false,
+        assignedKioskIds:
+          sessionCapabilities.canManageSchedule || p.id === myStaffId ? p.assignedKioskIds : [],
         phone: '',
         department: p.department,
         isActive: p.isActive,
         createdAt: p.createdAt,
       }))
       .sort((a, b) => a.internalName.localeCompare(b.internalName));
-  }, [staffProfilesRaw, sessionCapabilities.canManageSchedule]);
+  }, [
+    staffProfilesRaw,
+    sessionCapabilities.canManageSchedule,
+    sessionCapabilities.canManageAssignedKiosks,
+    sessionCapabilities.role,
+    myStaffId,
+  ]);
 
   const adminUsers: UserProfile[] = useMemo(() => {
     if (!sessionCapabilities.canManageUsers || !adminDirectoryActive) {
@@ -239,6 +303,9 @@ export function useRealtimeSync() {
           internalName: p.internalName,
           username: p.username,
           role: p.role,
+          canScheduleOpenings: p.canScheduleOpenings,
+          canGoOpening: p.canGoOpening !== false,
+          assignedKioskIds: p.assignedKioskIds,
           phone: priv?.phone || '',
           department: p.department,
           isActive: p.isActive,
@@ -260,7 +327,10 @@ export function useRealtimeSync() {
         id: matchedRaw.id,
         internalName: matchedRaw.internalName,
         username: matchedRaw.username,
-        role: sessionCapabilities.canManageSchedule ? matchedRaw.role : 'staff',
+        role: sessionCapabilities.role,
+        canScheduleOpenings: sessionCapabilities.canScheduleOpenings,
+        canGoOpening: matchedRaw.canGoOpening !== false,
+        assignedKioskIds: sessionCapabilities.assignedKioskIds,
         phone: '',
         department: matchedRaw.department,
         isActive: matchedRaw.isActive,
@@ -273,6 +343,9 @@ export function useRealtimeSync() {
         internalName: firebaseUser.displayName || 'Quản trị Hệ thống',
         username: 'admin',
         role: 'admin',
+        canScheduleOpenings: true,
+        canGoOpening: true,
+        assignedKioskIds: [],
         phone: '',
         department: 'Ban Điều hành',
         isActive: true,
@@ -286,7 +359,9 @@ export function useRealtimeSync() {
     myStaffId,
     staffProfilesRaw,
     sessionCapabilities.isBootstrapSession,
-    sessionCapabilities.canManageSchedule,
+    sessionCapabilities.role,
+    sessionCapabilities.canScheduleOpenings,
+    sessionCapabilities.assignedKioskIds,
   ]);
 
   const snapshot: AppStateSnapshot = useMemo(() => {
@@ -346,7 +421,8 @@ export function useRealtimeSync() {
       title: string,
       body: string,
       openingId?: string,
-      requiresConfirmation?: boolean
+      requiresConfirmation?: boolean,
+      kioskId?: string
     ) => {
       const uniqueIds = Array.from(new Set(recipientStaffIds.filter(Boolean)));
       if (uniqueIds.length === 0) return;
@@ -358,6 +434,7 @@ export function useRealtimeSync() {
           title,
           body,
           openingId: openingId || '',
+          kioskId: kioskId || '',
           requiresConfirmation: Boolean(requiresConfirmation),
         }),
       }).catch(() => {});
@@ -488,11 +565,15 @@ export function useRealtimeSync() {
         const staffId = sanitizeId(u.id, 'usr');
         const isPrimary = staffId === primaryAdmin.id;
         ops1.push((batch) => {
+          const role = normalizeUserRole(u.role);
           batch.set(doc(db, 'staffProfiles', staffId), {
             id: staffId,
             internalName: clampString(u.internalName || 'Nhân sự', 120),
             username: validateUsername(u.username || staffId.toLowerCase()),
-            role: VALID_ROLES.includes(u.role) ? u.role : 'staff',
+            role,
+            canScheduleOpenings: resolveCanScheduleOpenings(role, u.canScheduleOpenings),
+            canGoOpening: resolveCanGoOpening(u.canGoOpening),
+            assignedKioskIds: role === 'store_manager' ? sanitizeKioskIds(u.assignedKioskIds) : [],
             department: clampString(u.department, 120),
             isActive: Boolean(u.isActive),
             linkedUid: isPrimary ? uid : '',
@@ -651,6 +732,10 @@ export function useRealtimeSync() {
         setNotifications([]);
         setDayOffs([]);
         setJoinRequests([]);
+        setTakeawayKiosks([]);
+        setKioskShifts([]);
+        setKioskAttendances([]);
+        setKioskFeedbacks([]);
         setAuthGateState('signed-out');
         setIsBooting(false);
         return;
@@ -683,7 +768,12 @@ export function useRealtimeSync() {
         if (adminSnap?.exists()) {
           return {
             isActive: true,
+            role: 'admin',
             canManageSchedule: true,
+            canScheduleOpenings: true,
+            canManageTakeawayChain: true,
+            canManageAssignedKiosks: true,
+            assignedKioskIds: [],
             canManageUsers: true,
             isBootstrapSession: true,
             staffId,
@@ -692,10 +782,22 @@ export function useRealtimeSync() {
 
         if (memberData) {
           const isActive = memberData.isActive === true;
-          const role = memberData.role as UserRole | undefined;
+          const role = normalizeUserRole(memberData.role as LegacyUserRole);
+          const assignedKioskIds =
+            isActive && role === 'store_manager' ? sanitizeKioskIds(memberData.assignedKioskIds) : [];
+          const canManageChain = isActive && isChainOperatorRole(role);
           return {
             isActive,
-            canManageSchedule: Boolean(isActive && (role === 'admin' || role === 'manager')),
+            role,
+            canManageSchedule: canManageChain,
+            canScheduleOpenings: Boolean(
+              isActive && resolveCanScheduleOpenings(role, memberData.canScheduleOpenings)
+            ),
+            canManageTakeawayChain: canManageChain,
+            canManageAssignedKiosks:
+              canManageChain ||
+              Boolean(isActive && role === 'store_manager' && assignedKioskIds.length > 0),
+            assignedKioskIds,
             canManageUsers: Boolean(isActive && role === 'admin'),
             isBootstrapSession: false,
             staffId,
@@ -711,7 +813,12 @@ export function useRealtimeSync() {
           });
           return {
             isActive: true,
+            role: 'admin',
             canManageSchedule: true,
+            canScheduleOpenings: true,
+            canManageTakeawayChain: true,
+            canManageAssignedKiosks: true,
+            assignedKioskIds: [],
             canManageUsers: true,
             isBootstrapSession: true,
             staffId,
@@ -729,7 +836,27 @@ export function useRealtimeSync() {
           });
           const contentType = (resp.headers.get('content-type') || '').toLowerCase();
           if (resp.ok && contentType.includes('application/json')) {
-            return (await resp.json()) as SessionCapabilities;
+            const serverCaps = (await resp.json()) as Partial<SessionCapabilities>;
+            const role = normalizeUserRole(serverCaps.role);
+            const assignedKioskIds = sanitizeKioskIds(serverCaps.assignedKioskIds);
+            return {
+              isActive: Boolean(serverCaps.isActive),
+              role,
+              canManageSchedule: Boolean(serverCaps.canManageSchedule),
+              canScheduleOpenings: Boolean(serverCaps.canScheduleOpenings),
+              canManageTakeawayChain: Boolean(
+                serverCaps.canManageTakeawayChain ?? serverCaps.canManageSchedule
+              ),
+              canManageAssignedKiosks: Boolean(
+                serverCaps.canManageAssignedKiosks ??
+                  serverCaps.canManageSchedule ??
+                  (role === 'store_manager' && assignedKioskIds.length > 0)
+              ),
+              assignedKioskIds,
+              canManageUsers: Boolean(serverCaps.canManageUsers),
+              isBootstrapSession: Boolean(serverCaps.isBootstrapSession),
+              staffId: serverCaps.staffId ?? null,
+            };
           }
           // Static hosting (.ai.studio) serves index.html or 404 for /api/* -> resolve via Firestore + Rules
           if (!contentType.includes('application/json') || resp.status === 404 || resp.status === 405) {
@@ -749,7 +876,12 @@ export function useRealtimeSync() {
           const nextCaps: SessionCapabilities = {
             ...caps,
             isActive: true,
+            role: 'admin',
             canManageSchedule: true,
+            canScheduleOpenings: true,
+            canManageTakeawayChain: true,
+            canManageAssignedKiosks: true,
+            assignedKioskIds: [],
             canManageUsers: true,
             staffId,
           };
@@ -770,10 +902,19 @@ export function useRealtimeSync() {
             const inviteDoc = inviteSnap.docs[0];
             const inviteData = inviteDoc.data();
             const targetStaffId = String(inviteData.staffId || '');
+            const inviteRole = normalizeUserRole(inviteData.role);
+            const inviteCanSchedule = resolveCanScheduleOpenings(
+              inviteRole,
+              inviteData.canScheduleOpenings
+            );
+            const inviteAssignedKioskIds =
+              inviteRole === 'store_manager' ? sanitizeKioskIds(inviteData.assignedKioskIds) : [];
             await setDoc(doc(db, 'members', user.uid), {
               uid: user.uid,
               staffId: targetStaffId,
-              role: inviteData.role,
+              role: inviteRole,
+              canScheduleOpenings: inviteCanSchedule,
+              assignedKioskIds: inviteAssignedKioskIds,
               isActive: true,
               inviteId: inviteDoc.id,
               createdAt: serverTimestamp(),
@@ -802,12 +943,13 @@ export function useRealtimeSync() {
               await deleteDoc(doc(db, 'emailInvites', inviteDoc.id)).catch(() => {});
             }
 
-            // Backfill pre-assigned assignments & notifications owned by this invited staffId
+            // Backfill pre-assigned assignments, kiosk shifts & notifications owned by this invited staffId
             if (targetStaffId) {
               try {
-                const [myAsgSnap, myNotifSnap] = await Promise.all([
+                const [myAsgSnap, myNotifSnap, myKioskShiftSnap] = await Promise.all([
                   getDocs(query(collection(db, 'assignments'), where('userId', '==', targetStaffId))),
                   getDocs(query(collection(db, 'notifications'), where('recipientUserId', '==', targetStaffId))),
+                  getDocs(query(collection(db, 'kioskShifts'), where('userId', '==', targetStaffId))).catch(() => null),
                 ]);
                 const claimBackfillOps: Array<(batch: WriteBatch) => void> = [];
                 for (const d of myAsgSnap.docs) {
@@ -821,6 +963,19 @@ export function useRealtimeSync() {
                         updatedAt: serverTimestamp(),
                       })
                     );
+                  }
+                }
+                if (myKioskShiftSnap) {
+                  for (const d of myKioskShiftSnap.docs) {
+                    const data = d.data();
+                    if (data.assigneeUid !== user.uid) {
+                      claimBackfillOps.push((batch) =>
+                        batch.update(d.ref, {
+                          assigneeUid: user.uid,
+                          updatedAt: serverTimestamp(),
+                        })
+                      );
+                    }
                   }
                 }
                 for (const d of myNotifSnap.docs) {
@@ -1147,7 +1302,11 @@ export function useRealtimeSync() {
                   typeof document !== 'undefined' &&
                   document.visibilityState === 'hidden'
                 ) {
-                  const tag = item.openingId ? `hcn-${item.openingId}` : `hcn-${item.id}`;
+                  const tag = item.openingId
+                    ? `hcn-${item.openingId}`
+                    : item.kioskId
+                    ? `hcn-kiosk-${item.kioskId}`
+                    : `hcn-${item.id}`;
                   const tone = resolveNotificationTone(item.type, item.requiresConfirmation);
                   const notifOptions = {
                     body: item.message,
@@ -1215,7 +1374,157 @@ export function useRealtimeSync() {
       }
     );
 
-    // Live members/{uid} listener so Admin role/active status changes apply immediately without reloading
+    // Takeaway Kiosks, Shifts, Attendances & Feedbacks listeners scoped by role
+    const isChainTakeaway = sessionCapabilities.canManageTakeawayChain;
+    const isStoreMgr = sessionCapabilities.role === 'store_manager';
+
+    const kiosksQuery = isChainTakeaway
+      ? collection(db, 'takeawayKiosks')
+      : isStoreMgr
+      ? query(collection(db, 'takeawayKiosks'), where('managerUids', 'array-contains', uid))
+      : query(collection(db, 'takeawayKiosks'), where('viewerUids', 'array-contains', uid));
+
+    const unsubKiosks = onSnapshot(
+      kiosksQuery,
+      (snap) => {
+        setTakeawayKiosks(sortTakeawayKiosksList(snap.docs.map(mapTakeawayKioskDoc)));
+      },
+      (err) => {
+        try {
+          handleFirestoreError(err, OperationType.LIST, 'takeawayKiosks');
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+      }
+    );
+
+    const mgrShiftsMap = new Map<string, KioskShift>();
+    const ownShiftsMap = new Map<string, KioskShift>();
+    const emitKioskShifts = () => {
+      const merged = new Map<string, KioskShift>(ownShiftsMap);
+      for (const [id, shift] of mgrShiftsMap.entries()) merged.set(id, shift);
+      setKioskShifts(sortKioskShiftsList(Array.from(merged.values())));
+    };
+
+    const primaryShiftsQuery = isChainTakeaway
+      ? collection(db, 'kioskShifts')
+      : isStoreMgr
+      ? query(collection(db, 'kioskShifts'), where('managerUids', 'array-contains', uid))
+      : query(collection(db, 'kioskShifts'), where('userId', '==', myStaffId));
+
+    const unsubKioskShiftsPrimary = onSnapshot(
+      primaryShiftsQuery,
+      (snap) => {
+        mgrShiftsMap.clear();
+        for (const d of snap.docs) mgrShiftsMap.set(d.id, mapKioskShiftDoc(d));
+        emitKioskShifts();
+      },
+      (err) => {
+        try {
+          handleFirestoreError(err, OperationType.LIST, 'kioskShifts');
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+      }
+    );
+
+    const unsubKioskShiftsOwn = isStoreMgr
+      ? onSnapshot(
+          query(collection(db, 'kioskShifts'), where('userId', '==', myStaffId)),
+          (snap) => {
+            ownShiftsMap.clear();
+            for (const d of snap.docs) ownShiftsMap.set(d.id, mapKioskShiftDoc(d));
+            emitKioskShifts();
+          },
+          () => {}
+        )
+      : () => {};
+
+    const mgrAttMap = new Map<string, KioskAttendance>();
+    const ownAttMap = new Map<string, KioskAttendance>();
+    const emitKioskAttendances = () => {
+      const merged = new Map<string, KioskAttendance>(ownAttMap);
+      for (const [id, att] of mgrAttMap.entries()) merged.set(id, att);
+      setKioskAttendances(sortKioskAttendancesList(Array.from(merged.values())));
+    };
+
+    const primaryAttQuery = isChainTakeaway
+      ? collection(db, 'kioskAttendances')
+      : isStoreMgr
+      ? query(collection(db, 'kioskAttendances'), where('managerUids', 'array-contains', uid))
+      : query(collection(db, 'kioskAttendances'), where('userId', '==', myStaffId));
+
+    const unsubKioskAttendancesPrimary = onSnapshot(
+      primaryAttQuery,
+      (snap) => {
+        mgrAttMap.clear();
+        for (const d of snap.docs) mgrAttMap.set(d.id, mapKioskAttendanceDoc(d));
+        emitKioskAttendances();
+      },
+      (err) => {
+        try {
+          handleFirestoreError(err, OperationType.LIST, 'kioskAttendances');
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+      }
+    );
+
+    const unsubKioskAttendancesOwn = isStoreMgr
+      ? onSnapshot(
+          query(collection(db, 'kioskAttendances'), where('userId', '==', myStaffId)),
+          (snap) => {
+            ownAttMap.clear();
+            for (const d of snap.docs) ownAttMap.set(d.id, mapKioskAttendanceDoc(d));
+            emitKioskAttendances();
+          },
+          () => {}
+        )
+      : () => {};
+
+    const mgrFbMap = new Map<string, KioskFeedback>();
+    const ownFbMap = new Map<string, KioskFeedback>();
+    const emitKioskFeedbacks = () => {
+      const merged = new Map<string, KioskFeedback>(ownFbMap);
+      for (const [id, fb] of mgrFbMap.entries()) merged.set(id, fb);
+      setKioskFeedbacks(sortKioskFeedbacksList(Array.from(merged.values())));
+    };
+
+    const primaryFbQuery = isChainTakeaway
+      ? collection(db, 'kioskFeedbacks')
+      : isStoreMgr
+      ? query(collection(db, 'kioskFeedbacks'), where('managerUids', 'array-contains', uid))
+      : query(collection(db, 'kioskFeedbacks'), where('userId', '==', myStaffId));
+
+    const unsubKioskFeedbacksPrimary = onSnapshot(
+      primaryFbQuery,
+      (snap) => {
+        mgrFbMap.clear();
+        for (const d of snap.docs) mgrFbMap.set(d.id, mapKioskFeedbackDoc(d));
+        emitKioskFeedbacks();
+      },
+      (err) => {
+        try {
+          handleFirestoreError(err, OperationType.LIST, 'kioskFeedbacks');
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+      }
+    );
+
+    const unsubKioskFeedbacksOwn = isStoreMgr
+      ? onSnapshot(
+          query(collection(db, 'kioskFeedbacks'), where('userId', '==', myStaffId)),
+          (snap) => {
+            ownFbMap.clear();
+            for (const d of snap.docs) ownFbMap.set(d.id, mapKioskFeedbackDoc(d));
+            emitKioskFeedbacks();
+          },
+          () => {}
+        )
+      : () => {};
+
+    // Live members/{uid} listener so Admin role/active/assignedKioskIds changes apply immediately
     const unsubMember = sessionCapabilities.isBootstrapSession
       ? () => {}
       : onSnapshot(
@@ -1224,9 +1533,19 @@ export function useRealtimeSync() {
             if (!memberDoc.exists()) return;
             const data = memberDoc.data();
             const nextIsActive = data.isActive === true;
-            const nextRole = (data.role as UserRole) || 'staff';
+            const nextRole = normalizeUserRole(data.role as LegacyUserRole);
             const nextStaffId = String(data.staffId || '');
-            const nextCanManageSchedule = nextIsActive && (nextRole === 'admin' || nextRole === 'manager');
+            const nextAssignedKiosks =
+              nextIsActive && nextRole === 'store_manager'
+                ? sanitizeKioskIds(data.assignedKioskIds)
+                : [];
+            const nextCanManageSchedule = nextIsActive && isChainOperatorRole(nextRole);
+            const nextCanScheduleOpenings =
+              nextIsActive && resolveCanScheduleOpenings(nextRole, data.canScheduleOpenings);
+            const nextCanManageTakeawayChain = nextCanManageSchedule;
+            const nextCanManageAssignedKiosks =
+              nextCanManageTakeawayChain ||
+              Boolean(nextIsActive && nextRole === 'store_manager' && nextAssignedKiosks.length > 0);
             const nextCanManageUsers = nextIsActive && nextRole === 'admin';
 
             if (!nextIsActive) {
@@ -1237,15 +1556,28 @@ export function useRealtimeSync() {
               return;
             }
 
+            const kiosksSig = nextAssignedKiosks.join(',');
+            const prevKiosksSig = sessionCapabilities.assignedKioskIds.join(',');
+
             if (
+              nextRole !== sessionCapabilities.role ||
               nextCanManageSchedule !== sessionCapabilities.canManageSchedule ||
+              nextCanScheduleOpenings !== sessionCapabilities.canScheduleOpenings ||
+              nextCanManageTakeawayChain !== sessionCapabilities.canManageTakeawayChain ||
+              nextCanManageAssignedKiosks !== sessionCapabilities.canManageAssignedKiosks ||
               nextCanManageUsers !== sessionCapabilities.canManageUsers ||
+              kiosksSig !== prevKiosksSig ||
               (nextStaffId && nextStaffId !== myStaffId)
             ) {
               setSessionCapabilities((prev) => ({
                 ...prev,
                 isActive: true,
+                role: nextRole,
                 canManageSchedule: nextCanManageSchedule,
+                canScheduleOpenings: nextCanScheduleOpenings,
+                canManageTakeawayChain: nextCanManageTakeawayChain,
+                canManageAssignedKiosks: nextCanManageAssignedKiosks,
+                assignedKioskIds: nextAssignedKiosks,
                 canManageUsers: nextCanManageUsers,
                 staffId: nextStaffId || prev.staffId,
               }));
@@ -1268,6 +1600,13 @@ export function useRealtimeSync() {
       unsubOwnAssignments();
       unsubNotifs();
       unsubDayOffs();
+      unsubKiosks();
+      unsubKioskShiftsPrimary();
+      unsubKioskShiftsOwn();
+      unsubKioskAttendancesPrimary();
+      unsubKioskAttendancesOwn();
+      unsubKioskFeedbacksPrimary();
+      unsubKioskFeedbacksOwn();
       unsubMember();
     };
   }, [
@@ -1275,7 +1614,12 @@ export function useRealtimeSync() {
     authGateState,
     myStaffId,
     sessionCapabilities.isBootstrapSession,
+    sessionCapabilities.role,
     sessionCapabilities.canManageSchedule,
+    sessionCapabilities.canScheduleOpenings,
+    sessionCapabilities.canManageTakeawayChain,
+    sessionCapabilities.canManageAssignedKiosks,
+    sessionCapabilities.assignedKioskIds,
     sessionCapabilities.canManageUsers,
     pushToast,
     enqueuePopup,
@@ -1376,7 +1720,7 @@ export function useRealtimeSync() {
 
   useEffect(() => {
     if (!firebaseUser || authGateState !== 'ready' || !openingsLoaded || !assignmentsLoaded) return;
-    if (!sessionCapabilities.canManageSchedule) return;
+    if (!sessionCapabilities.canScheduleOpenings) return;
 
     const timer = window.setTimeout(() => {
       const payload = buildReminderSchedulePayload(openings, assignments);
@@ -1447,7 +1791,7 @@ export function useRealtimeSync() {
     authGateState,
     openingsLoaded,
     assignmentsLoaded,
-    sessionCapabilities.canManageSchedule,
+    sessionCapabilities.canScheduleOpenings,
     openings,
     assignments,
     activeTeamUids,
@@ -1498,6 +1842,10 @@ export function useRealtimeSync() {
     setSessionCapabilities(DEFAULT_CAPABILITIES);
     setStaffPrivateMap({});
     setJoinRequests([]);
+    setTakeawayKiosks([]);
+    setKioskShifts([]);
+    setKioskAttendances([]);
+    setKioskFeedbacks([]);
     await signOut(auth);
   }, []);
 
@@ -1506,35 +1854,76 @@ export function useRealtimeSync() {
     const uid = firebaseUser.uid;
     try {
       const canManage = sessionCapabilities.canManageSchedule;
-      const [profilesSnap, openingsSnap, asgsSnap, ownAsgsSnap, notifsSnap, dayOffsSnap] =
-        await Promise.all([
-          getDocs(
-            canManage
-              ? collection(db, 'staffProfiles')
-              : query(collection(db, 'staffProfiles'), where('teamUids', 'array-contains', uid))
-          ),
-          getDocs(
-            canManage
-              ? collection(db, 'openings')
-              : query(collection(db, 'openings'), where('teamUids', 'array-contains', uid))
-          ),
-          getDocs(
-            canManage
-              ? collection(db, 'assignments')
-              : query(collection(db, 'assignments'), where('teamUids', 'array-contains', uid))
-          ),
+      const isChainTakeaway = sessionCapabilities.canManageTakeawayChain;
+      const isStoreMgr = sessionCapabilities.role === 'store_manager';
+
+      const [
+        profilesSnap,
+        openingsSnap,
+        asgsSnap,
+        ownAsgsSnap,
+        notifsSnap,
+        dayOffsSnap,
+        kiosksSnap,
+        kioskShiftsSnap,
+        kioskAttSnap,
+        kioskFbSnap,
+      ] = await Promise.all([
+        getDocs(
           canManage
-            ? Promise.resolve(null)
-            : getDocs(query(collection(db, 'assignments'), where('userId', '==', myStaffId))).catch(
-                () => null
-              ),
-          getDocs(query(collection(db, 'notifications'), where('recipientUid', '==', uid))),
-          getDocs(
-            canManage
-              ? collection(db, 'staffDayOffs')
-              : query(collection(db, 'staffDayOffs'), where('teamUids', 'array-contains', uid))
-          ),
-        ]);
+            ? collection(db, 'staffProfiles')
+            : query(collection(db, 'staffProfiles'), where('teamUids', 'array-contains', uid))
+        ),
+        getDocs(
+          canManage
+            ? collection(db, 'openings')
+            : query(collection(db, 'openings'), where('teamUids', 'array-contains', uid))
+        ),
+        getDocs(
+          canManage
+            ? collection(db, 'assignments')
+            : query(collection(db, 'assignments'), where('teamUids', 'array-contains', uid))
+        ),
+        canManage
+          ? Promise.resolve(null)
+          : getDocs(query(collection(db, 'assignments'), where('userId', '==', myStaffId))).catch(
+              () => null
+            ),
+        getDocs(query(collection(db, 'notifications'), where('recipientUid', '==', uid))),
+        getDocs(
+          canManage
+            ? collection(db, 'staffDayOffs')
+            : query(collection(db, 'staffDayOffs'), where('teamUids', 'array-contains', uid))
+        ),
+        getDocs(
+          isChainTakeaway
+            ? collection(db, 'takeawayKiosks')
+            : isStoreMgr
+            ? query(collection(db, 'takeawayKiosks'), where('managerUids', 'array-contains', uid))
+            : query(collection(db, 'takeawayKiosks'), where('viewerUids', 'array-contains', uid))
+        ).catch(() => null),
+        getDocs(
+          isChainTakeaway
+            ? collection(db, 'kioskShifts')
+            : isStoreMgr
+            ? query(collection(db, 'kioskShifts'), where('managerUids', 'array-contains', uid))
+            : query(collection(db, 'kioskShifts'), where('userId', '==', myStaffId))
+        ).catch(() => null),
+        getDocs(
+          isChainTakeaway
+            ? collection(db, 'kioskAttendances')
+            : isStoreMgr
+            ? query(collection(db, 'kioskAttendances'), where('managerUids', 'array-contains', uid))
+            : query(collection(db, 'kioskAttendances'), where('userId', '==', myStaffId))
+        ).catch(() => null),
+        getDocs(
+          isChainTakeaway
+            ? collection(db, 'kioskFeedbacks')
+            : isStoreMgr
+            ? query(collection(db, 'kioskFeedbacks'), where('managerUids', 'array-contains', uid))
+            : query(collection(db, 'kioskFeedbacks'), where('userId', '==', myStaffId))
+        ).catch(() => null),
+      ]);
 
       const mergedAsgs = new Map<string, Assignment>();
       if (ownAsgsSnap) {
@@ -1570,12 +1959,24 @@ export function useRealtimeSync() {
       setAssignments(nextAssignments);
       setNotifications(sortNotificationsList(notifsSnap.docs.map(mapNotificationDoc)));
       setDayOffs(sortDayOffsList(dayOffsSnap.docs.map(mapDayOffDoc)));
+      if (kiosksSnap) {
+        setTakeawayKiosks(sortTakeawayKiosksList(kiosksSnap.docs.map(mapTakeawayKioskDoc)));
+      }
+      if (kioskShiftsSnap) {
+        setKioskShifts(sortKioskShiftsList(kioskShiftsSnap.docs.map(mapKioskShiftDoc)));
+      }
+      if (kioskAttSnap) {
+        setKioskAttendances(sortKioskAttendancesList(kioskAttSnap.docs.map(mapKioskAttendanceDoc)));
+      }
+      if (kioskFbSnap) {
+        setKioskFeedbacks(sortKioskFeedbacksList(kioskFbSnap.docs.map(mapKioskFeedbackDoc)));
+      }
       setWsConnected(true);
       void apiFetch('/api/reminders/hydrate', { method: 'POST' }).catch(() => {});
 
       pushToast({
         title: 'Đã làm mới dữ liệu đám mây',
-        message: 'Lịch trình, phân công và thông báo mới nhất đã được tải lại.',
+        message: 'Lịch trình, phân công và dữ liệu Takeaway mới nhất đã được tải lại.',
         tone: 'info',
       });
     } catch {
@@ -1585,22 +1986,32 @@ export function useRealtimeSync() {
         tone: 'warning',
       });
     }
-  }, [firebaseUser, authGateState, myStaffId, sessionCapabilities.canManageSchedule, apiFetch, pushToast]);
+  }, [
+    firebaseUser,
+    authGateState,
+    myStaffId,
+    sessionCapabilities.canManageSchedule,
+    sessionCapabilities.canManageTakeawayChain,
+    sessionCapabilities.role,
+    apiFetch,
+    pushToast,
+  ]);
 
   const syncTeamUidsEverywhere = useCallback(
     async (extraUid?: string) => {
-      if (!firebaseUser || !sessionCapabilities.canManageSchedule) return;
+      if (!firebaseUser || (!sessionCapabilities.canScheduleOpenings && !sessionCapabilities.canManageUsers && !sessionCapabilities.canManageTakeawayChain)) {
+        return;
+      }
       const profilesSnap = await getDocs(collection(db, 'staffProfiles'));
       const freshProfiles = profilesSnap.docs.map((d) => {
         const data = d.data();
-        const roleVal = String(data.role || 'staff');
-        const role: UserRole =
-          roleVal === 'admin' || roleVal === 'manager' || roleVal === 'staff' ? roleVal : 'staff';
+        const role = normalizeUserRole(data.role);
         return {
           id: String(data.id || d.id),
           role,
           isActive: Boolean(data.isActive),
           linkedUid: String(data.linkedUid || ''),
+          assignedKioskIds: sanitizeKioskIds(data.assignedKioskIds),
         };
       });
       const staffUidMap = new Map(freshProfiles.map((p) => [p.id, p.linkedUid]));
@@ -1630,13 +2041,56 @@ export function useRealtimeSync() {
         return expected.every((u) => set.has(u));
       };
 
-      const openingsSnap = await getDocs(collection(db, 'openings'));
-      const asgsSnap = await getDocs(collection(db, 'assignments'));
-      const pushDevicesSnap = await getDocs(collection(db, 'pushDevices')).catch(() => null);
-      const dayOffsSnap = await getDocs(collection(db, 'staffDayOffs')).catch(() => null);
-      const notifsSnap = sessionCapabilities.canManageUsers
-        ? await getDocs(collection(db, 'notifications')).catch(() => null)
-        : null;
+      const computeKioskManagerUids = (kioskId: string): string[] => {
+        const uids = freshProfiles
+          .filter(
+            (p) =>
+              p.isActive &&
+              p.linkedUid &&
+              (isChainOperatorRole(p.role) ||
+                (p.role === 'store_manager' && p.assignedKioskIds.includes(kioskId)))
+          )
+          .map((p) => p.linkedUid);
+        if (firebaseUser.uid) uids.push(firebaseUser.uid);
+        return boundTeamUids(uids);
+      };
+
+      const computeKioskViewerUids = (kioskId: string): string[] => {
+        const uids = freshProfiles
+          .filter(
+            (p) =>
+              p.isActive &&
+              p.linkedUid &&
+              (p.role !== 'store_manager' || p.assignedKioskIds.includes(kioskId))
+          )
+          .map((p) => p.linkedUid);
+        if (firebaseUser.uid) uids.push(firebaseUser.uid);
+        return boundTeamUids(uids);
+      };
+
+      const [
+        openingsSnap,
+        asgsSnap,
+        pushDevicesSnap,
+        dayOffsSnap,
+        notifsSnap,
+        kiosksSnap,
+        kioskShiftsSnap,
+        kioskAttSnap,
+        kioskFbSnap,
+      ] = await Promise.all([
+        getDocs(collection(db, 'openings')),
+        getDocs(collection(db, 'assignments')),
+        getDocs(collection(db, 'pushDevices')).catch(() => null),
+        getDocs(collection(db, 'staffDayOffs')).catch(() => null),
+        sessionCapabilities.canManageUsers
+          ? getDocs(collection(db, 'notifications')).catch(() => null)
+          : Promise.resolve(null),
+        getDocs(collection(db, 'takeawayKiosks')).catch(() => null),
+        getDocs(collection(db, 'kioskShifts')).catch(() => null),
+        getDocs(collection(db, 'kioskAttendances')).catch(() => null),
+        getDocs(collection(db, 'kioskFeedbacks')).catch(() => null),
+      ]);
 
       const ops: Array<(batch: WriteBatch) => void> = [];
 
@@ -1711,15 +2165,89 @@ export function useRealtimeSync() {
         }
       }
 
+      if (kiosksSnap) {
+        for (const d of kiosksSnap.docs) {
+          const data = d.data();
+          const nextMgrs = computeKioskManagerUids(d.id);
+          const nextViewers = computeKioskViewerUids(d.id);
+          if (!hasExactUidSet(data.managerUids, nextMgrs) || !hasExactUidSet(data.viewerUids, nextViewers)) {
+            ops.push((batch) =>
+              batch.update(d.ref, {
+                managerUids: nextMgrs,
+                viewerUids: nextViewers,
+                updatedAt: serverTimestamp(),
+              })
+            );
+          }
+        }
+      }
+
+      if (kioskShiftsSnap) {
+        for (const d of kioskShiftsSnap.docs) {
+          const data = d.data();
+          const nextMgrs = computeKioskManagerUids(String(data.kioskId || ''));
+          const expectedAssigneeUid = staffUidMap.get(String(data.userId || '')) || '';
+          const mgrsOutdated = !hasExactUidSet(data.managerUids, nextMgrs);
+          const assigneeOutdated = Boolean(
+            expectedAssigneeUid && expectedAssigneeUid !== String(data.assigneeUid || '')
+          );
+          if (mgrsOutdated || assigneeOutdated) {
+            ops.push((batch) =>
+              batch.update(d.ref, {
+                ...(mgrsOutdated ? { managerUids: nextMgrs } : {}),
+                ...(assigneeOutdated ? { assigneeUid: expectedAssigneeUid } : {}),
+                updatedAt: serverTimestamp(),
+              })
+            );
+          }
+        }
+      }
+
+      if (kioskAttSnap) {
+        for (const d of kioskAttSnap.docs) {
+          const data = d.data();
+          const nextMgrs = computeKioskManagerUids(String(data.kioskId || ''));
+          if (!hasExactUidSet(data.managerUids, nextMgrs)) {
+            ops.push((batch) =>
+              batch.update(d.ref, { managerUids: nextMgrs, updatedAt: serverTimestamp() })
+            );
+          }
+        }
+      }
+
+      if (kioskFbSnap) {
+        for (const d of kioskFbSnap.docs) {
+          const data = d.data();
+          const nextMgrs = computeKioskManagerUids(String(data.kioskId || ''));
+          if (!hasExactUidSet(data.managerUids, nextMgrs)) {
+            ops.push((batch) =>
+              batch.update(d.ref, { managerUids: nextMgrs, updatedAt: serverTimestamp() })
+            );
+          }
+        }
+      }
+
       await commitInChunks(ops);
     },
-    [activeTeamUids, firebaseUser, sessionCapabilities.canManageSchedule, sessionCapabilities.canManageUsers]
+    [
+      activeTeamUids,
+      firebaseUser,
+      sessionCapabilities.canScheduleOpenings,
+      sessionCapabilities.canManageUsers,
+      sessionCapabilities.canManageTakeawayChain,
+    ]
   );
 
-  // Automatically keep teamUids synced on all openings/profiles when a Manager or Admin has active linked users
+  // Automatically keep teamUids synced on all openings/profiles when a scheduling Manager or Admin has active linked users
   const lastSyncedSignatureRef = useRef<string>('');
   useEffect(() => {
-    if (!sessionCapabilities.canManageSchedule || authGateState !== 'ready' || activeTeamUids.length === 0) return;
+    if (
+      (!sessionCapabilities.canScheduleOpenings && !sessionCapabilities.canManageUsers) ||
+      authGateState !== 'ready' ||
+      activeTeamUids.length === 0
+    ) {
+      return;
+    }
     const signature = [...activeTeamUids].sort().join(',');
     const hasMissing = staffProfilesRaw.some((p) => {
       const set = new Set(p.teamUids || []);
@@ -1730,7 +2258,8 @@ export function useRealtimeSync() {
       void syncTeamUidsEverywhere().catch(() => {});
     }
   }, [
-    sessionCapabilities.canManageSchedule,
+    sessionCapabilities.canScheduleOpenings,
+    sessionCapabilities.canManageUsers,
     authGateState,
     activeTeamUids,
     staffProfilesRaw,
@@ -1740,6 +2269,9 @@ export function useRealtimeSync() {
   const createOpening = useCallback(
     async (payload: OpeningPayloadInput) => {
       if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      if (!sessionCapabilities.canScheduleOpenings) {
+        throw new Error('Tài khoản Quản lý của bạn chưa được cấp quyền tạo hoặc xếp lịch khai trương.');
+      }
 
       const customerName = clampString(payload.customerName, 160);
       const locationName = clampString(payload.locationName || customerName, 160);
@@ -1858,12 +2390,23 @@ export function useRealtimeSync() {
         handleFirestoreError(err, OperationType.WRITE, `openings/${openingId}`);
       }
     },
-    [firebaseUser, currentUser, staffProfilesRaw, activeTeamUids, dispatchPush, pushToast]
+    [
+      firebaseUser,
+      currentUser,
+      sessionCapabilities.canScheduleOpenings,
+      staffProfilesRaw,
+      activeTeamUids,
+      dispatchPush,
+      pushToast,
+    ]
   );
 
   const updateOpening = useCallback(
     async (id: string, payload: OpeningPayloadInput) => {
       if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      if (!sessionCapabilities.canScheduleOpenings) {
+        throw new Error('Tài khoản Quản lý của bạn chưa được cấp quyền tạo hoặc xếp lịch khai trương.');
+      }
       assertValidId(id, 'ID sự kiện');
 
       const existingOp = openings.find((o) => o.id === id);
@@ -2081,12 +2624,25 @@ export function useRealtimeSync() {
         handleFirestoreError(err, OperationType.UPDATE, `openings/${id}`);
       }
     },
-    [firebaseUser, currentUser, openings, assignments, staffProfilesRaw, activeTeamUids, dispatchPush, pushToast]
+    [
+      firebaseUser,
+      currentUser,
+      sessionCapabilities.canScheduleOpenings,
+      openings,
+      assignments,
+      staffProfilesRaw,
+      activeTeamUids,
+      dispatchPush,
+      pushToast,
+    ]
   );
 
   const cancelOpening = useCallback(
     async (id: string) => {
       if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      if (!sessionCapabilities.canScheduleOpenings) {
+        throw new Error('Tài khoản Quản lý của bạn chưa được cấp quyền tạo hoặc xếp lịch khai trương.');
+      }
       assertValidId(id, 'ID sự kiện');
       const opening = openings.find((o) => o.id === id);
       if (!opening) throw new Error('Không tìm thấy lịch khai trương.');
@@ -2144,12 +2700,24 @@ export function useRealtimeSync() {
         handleFirestoreError(err, OperationType.UPDATE, `openings/${id}`);
       }
     },
-    [firebaseUser, currentUser, openings, assignments, staffProfilesRaw, dispatchPush, pushToast]
+    [
+      firebaseUser,
+      currentUser,
+      sessionCapabilities.canScheduleOpenings,
+      openings,
+      assignments,
+      staffProfilesRaw,
+      dispatchPush,
+      pushToast,
+    ]
   );
 
   const restoreOpening = useCallback(
     async (id: string) => {
       if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      if (!sessionCapabilities.canScheduleOpenings) {
+        throw new Error('Tài khoản Quản lý của bạn chưa được cấp quyền tạo hoặc xếp lịch khai trương.');
+      }
       assertValidId(id, 'ID sự kiện');
       const opening = openings.find((o) => o.id === id);
       if (!opening) throw new Error('Không tìm thấy lịch khai trương.');
@@ -2203,11 +2771,23 @@ export function useRealtimeSync() {
         handleFirestoreError(err, OperationType.UPDATE, `openings/${id}`);
       }
     },
-    [firebaseUser, currentUser, openings, assignments, staffProfilesRaw, dispatchPush, pushToast]
+    [
+      firebaseUser,
+      currentUser,
+      sessionCapabilities.canScheduleOpenings,
+      openings,
+      assignments,
+      staffProfilesRaw,
+      dispatchPush,
+      pushToast,
+    ]
   );
 
   const deleteOpening = useCallback(
     async (id: string) => {
+      if (!sessionCapabilities.canScheduleOpenings) {
+        throw new Error('Tài khoản Quản lý của bạn chưa được cấp quyền tạo hoặc xếp lịch khai trương.');
+      }
       assertValidId(id, 'ID sự kiện');
       try {
         const [asgSnap, notifSnap] = await Promise.all([
@@ -2245,7 +2825,7 @@ export function useRealtimeSync() {
         handleFirestoreError(err, OperationType.DELETE, `openings/${id}`);
       }
     },
-    [assignments, pushToast]
+    [assignments, sessionCapabilities.canScheduleOpenings, pushToast]
   );
 
   const respondAssignment = useCallback(
@@ -2312,7 +2892,7 @@ export function useRealtimeSync() {
           (u) =>
             u.isActive &&
             u.id !== currentUser.id &&
-            (u.id === opening.createdBy || u.role === 'admin' || u.role === 'manager')
+            (u.id === opening.createdBy || isChainOperatorRole(u.role))
         );
         const statusLabel =
           status === 'confirmed'
@@ -2364,6 +2944,9 @@ export function useRealtimeSync() {
   const requestConfirmationReminder = useCallback(
     async (openingId: string) => {
       if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      if (!sessionCapabilities.canScheduleOpenings) {
+        throw new Error('Tài khoản Quản lý của bạn chưa được cấp quyền tạo hoặc xếp lịch khai trương.');
+      }
       assertValidId(openingId, 'ID sự kiện');
       const opening = openings.find((o) => o.id === openingId);
       if (!opening) throw new Error('Không tìm thấy lịch khai trương.');
@@ -2423,8 +3006,155 @@ export function useRealtimeSync() {
         handleFirestoreError(err, OperationType.CREATE, 'notifications/reminder');
       }
     },
-    [firebaseUser, currentUser, openings, assignments, staffProfilesRaw, dispatchPush, pushToast]
+    [
+      firebaseUser,
+      currentUser,
+      sessionCapabilities.canScheduleOpenings,
+      openings,
+      assignments,
+      staffProfilesRaw,
+      dispatchPush,
+      pushToast,
+    ]
   );
+
+  const sendUpcoming24hReminders = useCallback(async (): Promise<SendUpcoming24hRemindersResult> => {
+    if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+    if (!sessionCapabilities.canScheduleOpenings) {
+      throw new Error('Tài khoản Quản lý của bạn chưa được cấp quyền tạo hoặc xếp lịch khai trương.');
+    }
+
+    const activeUsers: UserProfile[] = staffProfilesRaw.map((u) => ({
+      id: u.id,
+      internalName: u.internalName,
+      username: u.username,
+      role: u.role,
+      canScheduleOpenings: u.canScheduleOpenings,
+      phone: '',
+      department: u.department,
+      isActive: u.isActive,
+      createdAt: u.createdAt,
+      linkedUid: u.linkedUid,
+    }));
+
+    const summary = collectUpcoming24hPendingReminders({
+      openings,
+      assignments,
+      users: activeUsers,
+      now: new Date(),
+    });
+
+    if (summary.totalNotifications === 0) {
+      pushToast({
+        title: 'Không có lịch chờ xác nhận trong 24 giờ tới',
+        message: 'Tất cả nhân sự có ca sắp diễn ra trong 24 giờ tới đã phản hồi.',
+        tone: 'info',
+      });
+      return {
+        notifiedUsersCount: 0,
+        openingCount: 0,
+        notificationsCreatedCount: 0,
+        pushSentCount: 0,
+        pushFailedCount: 0,
+      };
+    }
+
+    const ops: Array<(batch: WriteBatch) => void> = [];
+    for (const group of summary.openingGroups) {
+      for (const recipient of group.recipients) {
+        const notifId = `ntf_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+        const title = clampString(`Nhắc xác nhận (24h): ${group.opening.customerName}`, 200);
+        const message = clampString(
+          `${currentUser.internalName} nhắc bạn xác nhận lịch tại ${group.opening.locationName}: ${recipient.summaryText}.`,
+          1000
+        );
+        ops.push((batch) =>
+          batch.set(doc(db, 'notifications', notifId), {
+            id: notifId,
+            recipientUserId: recipient.user.id,
+            recipientUid: recipient.user.linkedUid || '',
+            actorUserId: currentUser.id,
+            actorUid: firebaseUser.uid,
+            openingId: group.opening.id,
+            type: 'confirmation_requested',
+            title,
+            message,
+            requiresConfirmation: true,
+            isRead: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+    }
+
+    try {
+      await commitInChunks(ops);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'notifications/upcoming24h');
+    }
+
+    let pushSentCount = 0;
+    let pushFailedCount = 0;
+
+    await Promise.all(
+      summary.openingGroups.map(async (group) => {
+        const recipientIds = group.recipients.map((r) => r.user.id);
+        const allShifts = group.recipients.flatMap((r) => r.shifts);
+        const openingShiftsBrief = formatUpcomingShiftsBrief(allShifts);
+        const title = clampString(`Nhắc xác nhận (24h): ${group.opening.customerName}`, 200);
+        const body = clampString(
+          `${currentUser.internalName} nhắc bạn xác nhận ca khai trương sắp tới tại ${group.opening.locationName}${openingShiftsBrief ? ` (${openingShiftsBrief})` : ''}.`,
+          1000
+        );
+
+        try {
+          const resp = await apiFetch<{ ok?: boolean; sentCount?: number }>('/api/push/dispatch', {
+            method: 'POST',
+            body: JSON.stringify({
+              recipientStaffIds: recipientIds,
+              senderDeviceId: getOrCreatePushDeviceId(),
+              title,
+              body,
+              openingId: group.opening.id,
+              requiresConfirmation: true,
+            }),
+          });
+          pushSentCount += typeof resp?.sentCount === 'number' ? resp.sentCount : 0;
+        } catch {
+          pushFailedCount++;
+        }
+      })
+    );
+
+    const result: SendUpcoming24hRemindersResult = {
+      notifiedUsersCount: summary.totalRecipients,
+      openingCount: summary.totalOpenings,
+      notificationsCreatedCount: summary.totalNotifications,
+      pushSentCount,
+      pushFailedCount,
+    };
+
+    pushToast({
+      title: 'Đã gửi nhắc lịch 24 giờ tới',
+      message:
+        pushFailedCount > 0 && pushSentCount === 0
+          ? `Đã tạo thông báo trong ứng dụng cho ${result.notifiedUsersCount} nhân sự tại ${result.openingCount} điểm khai trương.`
+          : `Đã nhắc ${result.notifiedUsersCount} nhân sự tại ${result.openingCount} điểm khai trương (${result.pushSentCount} thiết bị nhận thông báo đẩy).`,
+      tone: 'success',
+    });
+
+    return result;
+  }, [
+    firebaseUser,
+    currentUser,
+    sessionCapabilities.canScheduleOpenings,
+    staffProfilesRaw,
+    openings,
+    assignments,
+    apiFetch,
+    pushToast,
+  ]);
 
   const markAllNotificationsRead = useCallback(async () => {
     const unread = notifications.filter((n) => !n.isRead);
@@ -2657,6 +3387,9 @@ export function useRealtimeSync() {
       internalName: string;
       username: string;
       role: UserRole;
+      canScheduleOpenings?: boolean;
+      canGoOpening?: boolean;
+      assignedKioskIds?: string[];
       phone: string;
       department: string;
       linkedEmail?: string;
@@ -2675,6 +3408,10 @@ export function useRealtimeSync() {
         throw new Error('Tên đăng nhập này đã tồn tại.');
       }
 
+      const canScheduleOpenings = resolveCanScheduleOpenings(data.role, data.canScheduleOpenings);
+      const canGoOpening = resolveCanGoOpening(data.canGoOpening);
+      const assignedKioskIds =
+        data.role === 'store_manager' ? sanitizeKioskIds(data.assignedKioskIds) : [];
       const id = `usr_${crypto.randomUUID().replace(/-/g, '').slice(0, 8)}`;
 
       try {
@@ -2684,6 +3421,9 @@ export function useRealtimeSync() {
           internalName,
           username,
           role: data.role,
+          canScheduleOpenings,
+          canGoOpening,
+          assignedKioskIds,
           department,
           isActive: true,
           linkedUid: '',
@@ -2706,6 +3446,8 @@ export function useRealtimeSync() {
             email: linkedEmail,
             staffId: id,
             role: data.role,
+            canScheduleOpenings,
+            assignedKioskIds,
             createdBy: firebaseUser.uid,
             createdAt: serverTimestamp(),
           });
@@ -2731,6 +3473,9 @@ export function useRealtimeSync() {
         internalName: string;
         username: string;
         role: UserRole;
+        canScheduleOpenings: boolean;
+        canGoOpening: boolean;
+        assignedKioskIds: string[];
         phone: string;
         department: string;
         isActive: boolean;
@@ -2747,7 +3492,29 @@ export function useRealtimeSync() {
         data.internalName !== undefined ? clampString(data.internalName, 120) : existing.internalName;
       const username =
         data.username !== undefined ? validateUsername(data.username) : validateUsername(existing.username);
-      const role = data.role !== undefined ? data.role : existing.role;
+      const role = data.role !== undefined ? normalizeUserRole(data.role) : existing.role;
+      const prevCanScheduleOpenings = resolveCanScheduleOpenings(
+        existing.role,
+        existing.canScheduleOpenings
+      );
+      const nextCanScheduleOpenings =
+        data.canScheduleOpenings !== undefined
+          ? resolveCanScheduleOpenings(role, data.canScheduleOpenings)
+          : role !== existing.role
+          ? resolveCanScheduleOpenings(role)
+          : resolveCanScheduleOpenings(role, existing.canScheduleOpenings);
+      const nextCanGoOpening =
+        data.canGoOpening !== undefined
+          ? resolveCanGoOpening(data.canGoOpening)
+          : resolveCanGoOpening(existing.canGoOpening);
+      const prevAssignedKioskIds =
+        existing.role === 'store_manager' ? sanitizeKioskIds(existing.assignedKioskIds) : [];
+      const nextAssignedKioskIds =
+        role === 'store_manager'
+          ? sanitizeKioskIds(
+              data.assignedKioskIds !== undefined ? data.assignedKioskIds : existing.assignedKioskIds
+            )
+          : [];
       const phone =
         data.phone !== undefined ? clampString(data.phone, 40) : existingPriv?.phone || '';
       const department =
@@ -2781,7 +3548,21 @@ export function useRealtimeSync() {
         nextRole: role,
         previousIsActive: existing.isActive,
         nextIsActive: isActive,
+        previousCanScheduleOpenings: prevCanScheduleOpenings,
+        nextCanScheduleOpenings,
+        previousAssignedKioskIds: prevAssignedKioskIds,
+        nextAssignedKioskIds,
       });
+
+      const prevEmail = (existingPriv?.email || '').toLowerCase();
+      const kiosksChanged =
+        prevAssignedKioskIds.slice().sort().join(',') !== nextAssignedKioskIds.slice().sort().join(',');
+      const inviteNeedsRefresh =
+        !existing.linkedUid &&
+        (linkedEmail !== prevEmail ||
+          role !== existing.role ||
+          nextCanScheduleOpenings !== prevCanScheduleOpenings ||
+          kiosksChanged);
 
       try {
         const existingMemberSnap =
@@ -2792,12 +3573,20 @@ export function useRealtimeSync() {
           accessPlan.adminGrantAction !== 'none' && existing.linkedUid
             ? await getDoc(doc(db, 'admins', existing.linkedUid)).catch(() => null)
             : null;
+        const existingInvitesSnap = inviteNeedsRefresh
+          ? await getDocs(query(collection(db, 'emailInvites'), where('staffId', '==', id))).catch(
+              () => null
+            )
+          : null;
 
         const batch = writeBatch(db);
         batch.update(doc(db, 'staffProfiles', id), {
           internalName,
           username,
           role,
+          canScheduleOpenings: nextCanScheduleOpenings,
+          canGoOpening: nextCanGoOpening,
+          assignedKioskIds: nextAssignedKioskIds,
           department,
           isActive,
           updatedAt: serverTimestamp(),
@@ -2818,6 +3607,8 @@ export function useRealtimeSync() {
           if (existingMemberSnap?.exists()) {
             batch.update(doc(db, 'members', existing.linkedUid), {
               role,
+              canScheduleOpenings: nextCanScheduleOpenings,
+              assignedKioskIds: nextAssignedKioskIds,
               isActive,
               updatedAt: serverTimestamp(),
             });
@@ -2826,6 +3617,8 @@ export function useRealtimeSync() {
               uid: existing.linkedUid,
               staffId: id,
               role,
+              canScheduleOpenings: nextCanScheduleOpenings,
+              assignedKioskIds: nextAssignedKioskIds,
               isActive,
               inviteId: '',
               createdAt: serverTimestamp(),
@@ -2848,19 +3641,31 @@ export function useRealtimeSync() {
           }
         }
 
-        if (!existing.linkedUid && linkedEmail && linkedEmail.includes('@') && linkedEmail !== existingPriv?.email) {
-          const inviteId = `inv_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
-          batch.set(doc(db, 'emailInvites', inviteId), {
-            id: inviteId,
-            email: linkedEmail,
-            staffId: id,
-            role,
-            createdBy: firebaseUser.uid,
-            createdAt: serverTimestamp(),
-          });
+        if (inviteNeedsRefresh) {
+          if (existingInvitesSnap) {
+            for (const invDoc of existingInvitesSnap.docs) {
+              batch.delete(invDoc.ref);
+            }
+          }
+          if (linkedEmail && linkedEmail.includes('@')) {
+            const inviteId = `inv_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+            batch.set(doc(db, 'emailInvites', inviteId), {
+              id: inviteId,
+              email: linkedEmail,
+              staffId: id,
+              role,
+              canScheduleOpenings: nextCanScheduleOpenings,
+              assignedKioskIds: nextAssignedKioskIds,
+              createdBy: firebaseUser.uid,
+              createdAt: serverTimestamp(),
+            });
+          }
         }
 
         await batch.commit();
+        if (accessPlan.syncMemberDoc) {
+          await syncTeamUidsEverywhere().catch(() => {});
+        }
         pushToast({
           title: 'Đã cập nhật người dùng',
           message: 'Thông tin và tài khoản đã được lưu lên đám mây.',
@@ -2870,11 +3675,19 @@ export function useRealtimeSync() {
         handleFirestoreError(err, OperationType.UPDATE, `staffProfiles/${id}`);
       }
     },
-    [firebaseUser, staffProfilesRaw, staffPrivateMap, pushToast]
+    [firebaseUser, staffProfilesRaw, staffPrivateMap, syncTeamUidsEverywhere, pushToast]
   );
 
   const linkGoogleAccountToStaff = useCallback(
-    async (staffId: string, targetUid: string, targetEmail: string, assignedRole?: UserRole) => {
+    async (
+      staffId: string,
+      targetUid: string,
+      targetEmail: string,
+      assignedRole?: UserRole,
+      canScheduleOpenings?: boolean,
+      canGoOpening?: boolean,
+      assignedKioskIds?: string[]
+    ) => {
       if (!firebaseUser) throw new Error('Bạn chưa đăng nhập.');
       assertValidId(staffId, 'ID nhân sự');
       assertValidId(targetUid, 'UID Google');
@@ -2884,6 +3697,20 @@ export function useRealtimeSync() {
 
       const finalRole: UserRole =
         assignedRole && VALID_ROLES.includes(assignedRole) ? assignedRole : staff.role;
+      const finalCanScheduleOpenings =
+        canScheduleOpenings !== undefined
+          ? resolveCanScheduleOpenings(finalRole, canScheduleOpenings)
+          : finalRole === staff.role
+          ? resolveCanScheduleOpenings(finalRole, staff.canScheduleOpenings)
+          : resolveCanScheduleOpenings(finalRole);
+      const finalCanGoOpening =
+        canGoOpening !== undefined
+          ? resolveCanGoOpening(canGoOpening)
+          : resolveCanGoOpening(staff.canGoOpening);
+      const finalAssignedKioskIds =
+        finalRole === 'store_manager'
+          ? sanitizeKioskIds(assignedKioskIds !== undefined ? assignedKioskIds : staff.assignedKioskIds)
+          : [];
       const cleanEmail = clampString(targetEmail, 200).toLowerCase();
       const nextTeamUids = boundTeamUids([...activeTeamUids, targetUid]);
 
@@ -2895,6 +3722,9 @@ export function useRealtimeSync() {
           (batch) =>
             batch.update(doc(db, 'staffProfiles', staffId), {
               role: finalRole,
+              canScheduleOpenings: finalCanScheduleOpenings,
+              canGoOpening: finalCanGoOpening,
+              assignedKioskIds: finalAssignedKioskIds,
               isActive: true,
               linkedUid: targetUid,
               teamUids: nextTeamUids,
@@ -2917,6 +3747,8 @@ export function useRealtimeSync() {
               batch.update(doc(db, 'members', targetUid), {
                 staffId,
                 role: finalRole,
+                canScheduleOpenings: finalCanScheduleOpenings,
+                assignedKioskIds: finalAssignedKioskIds,
                 isActive: true,
                 updatedAt: serverTimestamp(),
               });
@@ -2925,6 +3757,8 @@ export function useRealtimeSync() {
                 uid: targetUid,
                 staffId,
                 role: finalRole,
+                canScheduleOpenings: finalCanScheduleOpenings,
+                assignedKioskIds: finalAssignedKioskIds,
                 isActive: true,
                 inviteId: '',
                 createdAt: serverTimestamp(),
@@ -3010,6 +3844,9 @@ export function useRealtimeSync() {
       internalName: string;
       username: string;
       role: UserRole;
+      canScheduleOpenings?: boolean;
+      canGoOpening?: boolean;
+      assignedKioskIds?: string[];
       department: string;
       phone: string;
     }) => {
@@ -3027,6 +3864,10 @@ export function useRealtimeSync() {
         throw new Error('Tên đăng nhập này đã tồn tại.');
       }
 
+      const canScheduleOpenings = resolveCanScheduleOpenings(data.role, data.canScheduleOpenings);
+      const canGoOpening = resolveCanGoOpening(data.canGoOpening);
+      const assignedKioskIds =
+        data.role === 'store_manager' ? sanitizeKioskIds(data.assignedKioskIds) : [];
       const staffId = `usr_${crypto.randomUUID().replace(/-/g, '').slice(0, 8)}`;
       const nextTeamUids = boundTeamUids([...activeTeamUids, data.uid]);
 
@@ -3043,6 +3884,9 @@ export function useRealtimeSync() {
           internalName,
           username,
           role: data.role,
+          canScheduleOpenings,
+          canGoOpening,
+          assignedKioskIds,
           department,
           isActive: true,
           linkedUid: data.uid,
@@ -3061,6 +3905,8 @@ export function useRealtimeSync() {
           batch.update(doc(db, 'members', data.uid), {
             staffId,
             role: data.role,
+            canScheduleOpenings,
+            assignedKioskIds,
             isActive: true,
             updatedAt: serverTimestamp(),
           });
@@ -3069,6 +3915,8 @@ export function useRealtimeSync() {
             uid: data.uid,
             staffId,
             role: data.role,
+            canScheduleOpenings,
+            assignedKioskIds,
             isActive: true,
             inviteId: '',
             createdAt: serverTimestamp(),
@@ -3137,6 +3985,9 @@ export function useRealtimeSync() {
         for (const off of dayOffs.filter((x) => x.userId === id)) {
           ops.push((batch) => batch.delete(doc(db, 'staffDayOffs', off.id)));
         }
+        for (const ks of kioskShifts.filter((x) => x.userId === id)) {
+          ops.push((batch) => batch.delete(doc(db, 'kioskShifts', ks.id)));
+        }
         ops.push((batch) => batch.delete(doc(db, 'staffProfiles', id)));
         ops.push((batch) => batch.delete(doc(db, 'staffPrivate', id)));
         if (existing.linkedUid) {
@@ -3156,20 +4007,733 @@ export function useRealtimeSync() {
         handleFirestoreError(err, OperationType.DELETE, `staffProfiles/${id}`);
       }
     },
-    [currentUser, staffProfilesRaw, assignments, dayOffs, pushToast]
+    [currentUser, staffProfilesRaw, assignments, dayOffs, kioskShifts, pushToast]
+  );
+
+  // --- QUAY TAKEAWAY CRUD & ATTENDANCE ---
+
+  const resolveKioskScopedManagerUids = useCallback(
+    (kioskId: string): string[] => {
+      const uids = staffProfilesRaw
+        .filter(
+          (p) =>
+            p.isActive &&
+            p.linkedUid &&
+            (isChainOperatorRole(p.role) ||
+              (p.role === 'store_manager' && p.assignedKioskIds.includes(kioskId)))
+        )
+        .map((p) => p.linkedUid);
+      if (firebaseUser?.uid) uids.push(firebaseUser.uid);
+      return boundTeamUids(uids);
+    },
+    [staffProfilesRaw, firebaseUser?.uid]
+  );
+
+  const resolveKioskScopedViewerUids = useCallback(
+    (kioskId: string): string[] => {
+      const uids = staffProfilesRaw
+        .filter(
+          (p) =>
+            p.isActive &&
+            p.linkedUid &&
+            (p.role !== 'store_manager' || p.assignedKioskIds.includes(kioskId))
+        )
+        .map((p) => p.linkedUid);
+      if (firebaseUser?.uid) uids.push(firebaseUser.uid);
+      return boundTeamUids(uids);
+    },
+    [staffProfilesRaw, firebaseUser?.uid]
+  );
+
+  const createKiosk = useCallback(
+    async (payload: TakeawayKioskPayloadInput) => {
+      if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      if (!sessionCapabilities.canManageTakeawayChain) {
+        throw new Error('Chỉ Owner, Quản lý chuỗi hoặc Quản trị viên mới có thể tạo quầy takeaway mới.');
+      }
+
+      const code = clampString(payload.code, 40).toUpperCase();
+      const name = clampString(payload.name, 160);
+      const address = clampString(payload.address, 400);
+      const lat = clampCoord(payload.lat, -90, 90);
+      const lng = clampCoord(payload.lng, -180, 180);
+      const safeInputMapsUrl = sanitizeSafeHttpUrl(payload.mapsUrl, 1000);
+      const mapsUrl =
+        safeInputMapsUrl ||
+        (lat !== null && lng !== null ? `https://www.google.com/maps/search/?api=1&query=${lat},${lng}` : '');
+      const radiusMeters = clampRadiusMeters(payload.radiusMeters);
+      const checkInNotice = clampString(payload.checkInNotice, 1500);
+      const shiftTemplates = sanitizeShiftTemplates(payload.shiftTemplates);
+
+      if (!code || !name || !address || shiftTemplates.length === 0) {
+        throw new Error('Vui lòng nhập mã quầy, tên quầy, địa chỉ và ít nhất 1 khung giờ ca.');
+      }
+
+      const kioskId = `ksk_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+      const managerUids = resolveKioskScopedManagerUids(kioskId);
+      const viewerUids = resolveKioskScopedViewerUids(kioskId);
+
+      try {
+        await setDoc(doc(db, 'takeawayKiosks', kioskId), {
+          id: kioskId,
+          code,
+          name,
+          address,
+          lat,
+          lng,
+          mapsUrl,
+          radiusMeters,
+          checkInNotice,
+          shiftTemplates,
+          isActive: payload.isActive !== false,
+          createdBy: currentUser.id,
+          createdByUid: firebaseUser.uid,
+          managerUids,
+          viewerUids,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        pushToast({
+          title: 'Đã tạo quầy takeaway mới',
+          message: `${code} — ${name} đã sẵn sàng xếp ca & chấm công GPS.`,
+          tone: 'success',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `takeawayKiosks/${kioskId}`);
+      }
+    },
+    [
+      firebaseUser,
+      currentUser,
+      sessionCapabilities.canManageTakeawayChain,
+      resolveKioskScopedManagerUids,
+      resolveKioskScopedViewerUids,
+      pushToast,
+    ]
+  );
+
+  const updateKiosk = useCallback(
+    async (id: string, payload: TakeawayKioskPayloadInput) => {
+      if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      assertValidId(id, 'ID quầy');
+      const isChainOp = sessionCapabilities.canManageTakeawayChain;
+      const isAssignedStoreMgr =
+        sessionCapabilities.role === 'store_manager' &&
+        sessionCapabilities.assignedKioskIds.includes(id);
+      if (!isChainOp && !isAssignedStoreMgr) {
+        throw new Error('Bạn không có quyền chỉnh sửa cấu hình quầy này.');
+      }
+
+      const code = clampString(payload.code, 40).toUpperCase();
+      const name = clampString(payload.name, 160);
+      const address = clampString(payload.address, 400);
+      const lat = clampCoord(payload.lat, -90, 90);
+      const lng = clampCoord(payload.lng, -180, 180);
+      const safeInputMapsUrl = sanitizeSafeHttpUrl(payload.mapsUrl, 1000);
+      const mapsUrl =
+        safeInputMapsUrl ||
+        (lat !== null && lng !== null ? `https://www.google.com/maps/search/?api=1&query=${lat},${lng}` : '');
+      const radiusMeters = clampRadiusMeters(payload.radiusMeters);
+      const checkInNotice = clampString(payload.checkInNotice, 1500);
+      const shiftTemplates = sanitizeShiftTemplates(payload.shiftTemplates);
+
+      if (!code || !name || !address || shiftTemplates.length === 0) {
+        throw new Error('Vui lòng nhập đầy đủ thông tin quầy và ít nhất 1 khung giờ ca.');
+      }
+
+      try {
+        await updateDoc(doc(db, 'takeawayKiosks', id), {
+          code,
+          name,
+          address,
+          lat,
+          lng,
+          mapsUrl,
+          radiusMeters,
+          checkInNotice,
+          shiftTemplates,
+          isActive: payload.isActive !== false,
+          ...(isChainOp
+            ? {
+                managerUids: resolveKioskScopedManagerUids(id),
+                viewerUids: resolveKioskScopedViewerUids(id),
+              }
+            : {}),
+          updatedAt: serverTimestamp(),
+        });
+        pushToast({
+          title: 'Đã cập nhật quầy takeaway',
+          message: `Cấu hình điểm bán ${name} (${radiusMeters}m) đã được lưu.`,
+          tone: 'success',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `takeawayKiosks/${id}`);
+      }
+    },
+    [
+      firebaseUser,
+      currentUser,
+      sessionCapabilities.canManageTakeawayChain,
+      sessionCapabilities.role,
+      sessionCapabilities.assignedKioskIds,
+      resolveKioskScopedManagerUids,
+      resolveKioskScopedViewerUids,
+      pushToast,
+    ]
+  );
+
+  const toggleKioskActive = useCallback(
+    async (id: string, isActive: boolean) => {
+      assertValidId(id, 'ID quầy');
+      const isChainOp = sessionCapabilities.canManageTakeawayChain;
+      const isAssignedStoreMgr =
+        sessionCapabilities.role === 'store_manager' &&
+        sessionCapabilities.assignedKioskIds.includes(id);
+      if (!isChainOp && !isAssignedStoreMgr) {
+        throw new Error('Bạn không có quyền thay đổi trạng thái quầy này.');
+      }
+      try {
+        await updateDoc(doc(db, 'takeawayKiosks', id), {
+          isActive,
+          updatedAt: serverTimestamp(),
+        });
+        pushToast({
+          title: isActive ? 'Đã mở hoạt động quầy' : 'Đã tạm ngưng quầy',
+          message: isActive ? 'Nhân sự có thể được xếp ca tại quầy này.' : 'Quầy đã chuyển sang trạng thái tạm ngưng.',
+          tone: 'info',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `takeawayKiosks/${id}`);
+      }
+    },
+    [
+      sessionCapabilities.canManageTakeawayChain,
+      sessionCapabilities.role,
+      sessionCapabilities.assignedKioskIds,
+      pushToast,
+    ]
+  );
+
+  const createKioskShifts = useCallback(
+    async (payload: KioskShiftPayloadInput) => {
+      if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      assertValidId(payload.kioskId, 'ID quầy');
+      const isChainOp = sessionCapabilities.canManageTakeawayChain;
+      const isAssignedStoreMgr =
+        sessionCapabilities.role === 'store_manager' &&
+        sessionCapabilities.assignedKioskIds.includes(payload.kioskId);
+      if (!isChainOp && !isAssignedStoreMgr) {
+        throw new Error('Bạn không có quyền xếp ca cho quầy takeaway này.');
+      }
+
+      const kiosk = takeawayKiosks.find((k) => k.id === payload.kioskId);
+      if (!kiosk) throw new Error('Không tìm thấy thông tin quầy takeaway.');
+      const template = kiosk.shiftTemplates.find((t) => t.id === payload.shiftTemplateId);
+      if (!template) throw new Error('Vui lòng chọn khung giờ ca hợp lệ của quầy.');
+
+      const userIds = Array.from(new Set(payload.userIds.filter(Boolean)));
+      const workDates = Array.from(new Set(payload.workDates.map((d) => validateDateYMD(d)))).sort();
+      const notes = clampString(payload.notes, 500);
+      if (userIds.length === 0 || workDates.length === 0) {
+        throw new Error('Vui lòng chọn ít nhất 1 nhân sự và 1 ngày làm việc.');
+      }
+
+      const staffLookup = new Map(staffProfilesRaw.map((u) => [u.id, u]));
+      const managerUids = resolveKioskScopedManagerUids(kiosk.id);
+      const ops: Array<(batch: WriteBatch) => void> = [];
+      const userDatesNotif = new Map<string, string[]>();
+
+      for (const userId of userIds) {
+        const staff = staffLookup.get(userId);
+        if (!staff) continue;
+        for (const workDate of workDates) {
+          const alreadyExists = kioskShifts.some(
+            (s) =>
+              s.status === 'scheduled' &&
+              s.kioskId === kiosk.id &&
+              s.userId === userId &&
+              s.workDate === workDate &&
+              s.shiftTemplateId === template.id
+          );
+          if (alreadyExists) continue;
+
+          const shiftId = `ksh_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+          ops.push((batch) =>
+            batch.set(doc(db, 'kioskShifts', shiftId), {
+              id: shiftId,
+              kioskId: kiosk.id,
+              userId,
+              assigneeUid: staff.linkedUid || '',
+              workDate,
+              shiftTemplateId: template.id,
+              shiftName: template.name,
+              startTime: template.startTime,
+              endTime: template.endTime,
+              earlyCheckInMinutes: template.earlyCheckInMinutes,
+              lateGraceMinutes: template.lateGraceMinutes,
+              status: 'scheduled',
+              notes,
+              createdBy: currentUser.id,
+              createdByUid: firebaseUser.uid,
+              managerUids,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+          const dates = userDatesNotif.get(userId) || [];
+          dates.push(workDate);
+          userDatesNotif.set(userId, dates);
+        }
+      }
+
+      if (ops.length === 0) {
+        pushToast({
+          title: 'Không có ca mới nào được thêm',
+          message: 'Nhân sự đã được xếp đúng ca và ngày này trước đó.',
+          tone: 'info',
+        });
+        return;
+      }
+
+      const pushPayloads: Array<{ userId: string; title: string; body: string }> = [];
+      for (const [recipientId, dates] of userDatesNotif.entries()) {
+        const staff = staffLookup.get(recipientId);
+        const dateListText = dates.map((d) => formatDisplayDate(d)).join(', ');
+        const title = clampString(`Ca Takeaway mới: ${kiosk.name}`, 200);
+        const body = clampString(
+          `Bạn được xếp ${template.name} (${template.startTime}–${template.endTime}) tại ${kiosk.name} (${dates.length} ngày: ${dateListText}).`,
+          1000
+        );
+        const notifId = `ntf_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+        ops.push((batch) =>
+          batch.set(doc(db, 'notifications', notifId), {
+            id: notifId,
+            recipientUserId: recipientId,
+            recipientUid: staff?.linkedUid || '',
+            actorUserId: currentUser.id,
+            actorUid: firebaseUser.uid,
+            openingId: '',
+            kioskId: kiosk.id,
+            type: 'kiosk_shift_assigned',
+            title,
+            message: body,
+            requiresConfirmation: false,
+            isRead: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+        pushPayloads.push({ userId: recipientId, title, body });
+      }
+
+      try {
+        await commitInChunks(ops);
+        for (const p of pushPayloads) {
+          dispatchPush([p.userId], p.title, p.body, undefined, false, kiosk.id);
+        }
+        pushToast({
+          title: 'Đã xếp ca quầy takeaway',
+          message: `Đã phân công ${ops.length - userDatesNotif.size} ca làm tại ${kiosk.name}.`,
+          tone: 'success',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `kioskShifts/${kiosk.id}`);
+      }
+    },
+    [
+      firebaseUser,
+      currentUser,
+      sessionCapabilities.canManageTakeawayChain,
+      sessionCapabilities.role,
+      sessionCapabilities.assignedKioskIds,
+      takeawayKiosks,
+      staffProfilesRaw,
+      kioskShifts,
+      resolveKioskScopedManagerUids,
+      dispatchPush,
+      pushToast,
+    ]
+  );
+
+  const deleteKioskShift = useCallback(
+    async (shiftId: string) => {
+      assertValidId(shiftId, 'ID ca làm');
+      const existing = kioskShifts.find((s) => s.id === shiftId);
+      if (!existing) throw new Error('Không tìm thấy ca làm cần xóa.');
+      const isChainOp = sessionCapabilities.canManageTakeawayChain;
+      const isAssignedStoreMgr =
+        sessionCapabilities.role === 'store_manager' &&
+        sessionCapabilities.assignedKioskIds.includes(existing.kioskId);
+      if (!isChainOp && !isAssignedStoreMgr) {
+        throw new Error('Bạn không có quyền xóa ca tại quầy này.');
+      }
+      try {
+        await deleteDoc(doc(db, 'kioskShifts', shiftId));
+        pushToast({
+          title: 'Đã xóa ca làm',
+          message: `${existing.shiftName} ngày ${formatDisplayDate(existing.workDate)} đã được gỡ khỏi lịch.`,
+          tone: 'info',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `kioskShifts/${shiftId}`);
+      }
+    },
+    [
+      kioskShifts,
+      sessionCapabilities.canManageTakeawayChain,
+      sessionCapabilities.role,
+      sessionCapabilities.assignedKioskIds,
+      pushToast,
+    ]
+  );
+
+  const checkInKioskShift = useCallback(
+    async (input: {
+      shiftId: string;
+      kioskId: string;
+      noticeAcknowledged: boolean;
+      lat: number | null;
+      lng: number | null;
+      note?: string;
+    }) => {
+      if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      assertValidId(input.shiftId, 'ID ca làm');
+      assertValidId(input.kioskId, 'ID quầy');
+      if (!input.noticeAcknowledged) {
+        throw new Error('Vui lòng xác nhận đã đọc lưu ý điểm bán trước khi Check-in.');
+      }
+
+      const shift = kioskShifts.find((s) => s.id === input.shiftId);
+      if (!shift || shift.status !== 'scheduled') {
+        throw new Error('Không tìm thấy ca làm đang hoạt động.');
+      }
+      if (shift.userId !== currentUser.id) {
+        throw new Error('Bạn chỉ có thể chấm công cho ca làm của chính mình.');
+      }
+      if (kioskAttendances.some((a) => a.shiftId === shift.id)) {
+        throw new Error('Ca làm này đã được Check-in trước đó.');
+      }
+
+      const kiosk = takeawayKiosks.find((k) => k.id === input.kioskId);
+      if (!kiosk) throw new Error('Không tìm thấy thông tin quầy takeaway.');
+
+      const userLat = clampCoord(input.lat, -90, 90);
+      const userLng = clampCoord(input.lng, -180, 180);
+      const gpsEval = evaluateGpsRadius({
+        kioskLat: kiosk.lat,
+        kioskLng: kiosk.lng,
+        radiusMeters: kiosk.radiusMeters,
+        userLat,
+        userLng,
+      });
+      const timing = evaluateCheckInTiming({
+        workDate: shift.workDate,
+        startTime: shift.startTime,
+        earlyCheckInMinutes: shift.earlyCheckInMinutes,
+        lateGraceMinutes: shift.lateGraceMinutes,
+      });
+
+      const attendanceId = `att_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+      const managerUids = resolveKioskScopedManagerUids(kiosk.id);
+      const boundedDistance =
+        gpsEval.distanceMeters !== null
+          ? Math.min(10_000_000, Math.max(0, Math.round(gpsEval.distanceMeters)))
+          : null;
+
+      try {
+        await setDoc(doc(db, 'kioskAttendances', attendanceId), {
+          id: attendanceId,
+          shiftId: shift.id,
+          kioskId: kiosk.id,
+          userId: currentUser.id,
+          userUid: firebaseUser.uid,
+          workDate: shift.workDate,
+          shiftName: shift.shiftName,
+          expectedStartTime: shift.startTime,
+          expectedEndTime: shift.endTime,
+          checkInAt: serverTimestamp(),
+          checkInLat: userLat,
+          checkInLng: userLng,
+          checkInDistanceMeters: boundedDistance,
+          checkInGpsWarning: gpsEval.gpsWarning,
+          checkInStatus: timing.status,
+          checkInNote: clampString(input.note || '', 300),
+          noticeAcknowledged: true,
+          checkOutAt: null,
+          checkOutLat: null,
+          checkOutLng: null,
+          checkOutDistanceMeters: null,
+          checkOutGpsWarning: false,
+          checkOutStatus: null,
+          checkOutNote: '',
+          managerUids,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        pushToast({
+          title: gpsEval.gpsWarning ? 'Check-in thành công (có cảnh báo GPS)' : 'Check-in thành công',
+          message: `${kiosk.name} · ${timing.label}${
+            boundedDistance !== null ? ` · Cách quầy ${boundedDistance}m` : ''
+          }`,
+          tone: gpsEval.gpsWarning ? 'warning' : 'success',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `kioskAttendances/${attendanceId}`);
+      }
+    },
+    [
+      firebaseUser,
+      currentUser,
+      kioskShifts,
+      kioskAttendances,
+      takeawayKiosks,
+      resolveKioskScopedManagerUids,
+      pushToast,
+    ]
+  );
+
+  const checkOutKioskShift = useCallback(
+    async (input: {
+      attendanceId: string;
+      kioskId: string;
+      lat: number | null;
+      lng: number | null;
+      note?: string;
+    }) => {
+      if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      assertValidId(input.attendanceId, 'ID chấm công');
+      assertValidId(input.kioskId, 'ID quầy');
+
+      const att = kioskAttendances.find((a) => a.id === input.attendanceId);
+      if (!att) throw new Error('Không tìm thấy bản ghi Check-in.');
+      if (att.checkOutAt) throw new Error('Ca làm này đã Check-out rồi.');
+
+      const kiosk = takeawayKiosks.find((k) => k.id === input.kioskId);
+      if (!kiosk) throw new Error('Không tìm thấy thông tin quầy takeaway.');
+
+      const userLat = clampCoord(input.lat, -90, 90);
+      const userLng = clampCoord(input.lng, -180, 180);
+      const gpsEval = evaluateGpsRadius({
+        kioskLat: kiosk.lat,
+        kioskLng: kiosk.lng,
+        radiusMeters: kiosk.radiusMeters,
+        userLat,
+        userLng,
+      });
+      const timing = evaluateCheckOutTiming({
+        workDate: att.workDate,
+        startTime: att.expectedStartTime,
+        endTime: att.expectedEndTime,
+      });
+      const boundedDistance =
+        gpsEval.distanceMeters !== null
+          ? Math.min(10_000_000, Math.max(0, Math.round(gpsEval.distanceMeters)))
+          : null;
+
+      try {
+        await updateDoc(doc(db, 'kioskAttendances', att.id), {
+          checkOutAt: serverTimestamp(),
+          checkOutLat: userLat,
+          checkOutLng: userLng,
+          checkOutDistanceMeters: boundedDistance,
+          checkOutGpsWarning: gpsEval.gpsWarning,
+          checkOutStatus: timing.status,
+          checkOutNote: clampString(input.note || '', 300),
+          updatedAt: serverTimestamp(),
+        });
+        pushToast({
+          title: gpsEval.gpsWarning ? 'Check-out thành công (cảnh báo GPS)' : 'Check-out thành công',
+          message: `${kiosk.name} · ${timing.label}${
+            boundedDistance !== null ? ` · Cách quầy ${boundedDistance}m` : ''
+          }`,
+          tone: gpsEval.gpsWarning ? 'warning' : 'success',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `kioskAttendances/${att.id}`);
+      }
+    },
+    [firebaseUser, currentUser, kioskAttendances, takeawayKiosks, pushToast]
+  );
+
+  const createKioskFeedback = useCallback(
+    async (payload: KioskFeedbackPayloadInput) => {
+      if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      assertValidId(payload.kioskId, 'ID quầy');
+      const kiosk = takeawayKiosks.find((k) => k.id === payload.kioskId);
+      if (!kiosk) throw new Error('Không tìm thấy thông tin quầy takeaway.');
+
+      const workDate = validateDateYMD(payload.workDate, 'Ngày phản hồi');
+      const category: KioskFeedbackCategory = VALID_FEEDBACK_CATEGORIES.includes(payload.category)
+        ? payload.category
+        : 'other';
+      const priority: KioskFeedbackPriority = VALID_FEEDBACK_PRIORITIES.includes(payload.priority)
+        ? payload.priority
+        : 'medium';
+      const title = clampString(payload.title, 160);
+      const description = clampString(payload.description, 2000);
+      if (!title || !description) {
+        throw new Error('Vui lòng nhập tiêu đề và mô tả chi tiết phản hồi.');
+      }
+
+      const feedbackId = `fbk_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+      const managerUids = resolveKioskScopedManagerUids(kiosk.id);
+
+      const scopedManagers = staffProfilesRaw.filter(
+        (p) =>
+          p.isActive &&
+          p.id !== currentUser.id &&
+          (isChainOperatorRole(p.role) ||
+            (p.role === 'store_manager' && p.assignedKioskIds.includes(kiosk.id)))
+      );
+
+      const notifTitle = clampString(`Phản hồi điểm bán: ${kiosk.name}`, 200);
+      const notifMsg = clampString(`${currentUser.internalName}: ${title}`, 1000);
+
+      try {
+        const ops: Array<(batch: WriteBatch) => void> = [
+          (batch) =>
+            batch.set(doc(db, 'kioskFeedbacks', feedbackId), {
+              id: feedbackId,
+              kioskId: kiosk.id,
+              userId: currentUser.id,
+              authorUid: firebaseUser.uid,
+              workDate,
+              category,
+              priority,
+              title,
+              description,
+              status: 'open',
+              resolutionNote: '',
+              resolvedByUserId: '',
+              managerUids,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }),
+        ];
+
+        for (const mgr of scopedManagers) {
+          const notifId = `ntf_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+          ops.push((batch) =>
+            batch.set(doc(db, 'notifications', notifId), {
+              id: notifId,
+              recipientUserId: mgr.id,
+              recipientUid: mgr.linkedUid || '',
+              actorUserId: currentUser.id,
+              actorUid: firebaseUser.uid,
+              openingId: '',
+              kioskId: kiosk.id,
+              type: 'kiosk_feedback',
+              title: notifTitle,
+              message: notifMsg,
+              requiresConfirmation: false,
+              isRead: false,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+        }
+
+        await commitInChunks(ops);
+        dispatchPush(
+          scopedManagers.map((m) => m.id),
+          notifTitle,
+          notifMsg,
+          undefined,
+          false,
+          kiosk.id
+        );
+        pushToast({
+          title: 'Đã gửi phản hồi điểm bán',
+          message: `Phản hồi tại ${kiosk.name} đã được chuyển tới quản lý phụ trách.`,
+          tone: 'success',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `kioskFeedbacks/${feedbackId}`);
+      }
+    },
+    [
+      firebaseUser,
+      currentUser,
+      takeawayKiosks,
+      staffProfilesRaw,
+      resolveKioskScopedManagerUids,
+      dispatchPush,
+      pushToast,
+    ]
+  );
+
+  const updateKioskFeedbackStatus = useCallback(
+    async (input: { feedbackId: string; status: KioskFeedbackStatus; resolutionNote: string }) => {
+      if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      assertValidId(input.feedbackId, 'ID phản hồi');
+      const existing = kioskFeedbacks.find((f) => f.id === input.feedbackId);
+      if (!existing) throw new Error('Không tìm thấy phản hồi cần cập nhật.');
+
+      const isChainOp = sessionCapabilities.canManageTakeawayChain;
+      const isAssignedStoreMgr =
+        sessionCapabilities.role === 'store_manager' &&
+        sessionCapabilities.assignedKioskIds.includes(existing.kioskId);
+      if (!isChainOp && !isAssignedStoreMgr) {
+        throw new Error('Bạn không có quyền xử lý phản hồi của quầy này.');
+      }
+
+      const nextStatus: KioskFeedbackStatus = VALID_FEEDBACK_STATUSES.includes(input.status)
+        ? input.status
+        : existing.status;
+
+      try {
+        await updateDoc(doc(db, 'kioskFeedbacks', existing.id), {
+          status: nextStatus,
+          resolutionNote: clampString(input.resolutionNote, 1000),
+          resolvedByUserId: currentUser.id,
+          updatedAt: serverTimestamp(),
+        });
+        pushToast({
+          title: 'Đã cập nhật trạng thái phản hồi',
+          message: 'Thông tin xử lý điểm bán đã được lưu lên đám mây.',
+          tone: 'success',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `kioskFeedbacks/${existing.id}`);
+      }
+    },
+    [
+      firebaseUser,
+      currentUser,
+      kioskFeedbacks,
+      sessionCapabilities.canManageTakeawayChain,
+      sessionCapabilities.role,
+      sessionCapabilities.assignedKioskIds,
+      pushToast,
+    ]
   );
 
   const exportBackupJson = useCallback((): BackupPayload => {
     return {
-      version: 2,
+      version: 3,
       exportedAt: new Date().toISOString(),
       users: adminUsers.length > 0 ? adminUsers : publicUsers,
       openings,
       assignments,
       notifications,
       dayOffs,
+      takeawayKiosks,
+      kioskShifts,
+      kioskAttendances,
+      kioskFeedbacks,
     };
-  }, [adminUsers, publicUsers, openings, assignments, notifications, dayOffs]);
+  }, [
+    adminUsers,
+    publicUsers,
+    openings,
+    assignments,
+    notifications,
+    dayOffs,
+    takeawayKiosks,
+    kioskShifts,
+    kioskAttendances,
+    kioskFeedbacks,
+  ]);
 
   const importBackupJson = useCallback(
     async (payload: BackupPayload) => {
@@ -3201,7 +4765,11 @@ export function useRealtimeSync() {
           const prev = existingStaffMap.get(staffId);
           const prevPriv = staffPrivateMap[staffId];
           const linkedUid = prev?.linkedUid || u.linkedUid || '';
-          const role: UserRole = VALID_ROLES.includes(u.role) ? u.role : 'staff';
+          const role: UserRole = normalizeUserRole(u.role as LegacyUserRole);
+          const canScheduleOpenings = resolveCanScheduleOpenings(role, u.canScheduleOpenings);
+          const canGoOpening = resolveCanGoOpening(u.canGoOpening);
+          const assignedKioskIds =
+            role === 'store_manager' ? sanitizeKioskIds(u.assignedKioskIds) : [];
           const isActive = Boolean(u.isActive);
 
           resolvedUidMap.set(staffId, linkedUid);
@@ -3213,6 +4781,9 @@ export function useRealtimeSync() {
                 internalName: clampString(u.internalName || 'Nhân sự', 120),
                 username: validateUsername(u.username || staffId.toLowerCase()),
                 role,
+                canScheduleOpenings,
+                canGoOpening,
+                assignedKioskIds,
                 department: clampString(u.department, 120),
                 isActive,
                 linkedUid,
@@ -3225,6 +4796,9 @@ export function useRealtimeSync() {
                 internalName: clampString(u.internalName || 'Nhân sự', 120),
                 username: validateUsername(u.username || staffId.toLowerCase()),
                 role,
+                canScheduleOpenings,
+                canGoOpening,
+                assignedKioskIds,
                 department: clampString(u.department, 120),
                 isActive,
                 linkedUid,
@@ -3257,6 +4831,10 @@ export function useRealtimeSync() {
               nextRole: role,
               previousIsActive: prev ? prev.isActive : isActive,
               nextIsActive: isActive,
+              previousCanScheduleOpenings: prev?.canScheduleOpenings ?? canScheduleOpenings,
+              nextCanScheduleOpenings: canScheduleOpenings,
+              previousAssignedKioskIds: prev?.assignedKioskIds ?? assignedKioskIds,
+              nextAssignedKioskIds: assignedKioskIds,
             });
 
             const memberSnap = await getDoc(doc(db, 'members', linkedUid)).catch(() => null);
@@ -3271,6 +4849,8 @@ export function useRealtimeSync() {
                   batch.update(doc(db, 'members', linkedUid), {
                     staffId,
                     role,
+                    canScheduleOpenings,
+                    assignedKioskIds,
                     isActive,
                     updatedAt: serverTimestamp(),
                   });
@@ -3279,6 +4859,8 @@ export function useRealtimeSync() {
                     uid: linkedUid,
                     staffId,
                     role,
+                    canScheduleOpenings,
+                    assignedKioskIds,
                     isActive,
                     inviteId: '',
                     createdAt: serverTimestamp(),
@@ -3436,6 +5018,57 @@ export function useRealtimeSync() {
           await commitInChunks(dayOffOps);
         }
 
+        // 5. Upsert takeawayKiosks if included in backup
+        if (Array.isArray(payload.takeawayKiosks) && payload.takeawayKiosks.length > 0) {
+          const existingKioskSet = new Set(takeawayKiosks.map((k) => k.id));
+          const kioskOps: Array<(batch: WriteBatch) => void> = payload.takeawayKiosks.map((k) => {
+            const kioskId = sanitizeId(k.id, 'ksk');
+            const managerUids = resolveKioskScopedManagerUids(kioskId);
+            const viewerUids = resolveKioskScopedViewerUids(kioskId);
+            const templates = sanitizeShiftTemplates(k.shiftTemplates);
+            return (batch) => {
+              if (existingKioskSet.has(kioskId)) {
+                batch.update(doc(db, 'takeawayKiosks', kioskId), {
+                  code: clampString(k.code, 40),
+                  name: clampString(k.name, 160),
+                  address: clampString(k.address, 400),
+                  lat: clampCoord(k.lat, -90, 90),
+                  lng: clampCoord(k.lng, -180, 180),
+                  mapsUrl: sanitizeSafeHttpUrl(k.mapsUrl, 1000),
+                  radiusMeters: clampRadiusMeters(k.radiusMeters),
+                  checkInNotice: clampString(k.checkInNotice, 1500),
+                  shiftTemplates: templates,
+                  isActive: k.isActive !== false,
+                  managerUids,
+                  viewerUids,
+                  updatedAt: serverTimestamp(),
+                });
+              } else {
+                batch.set(doc(db, 'takeawayKiosks', kioskId), {
+                  id: kioskId,
+                  code: clampString(k.code || kioskId, 40),
+                  name: clampString(k.name || 'Quầy Takeaway', 160),
+                  address: clampString(k.address || 'Đang cập nhật', 400),
+                  lat: clampCoord(k.lat, -90, 90),
+                  lng: clampCoord(k.lng, -180, 180),
+                  mapsUrl: sanitizeSafeHttpUrl(k.mapsUrl, 1000),
+                  radiusMeters: clampRadiusMeters(k.radiusMeters),
+                  checkInNotice: clampString(k.checkInNotice, 1500),
+                  shiftTemplates: templates,
+                  isActive: k.isActive !== false,
+                  createdBy: clampString(k.createdBy || currentUser?.id || 'usr_admin_1', 128),
+                  createdByUid: firebaseUser.uid,
+                  managerUids,
+                  viewerUids,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            };
+          });
+          await commitInChunks(kioskOps);
+        }
+
         pushToast({
           title: 'Đã nhập bản sao lưu thành công',
           message: `Đã đồng bộ ${payload.users.length} nhân sự và ${payload.openings.length} sự kiện lên đám mây.`,
@@ -3445,7 +5078,20 @@ export function useRealtimeSync() {
         handleFirestoreError(err, OperationType.WRITE, 'backup/import');
       }
     },
-    [firebaseUser, staffProfilesRaw, staffPrivateMap, openings, assignments, dayOffs, activeTeamUids, currentUser?.id, pushToast]
+    [
+      firebaseUser,
+      staffProfilesRaw,
+      staffPrivateMap,
+      openings,
+      assignments,
+      dayOffs,
+      takeawayKiosks,
+      activeTeamUids,
+      currentUser?.id,
+      resolveKioskScopedManagerUids,
+      resolveKioskScopedViewerUids,
+      pushToast,
+    ]
   );
 
   return {
@@ -3459,6 +5105,10 @@ export function useRealtimeSync() {
     joinRequests,
     currentUser,
     snapshot,
+    takeawayKiosks,
+    kioskShifts,
+    kioskAttendances,
+    kioskFeedbacks,
     isBooting,
     wsConnected,
     toasts,
@@ -3481,6 +5131,7 @@ export function useRealtimeSync() {
     deleteOpening,
     respondAssignment,
     requestConfirmationReminder,
+    sendUpcoming24hReminders,
     markAllNotificationsRead,
     markNotificationRead,
     saveDayOffs,
@@ -3493,6 +5144,15 @@ export function useRealtimeSync() {
     dismissJoinRequest,
     syncTeamUidsEverywhere,
     deleteUser,
+    createKiosk,
+    updateKiosk,
+    toggleKioskActive,
+    createKioskShifts,
+    deleteKioskShift,
+    checkInKioskShift,
+    checkOutKioskShift,
+    createKioskFeedback,
+    updateKioskFeedbackStatus,
     exportBackupJson,
     importBackupJson,
   };

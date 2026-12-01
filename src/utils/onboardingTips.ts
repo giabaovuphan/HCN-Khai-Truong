@@ -36,9 +36,10 @@ function getDefaultStorage(): StorageLike | null {
 export function resolveOnboardingRoleGroup(capabilities: {
   canManageSchedule: boolean;
   canManageUsers: boolean;
+  canManageAssignedKiosks?: boolean;
 }): OnboardingRoleGroup {
   if (capabilities.canManageUsers) return 'admin';
-  if (capabilities.canManageSchedule) return 'manager';
+  if (capabilities.canManageSchedule || capabilities.canManageAssignedKiosks) return 'manager';
   return 'staff';
 }
 
@@ -231,6 +232,24 @@ const ALL_ONBOARDING_STEPS: OnboardingTipStep[] = [
   },
 ];
 
-export function buildOnboardingStepsForRole(roleGroup: OnboardingRoleGroup): OnboardingTipStep[] {
-  return ALL_ONBOARDING_STEPS.filter((step) => step.roles.includes(roleGroup));
+export function buildOnboardingStepsForRole(
+  roleGroup: OnboardingRoleGroup,
+  canScheduleOpenings: boolean = true
+): OnboardingTipStep[] {
+  return ALL_ONBOARDING_STEPS.filter((step) => {
+    if (!step.roles.includes(roleGroup)) return false;
+    if (roleGroup === 'manager' && !canScheduleOpenings && step.id === 'create-opening') {
+      return false;
+    }
+    return true;
+  }).map((step) => {
+    if (roleGroup === 'manager' && !canScheduleOpenings && step.id === 'welcome-manager') {
+      return {
+        ...step,
+        description:
+          'Với vai trò Quản lý (chế độ xem & lịch off), bạn theo dõi toàn bộ lịch trình của Quản lý và Nhân viên, xem cảnh báo trùng lịch và báo/sửa lịch off hộ nhân viên.',
+      };
+    }
+    return step;
+  });
 }

@@ -1,4 +1,14 @@
-export type UserRole = 'admin' | 'manager' | 'staff';
+export type UserRole =
+  | 'admin'
+  | 'owner'
+  | 'chain_manager'
+  | 'store_manager'
+  | 'staff';
+
+/** Legacy role strings stored in older Firestore docs before v3.0.0 */
+export type LegacyUserRole = UserRole | 'manager';
+
+export type AppWorkspace = 'opening' | 'takeaway';
 
 export type WorkSession = 'morning' | 'afternoon' | 'evening' | 'full_day';
 
@@ -11,7 +21,9 @@ export type NotificationType =
   | 'updated'
   | 'cancelled'
   | 'confirmation_requested'
-  | 'staff_response';
+  | 'staff_response'
+  | 'kiosk_shift_assigned'
+  | 'kiosk_feedback';
 
 export interface RespondAssignmentOptions {
   workDates?: string[];
@@ -23,6 +35,11 @@ export interface UserProfile {
   internalName: string;
   username: string;
   role: UserRole;
+  canScheduleOpenings?: boolean;
+  canGoOpening?: boolean;
+  storeId?: string;
+  assignedStoreIds?: string[];
+  assignedKioskIds?: string[];
   phone: string;
   department: string;
   isActive: boolean;
@@ -33,7 +50,14 @@ export interface UserProfile {
 
 export interface SessionCapabilities {
   isActive: boolean;
+  role: UserRole;
   canManageSchedule: boolean;
+  canScheduleOpenings: boolean;
+  canEditGoOpening?: boolean;
+  canManageTakeawayChain: boolean;
+  canManageAssignedKiosks: boolean;
+  assignedStoreIds?: string[];
+  assignedKioskIds: string[];
   canManageUsers: boolean;
   isBootstrapSession: boolean;
   staffId: string | null;
@@ -82,6 +106,7 @@ export interface AppNotification {
   recipientUserId: string;
   actorUserId: string | null;
   openingId: string | null;
+  kioskId?: string | null;
   type: NotificationType;
   title: string;
   message: string;
@@ -99,6 +124,166 @@ export interface StaffDayOff {
   createdByUserId: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface TakeawayStore {
+  id: string;
+  code: string;
+  name: string;
+  address: string;
+  notes: string;
+  isActive: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TakeawayStorePayloadInput {
+  code: string;
+  name: string;
+  address: string;
+  notes: string;
+  isActive: boolean;
+}
+
+export interface TakeawayShiftTemplate {
+  id: string;
+  name: string;
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  earlyCheckInMinutes: number;
+  lateGraceMinutes: number;
+}
+
+export interface TakeawayKiosk {
+  id: string;
+  storeId?: string;
+  code: string;
+  name: string;
+  address: string;
+  lat: number | null;
+  lng: number | null;
+  mapsUrl: string;
+  radiusMeters: number;
+  checkInNotice: string;
+  shiftTemplates: TakeawayShiftTemplate[];
+  isActive: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TakeawayKioskPayloadInput {
+  storeId?: string;
+  code: string;
+  name: string;
+  address: string;
+  lat: number | null;
+  lng: number | null;
+  mapsUrl: string;
+  radiusMeters: number;
+  checkInNotice: string;
+  shiftTemplates: TakeawayShiftTemplate[];
+  isActive: boolean;
+}
+
+export type KioskShiftStatus = 'scheduled' | 'cancelled';
+
+export interface KioskShift {
+  id: string;
+  kioskId: string;
+  userId: string;
+  workDate: string; // YYYY-MM-DD
+  shiftTemplateId: string;
+  shiftName: string;
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  earlyCheckInMinutes: number;
+  lateGraceMinutes: number;
+  status: KioskShiftStatus;
+  notes: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KioskShiftPayloadInput {
+  kioskId: string;
+  userIds: string[];
+  workDates: string[];
+  shiftTemplateId: string;
+  notes: string;
+}
+
+export type AttendanceCheckStatus =
+  | 'early'
+  | 'on_time'
+  | 'late'
+  | 'completed'
+  | 'early_checkout';
+
+export interface KioskAttendance {
+  id: string;
+  shiftId: string;
+  kioskId: string;
+  userId: string;
+  workDate: string; // YYYY-MM-DD
+  shiftName: string;
+  expectedStartTime: string; // HH:mm
+  expectedEndTime: string; // HH:mm
+  checkInAt: string | null; // ISO timestamp
+  checkInLat: number | null;
+  checkInLng: number | null;
+  checkInDistanceMeters: number | null;
+  checkInGpsWarning: boolean;
+  checkInStatus: 'early' | 'on_time' | 'late' | null;
+  checkInNote: string;
+  noticeAcknowledged: boolean;
+  checkOutAt: string | null; // ISO timestamp
+  checkOutLat: number | null;
+  checkOutLng: number | null;
+  checkOutDistanceMeters: number | null;
+  checkOutGpsWarning: boolean;
+  checkOutStatus: 'completed' | 'early_checkout' | null;
+  checkOutNote: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type KioskFeedbackCategory =
+  | 'location'
+  | 'equipment'
+  | 'customer_sales'
+  | 'security_parking'
+  | 'other';
+
+export type KioskFeedbackPriority = 'low' | 'medium' | 'high';
+
+export type KioskFeedbackStatus = 'open' | 'in_progress' | 'resolved';
+
+export interface KioskFeedback {
+  id: string;
+  kioskId: string;
+  userId: string;
+  workDate: string; // YYYY-MM-DD
+  category: KioskFeedbackCategory;
+  priority: KioskFeedbackPriority;
+  title: string;
+  description: string;
+  status: KioskFeedbackStatus;
+  resolutionNote: string;
+  resolvedByUserId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KioskFeedbackPayloadInput {
+  kioskId: string;
+  workDate: string;
+  category: KioskFeedbackCategory;
+  priority: KioskFeedbackPriority;
+  title: string;
+  description: string;
 }
 
 export interface StaffDayOffPayloadInput {
@@ -124,6 +309,44 @@ export interface UpcomingUserAssignment {
   workDate: string;
   session: WorkSession;
   confirmationStatus: ConfirmationStatus;
+}
+
+export interface Upcoming24hShiftItem {
+  assignmentId: string;
+  workDate: string;
+  session: WorkSession;
+  startMs: number;
+  endMs: number;
+}
+
+export interface Upcoming24hRecipientSummary {
+  user: UserProfile;
+  shifts: Upcoming24hShiftItem[];
+  summaryText: string;
+}
+
+export interface Upcoming24hOpeningReminderGroup {
+  opening: OpeningEvent;
+  earliestStartMs: number;
+  recipients: Upcoming24hRecipientSummary[];
+}
+
+export interface Upcoming24hRemindersSummary {
+  windowStartMs: number;
+  windowEndMs: number;
+  openingGroups: Upcoming24hOpeningReminderGroup[];
+  totalOpenings: number;
+  totalRecipients: number;
+  totalNotifications: number;
+  totalPendingShifts: number;
+}
+
+export interface SendUpcoming24hRemindersResult {
+  notifiedUsersCount: number;
+  openingCount: number;
+  notificationsCreatedCount: number;
+  pushSentCount: number;
+  pushFailedCount: number;
 }
 
 export interface ReminderScheduleSyncItem {
@@ -156,6 +379,11 @@ export interface BackupPayload {
   assignments: Assignment[];
   notifications: AppNotification[];
   dayOffs?: StaffDayOff[];
+  stores?: TakeawayStore[];
+  takeawayKiosks?: TakeawayKiosk[];
+  kioskShifts?: KioskShift[];
+  kioskAttendances?: KioskAttendance[];
+  kioskFeedbacks?: KioskFeedback[];
 }
 
 export interface StaffScheduleEntryInput {

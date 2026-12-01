@@ -24,6 +24,7 @@ import {
   type ExistingScheduleSlot,
   type SubmissionOverlapConflict,
 } from '../utils/scheduleUtils';
+import { filterOpeningEligibleUsers } from '../utils/takeawayUtils';
 import { LocationPicker } from './LocationPicker';
 import { MultiDateSelectInput } from './MultiDateSelectInput';
 import { ClearableInput, ClearableTextarea } from './ClearableFields';
@@ -105,9 +106,9 @@ export const OpeningFormDrawer: React.FC<OpeningFormDrawerProps> = ({
 
   const assignableUsers = useMemo(
     () =>
-      users
-        .filter((u) => u.isActive)
-        .sort((a, b) => a.internalName.localeCompare(b.internalName)),
+      filterOpeningEligibleUsers(users).sort((a, b) =>
+        a.internalName.localeCompare(b.internalName)
+      ),
     [users]
   );
 
@@ -140,7 +141,10 @@ export const OpeningFormDrawer: React.FC<OpeningFormDrawerProps> = ({
       const opAssignments = allAssignmentsRef.current.filter(
         (a) => a.openingId === activeEditing.id
       );
-      const staffIds = Array.from(new Set(opAssignments.map((a) => a.userId)));
+      const eligibleIds = new Set(filterOpeningEligibleUsers(users).map((u) => u.id));
+      const staffIds = Array.from(new Set(opAssignments.map((a) => a.userId))).filter((uid) =>
+        eligibleIds.has(uid)
+      );
       setSelectedStaffIds(staffIds);
 
       const assignedDates = sortUniqueDates(opAssignments.map((a) => a.workDate));

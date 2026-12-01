@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BellRing,
   Calendar as CalendarIcon,
   CalendarOff,
   CalendarRange,
@@ -29,13 +30,14 @@ import type {
   OpeningEvent,
   RespondAssignmentOptions,
   ScheduleConflict,
+  SendUpcoming24hRemindersResult,
   StaffDayOff,
   UserProfile,
 } from '../shared/types';
 import {
   addDays,
   addMonths,
-  buildGanttLanesForUser,
+  collectUpcoming24hPendingReminders,
   computeScheduleOverviewStats,
   confirmationLabel,
   filterScheduleForDisplayAndExport,
@@ -43,12 +45,14 @@ import {
   formatDisplayDate,
   formatFullDisplayDate,
   formatYMD,
+  type GanttBarSegment,
   getGoogleMapsDirectionsUrl,
   getOpeningEffectiveDates,
   getVisibleDatesForScale,
   getWeekdayLabel,
   groupContiguousDateRuns,
   parseYMD,
+  partitionGanttPersonnelRows,
   sessionLabel,
   WEEK_PAN_BEFORE_DAYS,
   WEEK_VISIBLE_DAYS,
@@ -56,12 +60,14 @@ import {
 import { computeVirtualWindow } from '../utils/virtualScroll';
 import { ClearableInput } from './ClearableFields';
 import { DayOffCellModal, type SelectedDayOffCell } from './DayOffCellModal';
+import { UpcomingRemindersModal } from './UpcomingRemindersModal';
 
 const EMPTY_ASSIGNMENTS: Assignment[] = [];
 
 interface GanttTimelineViewProps {
   currentUser: UserProfile;
   canManageSchedule: boolean;
+  canScheduleOpenings?: boolean;
   users: UserProfile[];
   openings: OpeningEvent[];
   assignments: Assignment[];
@@ -70,6 +76,7 @@ interface GanttTimelineViewProps {
   conflictedAssignmentIds: Set<string>;
   onOpenCreate: () => void;
   onOpenDayOff?: () => void;
+  onRemindUpcoming24h?: () => Promise<SendUpcoming24hRemindersResult>;
   onSelectOpening: (opening: OpeningEvent) => void;
   onQuickRespond: (
     openingId: string,
@@ -82,6 +89,7 @@ interface GanttTimelineViewProps {
 export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
   currentUser,
   canManageSchedule,
+  canScheduleOpenings,
   users,
   openings,
   assignments,
@@ -90,15 +98,19 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
   conflictedAssignmentIds,
   onOpenCreate,
   onOpenDayOff,
+  onRemindUpcoming24h,
   onSelectOpening,
   onQuickRespond,
 }) => {
   const [todayYMD, setTodayYMD] = useState<string>(() => formatYMD(new Date()));
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
     const syncToday = () => {
-      const next = formatYMD(new Date());
+      const now = new Date();
+      const next = formatYMD(now);
       setTodayYMD((prev) => (prev === next ? prev : next));
+      setNowMs(now.getTime());
     };
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
@@ -129,6 +141,7 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [weekCenterTick, setWeekCenterTick] = useState(0);
   const [selectedDayOffCell, setSelectedDayOffCell] = useState<SelectedDayOffCell | null>(null);
+  const [reminderModalOpen, setReminderModalOpen] = useState(false);
   const [quickBusyOpeningId, setQuickBusyOpeningId] = useState<string | null>(null);
   const [quickBusyNote, setQuickBusyNote] = useState('');
   const [respondingOpeningId, setRespondingOpeningId] = useState<string | null>(null);
@@ -416,103 +429,66 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
     return map;
   }, [exportAssignments]);
 
-  // Scoped assignment day count per user (matching active filters & search)
-  const systemScheduleDaysByUser = useMemo(() => {
-    const map = new Map<string, Set<string>>();
-    for (const a of exportAssignments) {
-      if (!filteredOpeningIdSet.has(a.openingId)) continue;
-      const set = map.get(a.userId) || new Set<string>();
-      set.add(a.workDate);
-      map.set(a.userId, set);
-    }
-    return map;
-  }, [exportAssignments, filteredOpeningIdSet]);
-
   const personnelRows = useMemo(
     () => exportUsers.filter((u) => u.isActive),
     [exportUsers]
   );
 
-  const { scheduledRows, unscheduledRows } = useMemo(() => {
-    const enriched = personnelRows.map((user) => {
-      const userAsgs = exportAssignmentsByUser.get(user.id) || EMPTY_ASSIGNMENTS;
-      const { bars, laneCount } = buildGanttLanesForUser(
-        user.id,
+  const focusDates = useMemo(() => {
+    if (scaleMode === 'week') {
+      return visibleDates.slice(
+        WEEK_PAN_BEFORE_DAYS,
+        WEEK_PAN_BEFORE_DAYS + WEEK_VISIBLE_DAYS
+      );
+    }
+    return visibleDates;
+  }, [scaleMode, visibleDates]);
+
+  const {
+    scheduledRows,
+    collapsedRows: unscheduledRows,
+    endedScheduleCount,
+    unscheduledOnlyCount,
+  } = useMemo(
+    () =>
+      partitionGanttPersonnelRows({
+        personnelRows,
         visibleDates,
-        userAsgs,
+        focusDates,
+        todayYMD,
+        exportAssignmentsByUser,
         filteredOpenings,
+        filteredOpeningMap,
+        filteredOpeningIdSet,
         conflictedAssignmentIds,
         showCancelled,
-        {
-          dateIndexMap: visibleDateIndexMap,
-          openingMap: filteredOpeningMap,
-          userAssignments: userAsgs,
-        }
-      );
+        currentUserId: currentUser.id,
+        visibleDateIndexMap,
+        visibleDateSet,
+      }),
+    [
+      personnelRows,
+      visibleDates,
+      focusDates,
+      todayYMD,
+      exportAssignmentsByUser,
+      filteredOpenings,
+      filteredOpeningMap,
+      filteredOpeningIdSet,
+      conflictedAssignmentIds,
+      showCancelled,
+      currentUser.id,
+      visibleDateIndexMap,
+      visibleDateSet,
+    ]
+  );
 
-      const winDays = new Set<string>();
-      for (const a of userAsgs) {
-        if (visibleDateSet.has(a.workDate) && filteredOpeningIdSet.has(a.openingId)) {
-          winDays.add(a.workDate);
-        }
-      }
-      const windowDaysCount = winDays.size;
-
-      const systemDaysCount = systemScheduleDaysByUser.get(user.id)?.size || 0;
-
-      return {
-        user,
-        bars,
-        laneCount,
-        windowDaysCount,
-        systemDaysCount,
-      };
-    });
-
-    const scheduled = enriched
-      .filter((row) => row.systemDaysCount > 0)
-      .sort((a, b) => {
-        // 1. People with schedules inside current Tuần/Tháng window come first
-        const aHasWin = a.windowDaysCount > 0 ? 1 : 0;
-        const bHasWin = b.windowDaysCount > 0 ? 1 : 0;
-        if (aHasWin !== bHasWin) return bHasWin - aHasWin;
-        // 2. Current user prioritized within group
-        if (a.user.id === currentUser.id) return -1;
-        if (b.user.id === currentUser.id) return 1;
-        // 3. More working days in window first, then department & name
-        if (a.windowDaysCount !== b.windowDaysCount) return b.windowDaysCount - a.windowDaysCount;
-        return (
-          (a.user.department || '').localeCompare(b.user.department || '') ||
-          a.user.internalName.localeCompare(b.user.internalName)
-        );
-      });
-
-    const unscheduled = enriched
-      .filter((row) => row.systemDaysCount === 0)
-      .sort((a, b) => {
-        if (a.user.id === currentUser.id) return -1;
-        if (b.user.id === currentUser.id) return 1;
-        return (
-          (a.user.department || '').localeCompare(b.user.department || '') ||
-          a.user.internalName.localeCompare(b.user.internalName)
-        );
-      });
-
-    return { scheduledRows: scheduled, unscheduledRows: unscheduled };
-  }, [
-    personnelRows,
-    visibleDates,
-    visibleDateIndexMap,
-    exportAssignmentsByUser,
-    filteredOpenings,
-    filteredOpeningMap,
-    filteredOpeningIdSet,
-    conflictedAssignmentIds,
-    showCancelled,
-    visibleDateSet,
-    systemScheduleDaysByUser,
-    currentUser.id,
-  ]);
+  const collapsedHeaderLabel =
+    endedScheduleCount > 0 && unscheduledOnlyCount > 0
+      ? 'Nhân sự chưa có hoặc đã hết lịch trình'
+      : endedScheduleCount > 0
+      ? 'Nhân sự đã hết lịch trình khai trương'
+      : 'Nhân sự chưa có lịch trình trên hệ thống';
 
   const shouldShowUnscheduled = isUnscheduledExpanded || searchQuery.trim().length > 0;
 
@@ -600,7 +576,23 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
 
   const activeFilterCount = (onlyMySchedule ? 1 : 0) + (showCancelled ? 1 : 0);
 
-  const isManagerOrAdmin = canManageSchedule;
+  const canCreateOpenings = canScheduleOpenings ?? canManageSchedule;
+
+  const upcoming24hSummary = useMemo(() => {
+    if (!canCreateOpenings) return null;
+    return collectUpcoming24hPendingReminders({
+      openings,
+      assignments,
+      users,
+      now: new Date(nowMs),
+    });
+  }, [canCreateOpenings, openings, assignments, users, nowMs]);
+
+  useEffect(() => {
+    if (reminderModalOpen && !canCreateOpenings) {
+      setReminderModalOpen(false);
+    }
+  }, [reminderModalOpen, canCreateOpenings]);
 
   const summaryStats = useMemo(
     () =>
@@ -654,7 +646,7 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
           items.push({
             kind: 'unscheduled',
             key: `unsched_${row.user.id}`,
-            height: 42,
+            height: row.bars.length > 0 ? Math.max(48, row.laneCount * laneHeight + 8) : 42,
             row,
           });
         }
@@ -751,6 +743,69 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
     } finally {
       setExportingExcel(false);
     }
+  }
+
+  function renderGanttBar(bar: GanttBarSegment) {
+    const pad = 3;
+    const leftPx = bar.startIndex * dayColWidth + pad;
+    const widthPx = Math.max(
+      dayColWidth - pad * 2,
+      bar.spanCols * dayColWidth - pad * 2
+    );
+    const topPx = bar.laneIndex * laneHeight + 4;
+    const barHeight = laneHeight - 8;
+    const isCancelled = bar.opening.status === 'cancelled';
+
+    let barColors =
+      'bg-amber-50 dark:bg-amber-950/55 border-amber-300 dark:border-amber-500/50 text-amber-950 dark:text-amber-100 hover:border-amber-400';
+    if (isCancelled) {
+      barColors =
+        'bg-zinc-100 dark:bg-zinc-800 border-zinc-300 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 line-through opacity-75';
+    } else if (bar.hasConflict) {
+      barColors =
+        'bg-red-50 dark:bg-red-950/70 border-2 border-red-600 dark:border-red-500 text-red-950 dark:text-red-100 shadow-sm';
+    } else if (bar.aggregateStatus === 'confirmed') {
+      barColors =
+        'bg-emerald-50 dark:bg-emerald-950/55 border-emerald-300 dark:border-emerald-500/50 text-emerald-950 dark:text-emerald-100 hover:border-emerald-400';
+    } else if (bar.aggregateStatus === 'busy') {
+      barColors =
+        'bg-zinc-100 dark:bg-zinc-800 border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300';
+    }
+
+    return (
+      <button
+        key={bar.key}
+        type="button"
+        onClick={() => onSelectOpening(bar.opening)}
+        style={{
+          left: `${leftPx}px`,
+          width: `${widthPx}px`,
+          top: `${topPx}px`,
+          height: `${barHeight}px`,
+        }}
+        title={`${bar.opening.customerName} - ${bar.opening.locationName} (${bar.totalDaysAtLocation} ngày · ${bar.sessionsSummary})`}
+        className={`absolute rounded-lg border text-left transition-all flex flex-col justify-center overflow-hidden cursor-pointer px-2 py-0.5 ${barColors}`}
+      >
+        <div className="flex items-center justify-between gap-1">
+          <span className="text-[11px] font-semibold truncate leading-tight">
+            {bar.opening.customerName} - {bar.opening.locationName}
+          </span>
+          {bar.hasConflict ? (
+            <AlertTriangle className="w-3 h-3 text-red-600 dark:text-red-400 shrink-0" />
+          ) : bar.aggregateStatus === 'confirmed' ? (
+            <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          ) : bar.aggregateStatus === 'busy' ? (
+            <XCircle className="w-3 h-3 text-zinc-500 dark:text-zinc-400 shrink-0" />
+          ) : (
+            <Clock className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+          )}
+        </div>
+        <div className="text-[10px] opacity-80 truncate font-mono tabular-nums leading-tight mt-0.5">
+          {`${bar.totalDaysAtLocation}n · ${bar.sessionsSummary}`}
+          {bar.hasConflict ? ' · TRÙNG' : ''}
+        </div>
+      </button>
+    );
   }
 
   return (
@@ -977,6 +1032,27 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
               </button>
             )}
 
+            {canCreateOpenings && onRemindUpcoming24h && (
+              <button
+                type="button"
+                data-tour="remind-24h-btn"
+                onClick={() => {
+                  setNowMs(Date.now());
+                  setReminderModalOpen(true);
+                }}
+                title="Nhắc xác nhận các ca khai trương trong 24 giờ tới"
+                className="hidden sm:inline-flex h-9 px-3 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 hover:bg-orange-50 dark:hover:bg-orange-950/35 hover:border-orange-300 dark:hover:border-orange-500/40 text-zinc-800 dark:text-zinc-100 text-xs font-medium rounded-lg items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <BellRing className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
+                <span>Nhắc lịch</span>
+                {upcoming24hSummary && upcoming24hSummary.totalRecipients > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-orange-600 text-white text-[10px] font-mono font-semibold tabular-nums leading-none">
+                    {upcoming24hSummary.totalRecipients}
+                  </span>
+                )}
+              </button>
+            )}
+
             <button
               type="button"
               disabled={exportingExcel}
@@ -1023,6 +1099,27 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
               >
                 <CalendarOff className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                 <span>Lịch off</span>
+              </button>
+            )}
+
+            {canCreateOpenings && onRemindUpcoming24h && (
+              <button
+                type="button"
+                data-tour="remind-24h-btn-mobile"
+                onClick={() => {
+                  setNowMs(Date.now());
+                  setReminderModalOpen(true);
+                }}
+                aria-label="Nhắc lịch trong 24 giờ tới"
+                className="sm:hidden min-h-[44px] h-10 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer touch-manipulation"
+              >
+                <BellRing className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
+                <span>Nhắc lịch</span>
+                {upcoming24hSummary && upcoming24hSummary.totalRecipients > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-orange-600 text-white text-[10px] font-mono font-semibold tabular-nums leading-none">
+                    {upcoming24hSummary.totalRecipients}
+                  </span>
+                )}
               </button>
             )}
 
@@ -1180,7 +1277,11 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
           {personnelRows.length > 0 && scheduledRows.length === 0 && (
             <div className="px-4 py-4 text-center text-xs text-zinc-500 dark:text-zinc-400 bg-zinc-50/40 dark:bg-zinc-950/40 border-b border-zinc-200 dark:border-zinc-800">
               {canManageSchedule
-                ? 'Chưa có nhân sự nào được xếp lịch trên hệ thống. Bạn có thể mở rộng danh sách bên dưới để xem toàn bộ nhân sự.'
+                ? endedScheduleCount > 0
+                  ? 'Không còn nhân sự nào có lịch trình từ hôm nay trở đi. Bạn có thể mở rộng danh sách bên dưới để xem nhân sự đã hết lịch hoặc chưa xếp lịch.'
+                  : 'Chưa có nhân sự nào được xếp lịch trên hệ thống. Bạn có thể mở rộng danh sách bên dưới để xem toàn bộ nhân sự.'
+                : endedScheduleCount > 0
+                ? 'Hiện bạn không còn điểm khai trương nào từ hôm nay trở đi.'
                 : 'Hiện chưa có điểm khai trương nào bạn được phân công.'}
             </div>
           )}
@@ -1273,7 +1374,7 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
                               <div className="flex items-center gap-2 min-w-0">
                                 <Users className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0" />
                                 <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200 truncate">
-                                  Nhân sự chưa có lịch trình trên hệ thống
+                                  {collapsedHeaderLabel}
                                 </span>
                                 <span className="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums shrink-0">
                                   · {unscheduledRows.length} người
@@ -1293,7 +1394,15 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
                       }
 
                       if (item.kind === 'unscheduled') {
-                        const { user } = item.row;
+                        const { user, bars, windowDaysCount, systemDaysCount } = item.row;
+                        const isEndedSchedule = systemDaysCount > 0;
+                        const collapsedSubtitle = isEndedSchedule
+                          ? user.department
+                            ? `${user.department} · Hết lịch (${systemDaysCount}n)`
+                            : `Đã hết lịch (${systemDaysCount}n)`
+                          : user.department
+                          ? `${user.department} · Chưa xếp lịch`
+                          : 'Chưa xếp lịch';
                         return (
                           <div
                             key={item.key}
@@ -1302,18 +1411,29 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
                           >
                             <div
                               style={{ width: `${leftColWidth}px` }}
+                              title={
+                                isEndedSchedule
+                                  ? `${user.internalName} — Đã hết lịch trình (${systemDaysCount} ngày trước đó)`
+                                  : `${user.internalName} — Chưa xếp lịch`
+                              }
                               className="shrink-0 h-full sticky left-0 z-10 bg-zinc-50/95 dark:bg-zinc-900 border-r border-zinc-200 dark:border-zinc-800 flex flex-col justify-center px-2.5 py-1"
                             >
                               <div className="flex items-center justify-between gap-1">
                                 <span className="text-[11px] font-medium text-zinc-700 dark:text-zinc-200 truncate">
                                   {user.internalName}
                                 </span>
-                                <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums shrink-0">
-                                  0n
+                                <span
+                                  className={`text-[10px] font-mono tabular-nums shrink-0 ${
+                                    windowDaysCount > 0
+                                      ? 'text-zinc-500 dark:text-zinc-400 font-semibold'
+                                      : 'text-zinc-400 dark:text-zinc-500'
+                                  }`}
+                                >
+                                  {windowDaysCount}n
                                 </span>
                               </div>
                               <div className="text-[10px] text-zinc-400 dark:text-zinc-500 truncate">
-                                {user.department ? `${user.department} · Chưa xếp lịch` : 'Chưa xếp lịch'}
+                                {collapsedSubtitle}
                               </div>
                             </div>
 
@@ -1368,14 +1488,18 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
                                   </div>
                                 );
                               })}
+
+                              {bars.map((bar) => renderGanttBar(bar))}
                             </div>
                           </div>
                         );
                       }
 
-                      const { user, bars, windowDaysCount, systemDaysCount } = item.row;
+                      const { user, bars, windowDaysCount, upcomingDaysCount, systemDaysCount } = item.row;
                       const rowHeight = item.height;
                       const hasOtherPeriodOnly = windowDaysCount === 0 && systemDaysCount > 0;
+                      const otherPeriodBadge =
+                        upcomingDaysCount > 0 ? `${upcomingDaysCount}n sắp tới` : `${systemDaysCount}n tổng`;
                       return (
                         <div
                           key={item.key}
@@ -1387,7 +1511,9 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
                             style={{ width: `${leftColWidth}px` }}
                             title={
                               hasOtherPeriodOnly
-                                ? `${user.internalName} — Có ${systemDaysCount} ngày lịch ở khung thời gian khác`
+                                ? upcomingDaysCount > 0
+                                  ? `${user.internalName} — Có ${upcomingDaysCount} ngày lịch sắp tới ở khung thời gian khác`
+                                  : `${user.internalName} — Có ${systemDaysCount} ngày lịch ở khung thời gian khác`
                                 : `${user.internalName}${user.department ? ` (${user.department})` : ''}`
                             }
                             className="shrink-0 h-full sticky left-0 z-10 bg-white dark:bg-zinc-900 border-r border-zinc-200 dark:border-zinc-800 flex flex-col justify-center px-2.5 py-1.5"
@@ -1407,7 +1533,7 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
                             <div className="text-[10px] text-zinc-500 dark:text-zinc-400 mt-0.5 flex items-center gap-1 truncate">
                               <span className="truncate">{user.department || 'Nhân sự'}</span>
                               {hasOtherPeriodOnly && (
-                                <span className="text-zinc-400 dark:text-zinc-500 tabular-nums shrink-0">· {systemDaysCount}n tổng</span>
+                                <span className="text-zinc-400 dark:text-zinc-500 tabular-nums shrink-0">· {otherPeriodBadge}</span>
                               )}
                             </div>
                           </div>
@@ -1465,68 +1591,7 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
                               );
                             })}
 
-                            {bars.map((bar) => {
-                              const pad = 3;
-                              const leftPx = bar.startIndex * dayColWidth + pad;
-                              const widthPx = Math.max(
-                                dayColWidth - pad * 2,
-                                bar.spanCols * dayColWidth - pad * 2
-                              );
-                              const topPx = bar.laneIndex * laneHeight + 4;
-                              const barHeight = laneHeight - 8;
-                              const isCancelled = bar.opening.status === 'cancelled';
-
-                              let barColors =
-                                'bg-amber-50 dark:bg-amber-950/55 border-amber-300 dark:border-amber-500/50 text-amber-950 dark:text-amber-100 hover:border-amber-400';
-                              if (isCancelled) {
-                                barColors =
-                                  'bg-zinc-100 dark:bg-zinc-800 border-zinc-300 dark:border-zinc-700 text-zinc-500 dark:text-zinc-400 line-through opacity-75';
-                              } else if (bar.hasConflict) {
-                                barColors =
-                                  'bg-red-50 dark:bg-red-950/70 border-2 border-red-600 dark:border-red-500 text-red-950 dark:text-red-100 shadow-sm';
-                              } else if (bar.aggregateStatus === 'confirmed') {
-                                barColors =
-                                  'bg-emerald-50 dark:bg-emerald-950/55 border-emerald-300 dark:border-emerald-500/50 text-emerald-950 dark:text-emerald-100 hover:border-emerald-400';
-                              } else if (bar.aggregateStatus === 'busy') {
-                                barColors =
-                                  'bg-zinc-100 dark:bg-zinc-800 border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300';
-                              }
-
-                              return (
-                                <button
-                                  key={bar.key}
-                                  type="button"
-                                  onClick={() => onSelectOpening(bar.opening)}
-                                  style={{
-                                    left: `${leftPx}px`,
-                                    width: `${widthPx}px`,
-                                    top: `${topPx}px`,
-                                    height: `${barHeight}px`,
-                                  }}
-                                  title={`${bar.opening.customerName} - ${bar.opening.locationName} (${bar.totalDaysAtLocation} ngày · ${bar.sessionsSummary})`}
-                                  className={`absolute rounded-lg border text-left transition-all flex flex-col justify-center overflow-hidden cursor-pointer px-2 py-0.5 ${barColors}`}
-                                >
-                                  <div className="flex items-center justify-between gap-1">
-                                    <span className="text-[11px] font-semibold truncate leading-tight">
-                                      {bar.opening.customerName} - {bar.opening.locationName}
-                                    </span>
-                                    {bar.hasConflict ? (
-                                      <AlertTriangle className="w-3 h-3 text-red-600 dark:text-red-400 shrink-0" />
-                                    ) : bar.aggregateStatus === 'confirmed' ? (
-                                      <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                                    ) : bar.aggregateStatus === 'busy' ? (
-                                      <XCircle className="w-3 h-3 text-zinc-500 dark:text-zinc-400 shrink-0" />
-                                    ) : (
-                                      <Clock className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-                                    )}
-                                  </div>
-                                  <div className="text-[10px] opacity-80 truncate font-mono tabular-nums leading-tight mt-0.5">
-                                    {`${bar.totalDaysAtLocation}n · ${bar.sessionsSummary}`}
-                                    {bar.hasConflict ? ' · TRÙNG' : ''}
-                                  </div>
-                                </button>
-                              );
-                            })}
+                            {bars.map((bar) => renderGanttBar(bar))}
                           </div>
                         </div>
                       );
@@ -1585,11 +1650,13 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
               <CalendarIcon className="w-8 h-8 text-zinc-300 dark:text-zinc-600 mx-auto mb-3" />
               <div className="text-base font-semibold text-zinc-900 dark:text-zinc-100">Chưa có lịch khai trương nào</div>
               <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">
-                {isManagerOrAdmin
+                {canCreateOpenings
                   ? 'Bắt đầu bằng cách tạo yêu cầu khai trương và phân công nhân sự.'
+                  : canManageSchedule
+                  ? 'Chưa có lịch khai trương nào trên hệ thống.'
                   : 'Khi Quản lý xếp lịch cho bạn, thông tin sẽ tự động đồng bộ tại đây.'}
               </p>
-              {isManagerOrAdmin && (
+              {canCreateOpenings && (
                 <button
                   type="button"
                   onClick={onOpenCreate}
@@ -2042,6 +2109,15 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
           canEdit={canManageSchedule || selectedDayOffCell.user.id === currentUser.id}
           onClose={() => setSelectedDayOffCell(null)}
           onManageDayOff={onOpenDayOff}
+        />
+      )}
+
+      {/* Upcoming 24h Push Reminder Preview Modal */}
+      {reminderModalOpen && canCreateOpenings && onRemindUpcoming24h && upcoming24hSummary && (
+        <UpcomingRemindersModal
+          summary={upcoming24hSummary}
+          onClose={() => setReminderModalOpen(false)}
+          onConfirmSend={onRemindUpcoming24h}
         />
       )}
     </div>

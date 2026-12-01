@@ -7,6 +7,10 @@ import type {
   RespondAssignmentOptions,
   ScheduleConflict,
   StaffDayOff,
+  Upcoming24hOpeningReminderGroup,
+  Upcoming24hRecipientSummary,
+  Upcoming24hRemindersSummary,
+  Upcoming24hShiftItem,
   UpcomingUserAssignment,
   UserProfile,
   UserRole,
@@ -283,9 +287,11 @@ export function getWeekdayLabel(ymd: string): string {
   return WEEKDAY_LABELS[dt.getDay()] || '';
 }
 
-export function roleLabel(role: UserRole): string {
+export function roleLabel(role: UserRole | 'manager' | string): string {
   if (role === 'admin') return 'Quản trị viên';
-  if (role === 'manager') return 'Quản lý';
+  if (role === 'owner') return 'Owner';
+  if (role === 'chain_manager' || role === 'manager') return 'Quản lý chuỗi';
+  if (role === 'store_manager') return 'Quản lý cửa hàng';
   return 'Nhân viên';
 }
 
@@ -1139,6 +1145,164 @@ export function buildGanttLanesForUser(
   return { bars, laneCount: Math.max(1, laneEndCol.length) };
 }
 
+export interface GanttPersonnelRowData {
+  user: UserProfile;
+  bars: GanttBarSegment[];
+  laneCount: number;
+  windowDaysCount: number;
+  focusWindowDaysCount: number;
+  upcomingDaysCount: number;
+  systemDaysCount: number;
+}
+
+export interface GanttPersonnelPartition {
+  scheduledRows: GanttPersonnelRowData[];
+  collapsedRows: GanttPersonnelRowData[];
+  endedScheduleCount: number;
+  unscheduledOnlyCount: number;
+  isStrictlyPastWindow: boolean;
+}
+
+/**
+ * Partitions active personnel rows into:
+ * - `scheduledRows`: staff who still have >= 1 active assignment on or after `todayYMD`
+ *   (or worked inside `focusDates` when explicitly browsing a strictly past week/month).
+ * - `collapsedRows`: staff who have no schedule from `todayYMD` onwards (both ended-schedule
+ *   staff and never-scheduled staff) so they move into the collapsible bottom section.
+ */
+export function partitionGanttPersonnelRows(params: {
+  personnelRows: UserProfile[];
+  visibleDates: string[];
+  focusDates?: string[];
+  todayYMD: string;
+  exportAssignmentsByUser: Map<string, Assignment[]>;
+  filteredOpenings: OpeningEvent[];
+  filteredOpeningMap: Map<string, OpeningEvent>;
+  filteredOpeningIdSet: Set<string>;
+  conflictedAssignmentIds: Set<string>;
+  showCancelled: boolean;
+  currentUserId: string;
+  visibleDateIndexMap?: Map<string, number>;
+  visibleDateSet?: Set<string>;
+}): GanttPersonnelPartition {
+  const {
+    personnelRows,
+    visibleDates,
+    focusDates,
+    todayYMD,
+    exportAssignmentsByUser,
+    filteredOpenings,
+    filteredOpeningMap,
+    filteredOpeningIdSet,
+    conflictedAssignmentIds,
+    showCancelled,
+    currentUserId,
+  } = params;
+
+  const dateIndexMap =
+    params.visibleDateIndexMap || new Map(visibleDates.map((d, idx) => [d, idx]));
+  const dateSet = params.visibleDateSet || new Set(visibleDates);
+  const focusList = focusDates && focusDates.length > 0 ? focusDates : visibleDates;
+  const focusDateSet = new Set(focusList);
+  const isStrictlyPastWindow =
+    focusList.length > 0 && focusList[focusList.length - 1] < todayYMD;
+
+  const scheduledRows: GanttPersonnelRowData[] = [];
+  const collapsedRows: GanttPersonnelRowData[] = [];
+
+  for (const user of personnelRows) {
+    const userAsgs = exportAssignmentsByUser.get(user.id) || [];
+    const { bars, laneCount } = buildGanttLanesForUser(
+      user.id,
+      visibleDates,
+      userAsgs,
+      filteredOpenings,
+      conflictedAssignmentIds,
+      showCancelled,
+      {
+        dateIndexMap,
+        openingMap: filteredOpeningMap,
+        userAssignments: userAsgs,
+      }
+    );
+
+    const winDays = new Set<string>();
+    const focusWinDays = new Set<string>();
+    const upcomingDays = new Set<string>();
+    const systemDays = new Set<string>();
+
+    for (const a of userAsgs) {
+      if (!filteredOpeningIdSet.has(a.openingId)) continue;
+      systemDays.add(a.workDate);
+      if (dateSet.has(a.workDate)) {
+        winDays.add(a.workDate);
+      }
+      if (focusDateSet.has(a.workDate)) {
+        focusWinDays.add(a.workDate);
+      }
+      if (a.workDate >= todayYMD) {
+        upcomingDays.add(a.workDate);
+      }
+    }
+
+    const row: GanttPersonnelRowData = {
+      user,
+      bars,
+      laneCount,
+      windowDaysCount: winDays.size,
+      focusWindowDaysCount: focusWinDays.size,
+      upcomingDaysCount: upcomingDays.size,
+      systemDaysCount: systemDays.size,
+    };
+
+    const showInMainTable =
+      row.upcomingDaysCount > 0 || (isStrictlyPastWindow && row.focusWindowDaysCount > 0);
+
+    if (showInMainTable) {
+      scheduledRows.push(row);
+    } else {
+      collapsedRows.push(row);
+    }
+  }
+
+  scheduledRows.sort((a, b) => {
+    const aHasWin = a.windowDaysCount > 0 ? 1 : 0;
+    const bHasWin = b.windowDaysCount > 0 ? 1 : 0;
+    if (aHasWin !== bHasWin) return bHasWin - aHasWin;
+    if (a.user.id === currentUserId) return -1;
+    if (b.user.id === currentUserId) return 1;
+    if (a.windowDaysCount !== b.windowDaysCount) return b.windowDaysCount - a.windowDaysCount;
+    if (a.upcomingDaysCount !== b.upcomingDaysCount) return b.upcomingDaysCount - a.upcomingDaysCount;
+    return (
+      (a.user.department || '').localeCompare(b.user.department || '') ||
+      a.user.internalName.localeCompare(b.user.internalName)
+    );
+  });
+
+  collapsedRows.sort((a, b) => {
+    if (a.user.id === currentUserId) return -1;
+    if (b.user.id === currentUserId) return 1;
+    const aEnded = a.systemDaysCount > 0 ? 1 : 0;
+    const bEnded = b.systemDaysCount > 0 ? 1 : 0;
+    if (aEnded !== bEnded) return bEnded - aEnded;
+    return (
+      (a.user.department || '').localeCompare(b.user.department || '') ||
+      a.user.internalName.localeCompare(b.user.internalName)
+    );
+  });
+
+  const endedScheduleCount = collapsedRows.filter((r) => r.systemDaysCount > 0).length;
+  const unscheduledOnlyCount = collapsedRows.length - endedScheduleCount;
+
+  return {
+    scheduledRows,
+    collapsedRows,
+    endedScheduleCount,
+    unscheduledOnlyCount,
+    isStrictlyPastWindow,
+  };
+}
+
 export function getGoogleMapsOpenUrl(opening: Pick<OpeningEvent, 'lat' | 'lng' | 'address' | 'mapsUrl'>): string {
   if (opening.lat !== null && opening.lng !== null && Number.isFinite(opening.lat) && Number.isFinite(opening.lng)) {
     return `https://www.google.com/maps/search/?api=1&query=${opening.lat},${opening.lng}`;
@@ -1416,4 +1580,159 @@ export function resolveAssignmentsToRespond(
     nextBusyNote,
   };
 }
+
+const SESSION_TIME_BOUNDS: Record<
+  WorkSession,
+  { startHour: number; startMin: number; endHour: number; endMin: number }
+> = {
+  morning: { startHour: 8, startMin: 0, endHour: 12, endMin: 0 },
+  afternoon: { startHour: 13, startMin: 30, endHour: 17, endMin: 30 },
+  evening: { startHour: 18, startMin: 0, endHour: 22, endMin: 0 },
+  full_day: { startHour: 8, startMin: 0, endHour: 22, endMin: 0 },
+};
+
+export function getSessionWindowBoundsMs(
+  workDate: string,
+  session: WorkSession
+): { startMs: number; endMs: number } | null {
+  if (!YMD_PATTERN.test(workDate)) return null;
+  const spec = SESSION_TIME_BOUNDS[session];
+  if (!spec) return null;
+  const [y, m, d] = workDate.split('-').map(Number);
+  const startDt = new Date(y, m - 1, d, spec.startHour, spec.startMin, 0, 0);
+  const endDt = new Date(y, m - 1, d, spec.endHour, spec.endMin, 0, 0);
+  const startMs = startDt.getTime();
+  const endMs = endDt.getTime();
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return null;
+  return { startMs, endMs };
+}
+
+export function formatUpcomingShiftsBrief(
+  shifts: Array<{ workDate: string; session: WorkSession }>
+): string {
+  const byDate = new Map<string, WorkSession[]>();
+  for (const item of shifts) {
+    if (!YMD_PATTERN.test(item.workDate)) continue;
+    const list = byDate.get(item.workDate) || [];
+    if (!list.includes(item.session)) {
+      list.push(item.session);
+    }
+    byDate.set(item.workDate, list);
+  }
+  return Array.from(byDate.keys())
+    .sort()
+    .map((workDate) => `${formatDisplayDate(workDate)} (${formatSessionsList(byDate.get(workDate)!)})`)
+    .join(', ');
+}
+
+export function collectUpcoming24hPendingReminders(input: {
+  openings: OpeningEvent[];
+  assignments: Assignment[];
+  users: UserProfile[];
+  now?: Date;
+  windowHours?: number;
+}): Upcoming24hRemindersSummary {
+  const nowDate = input.now ?? new Date();
+  const windowHours = input.windowHours ?? 24;
+  const windowStartMs = nowDate.getTime();
+  const windowEndMs = windowStartMs + windowHours * 60 * 60 * 1000;
+
+  const activeOpeningMap = new Map<string, OpeningEvent>();
+  for (const op of input.openings) {
+    if (op.status === 'active') {
+      activeOpeningMap.set(op.id, op);
+    }
+  }
+
+  const activeUserMap = new Map<string, UserProfile>();
+  for (const u of input.users) {
+    if (u.isActive) {
+      activeUserMap.set(u.id, u);
+    }
+  }
+
+  const groupedByOpening = new Map<string, Map<string, Upcoming24hShiftItem[]>>();
+  let totalPendingShifts = 0;
+
+  for (const asg of input.assignments) {
+    if (asg.confirmationStatus !== 'pending') continue;
+    if (!activeOpeningMap.has(asg.openingId)) continue;
+    if (!activeUserMap.has(asg.userId)) continue;
+
+    const bounds = getSessionWindowBoundsMs(asg.workDate, asg.session);
+    if (!bounds) continue;
+    if (bounds.endMs <= windowStartMs || bounds.startMs > windowEndMs) continue;
+
+    let byUser = groupedByOpening.get(asg.openingId);
+    if (!byUser) {
+      byUser = new Map<string, Upcoming24hShiftItem[]>();
+      groupedByOpening.set(asg.openingId, byUser);
+    }
+    const list = byUser.get(asg.userId) || [];
+    list.push({
+      assignmentId: asg.id,
+      workDate: asg.workDate,
+      session: asg.session,
+      startMs: bounds.startMs,
+      endMs: bounds.endMs,
+    });
+    byUser.set(asg.userId, list);
+    totalPendingShifts++;
+  }
+
+  const uniqueRecipientIds = new Set<string>();
+  let totalNotifications = 0;
+  const openingGroups: Upcoming24hOpeningReminderGroup[] = [];
+
+  for (const [openingId, byUser] of groupedByOpening.entries()) {
+    const opening = activeOpeningMap.get(openingId)!;
+    const recipients: Upcoming24hRecipientSummary[] = [];
+    let earliestStartMs = Number.POSITIVE_INFINITY;
+
+    for (const [userId, shifts] of byUser.entries()) {
+      const user = activeUserMap.get(userId)!;
+      const sortedShifts = [...shifts].sort(
+        (a, b) =>
+          a.startMs - b.startMs ||
+          SESSION_ORDER.indexOf(a.session) - SESSION_ORDER.indexOf(b.session)
+      );
+      if (sortedShifts[0] && sortedShifts[0].startMs < earliestStartMs) {
+        earliestStartMs = sortedShifts[0].startMs;
+      }
+      uniqueRecipientIds.add(user.id);
+      totalNotifications++;
+      recipients.push({
+        user,
+        shifts: sortedShifts,
+        summaryText: formatUpcomingShiftsBrief(sortedShifts),
+      });
+    }
+
+    recipients.sort((a, b) => a.user.internalName.localeCompare(b.user.internalName));
+
+    openingGroups.push({
+      opening,
+      earliestStartMs,
+      recipients,
+    });
+  }
+
+  openingGroups.sort(
+    (a, b) =>
+      a.earliestStartMs - b.earliestStartMs ||
+      a.opening.customerName.localeCompare(b.opening.customerName) ||
+      a.opening.locationName.localeCompare(b.opening.locationName)
+  );
+
+  return {
+    windowStartMs,
+    windowEndMs,
+    openingGroups,
+    totalOpenings: openingGroups.length,
+    totalRecipients: uniqueRecipientIds.size,
+    totalNotifications,
+    totalPendingShifts,
+  };
+}
+
 

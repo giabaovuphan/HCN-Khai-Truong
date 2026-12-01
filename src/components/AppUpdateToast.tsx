@@ -1,6 +1,7 @@
 import React from 'react';
 import { RefreshCw } from 'lucide-react';
 import { useAppVersionSync } from '../hooks/useAppVersionSync';
+import { formatAppVersionDisplayTag } from '../shared/appVersion';
 
 export const AppUpdateToast: React.FC = () => {
   const { pendingUpdate, countdown, isApplying, applyUpdate } = useAppVersionSync();
@@ -10,7 +11,9 @@ export const AppUpdateToast: React.FC = () => {
   }
 
   const versionLabel =
-    pendingUpdate.source === 'server' ? pendingUpdate.targetVersion : 'mới nhất';
+    pendingUpdate.source === 'server'
+      ? formatAppVersionDisplayTag(pendingUpdate.targetVersion)
+      : 'mới nhất';
 
   return (
     <div

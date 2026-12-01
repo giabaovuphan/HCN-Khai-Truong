@@ -1,6 +1,6 @@
 /**
- * Security Rules TDD Specification (Dirty Dozen Verification Matrix)
- * Verifies all 12 adversarial payloads against the Eight Pillars in firestore.rules.
+ * Security Rules TDD Specification (Dirty Dozen + Takeaway Verification Matrix)
+ * Verifies adversarial payloads against the Eight Pillars in firestore.rules.
  */
 import type { RulesTestEnvironment } from '@firebase/rules-unit-testing';
 import { assertFails } from '@firebase/rules-unit-testing';
@@ -186,6 +186,76 @@ export async function runDirtyDozenChecks(testEnv: RulesTestEnvironment) {
     updateDoc(doc(staffDb, 'assignments', 'asg_on_cancelled_op'), {
       confirmationStatus: 'confirmed',
       busyNote: '',
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 16. Store Manager Cross-Kiosk Shift Mutation
+  const storeMgrDb = testEnv
+    .authenticatedContext('store_mgr_uid_1', { email: 'storemgr1@example.com', email_verified: true })
+    .firestore();
+  await assertFails(
+    setDoc(doc(storeMgrDb, 'kioskShifts', 'shf_unassigned'), {
+      id: 'shf_unassigned',
+      kioskId: 'ksk_unassigned_2',
+      userId: 'usr_stf_1',
+      assigneeUid: 'staff_uid_1',
+      workDate: '2026-12-01',
+      shiftTemplateId: 'tpl_morning',
+      shiftName: 'Ca Sáng',
+      startTime: '06:30',
+      endTime: '11:30',
+      earlyCheckInMinutes: 30,
+      lateGraceMinutes: 10,
+      status: 'scheduled',
+      notes: '',
+      createdBy: 'usr_store_mgr_1',
+      createdByUid: 'store_mgr_uid_1',
+      managerUids: ['store_mgr_uid_1'],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 17. Proxy Attendance Check-in Spoof without Notice Acknowledgment
+  await assertFails(
+    setDoc(doc(staffDb, 'kioskAttendances', 'att_spoof_1'), {
+      id: 'att_spoof_1',
+      shiftId: 'shf_1',
+      kioskId: 'ksk_1',
+      userId: 'usr_other_staff',
+      userUid: 'staff_uid_1',
+      workDate: '2026-12-01',
+      shiftName: 'Ca Sáng',
+      expectedStartTime: '06:30',
+      expectedEndTime: '11:30',
+      checkInAt: serverTimestamp(),
+      checkInLat: 10.77,
+      checkInLng: 106.7,
+      checkInDistanceMeters: 20,
+      checkInGpsWarning: false,
+      checkInStatus: 'on_time',
+      checkInNote: '',
+      noticeAcknowledged: false,
+      checkOutAt: null,
+      checkOutLat: null,
+      checkOutLng: null,
+      checkOutDistanceMeters: null,
+      checkOutGpsWarning: false,
+      checkOutStatus: null,
+      checkOutNote: '',
+      managerUids: ['mgr_uid_1'],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 18. Staff Self-Resolving Kiosk Feedback
+  await assertFails(
+    updateDoc(doc(staffDb, 'kioskFeedbacks', 'fbk_1'), {
+      status: 'resolved',
+      resolutionNote: 'Self-closed',
+      resolvedByUserId: 'usr_stf_1',
       updatedAt: serverTimestamp(),
     })
   );
