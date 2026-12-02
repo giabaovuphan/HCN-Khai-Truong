@@ -138,8 +138,20 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
 
   const availableFilterStores = useMemo(() => {
     const usedIds = new Set(scopedKiosks.map((k) => k.storeId).filter(Boolean));
-    return stores.filter((s) => sessionCapabilities.canManageTakeawayChain || usedIds.has(s.id));
-  }, [stores, scopedKiosks, sessionCapabilities.canManageTakeawayChain]);
+    const assignedSet = new Set(sessionCapabilities.assignedStoreIds || []);
+    return stores.filter(
+      (s) =>
+        sessionCapabilities.canManageTakeawayChain ||
+        usedIds.has(s.id) ||
+        (sessionCapabilities.role === 'chain_manager' && assignedSet.has(s.id))
+    );
+  }, [
+    stores,
+    scopedKiosks,
+    sessionCapabilities.canManageTakeawayChain,
+    sessionCapabilities.role,
+    sessionCapabilities.assignedStoreIds,
+  ]);
 
   const hasUnassignedScopedKiosks = useMemo(
     () => scopedKiosks.some((k) => !k.storeId || !storeMap.has(k.storeId)),
@@ -234,7 +246,9 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
             </button>
           )}
 
-          {sessionCapabilities.canManageTakeawayChain && (
+          {(sessionCapabilities.canManageTakeawayChain ||
+            (sessionCapabilities.role === 'chain_manager' &&
+              (sessionCapabilities.assignedStoreIds?.length ?? 0) > 0)) && (
             <button
               type="button"
               onClick={() => {
@@ -258,7 +272,9 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
             <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
               Danh sách điểm bán ({filteredKiosks.length})
             </h3>
-            {sessionCapabilities.role === 'store_manager' && (
+            {!sessionCapabilities.canManageTakeawayChain &&
+              (sessionCapabilities.role === 'chain_manager' ||
+                sessionCapabilities.role === 'store_manager') && (
               <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
                 · Cửa hàng & quầy được gán
               </span>
@@ -580,8 +596,19 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
       <KioskFormDrawer
         isOpen={kioskFormOpen}
         editingKiosk={editingKiosk}
-        stores={stores}
-        canEditStore={sessionCapabilities.canManageTakeawayChain}
+        stores={
+          sessionCapabilities.canManageTakeawayChain
+            ? stores
+            : stores.filter(
+                (s) =>
+                  sessionCapabilities.assignedStoreIds?.includes(s.id) ||
+                  editingKiosk?.storeId === s.id
+              )
+        }
+        canEditStore={
+          sessionCapabilities.canManageTakeawayChain ||
+          sessionCapabilities.role === 'chain_manager'
+        }
         apiFetch={apiFetch}
         onClose={() => {
           setKioskFormOpen(false);

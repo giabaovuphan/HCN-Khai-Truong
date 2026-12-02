@@ -13,7 +13,11 @@ import type {
   UserProfile,
   UserRole,
 } from '../shared/types';
-import { isChainOperatorRole, normalizeUserRole } from '../lib/firestoreValidation';
+import {
+  hasGlobalTakeawayAccessRole,
+  normalizeUserRole,
+  resolveEffectiveUserStoreIds,
+} from '../lib/firestoreValidation';
 import { getOpeningEffectiveDates, sessionsOverlap, sessionLabel } from './scheduleUtils';
 
 export function calculateDistanceMeters(
@@ -203,8 +207,8 @@ export function canUserManageKiosk(
   kioskStoreId?: string | undefined
 ): boolean {
   const normalized = normalizeUserRole(role);
-  if (isChainOperatorRole(normalized)) return true;
-  if (normalized === 'store_manager') {
+  if (hasGlobalTakeawayAccessRole(normalized)) return true;
+  if (normalized === 'chain_manager' || normalized === 'store_manager') {
     if (kioskStoreId && Array.isArray(assignedStoreIds) && assignedStoreIds.includes(kioskStoreId)) {
       return true;
     }
@@ -220,8 +224,8 @@ export function filterScopedKiosks(
   assignedStoreIds?: string[] | undefined
 ): TakeawayKiosk[] {
   const normalized = normalizeUserRole(role);
-  if (isChainOperatorRole(normalized)) return kiosks;
-  if (normalized === 'store_manager') {
+  if (hasGlobalTakeawayAccessRole(normalized)) return kiosks;
+  if (normalized === 'chain_manager' || normalized === 'store_manager') {
     const allowedKiosks = new Set(assignedKioskIds || []);
     const allowedStores = new Set(assignedStoreIds || []);
     return kiosks.filter(
@@ -231,6 +235,28 @@ export function filterScopedKiosks(
     );
   }
   return kiosks;
+}
+
+export function filterStaffForKioskShift(params: {
+  users: UserProfile[];
+  kioskStoreId?: string;
+  includeOtherStores?: boolean;
+  retainedUserIds?: string[];
+}): UserProfile[] {
+  const retainedSet = new Set(params.retainedUserIds || []);
+  const activeUsers = params.users.filter((u) => u.isActive || retainedSet.has(u.id));
+  const storeId = String(params.kioskStoreId || '').trim();
+  if (!storeId || params.includeOtherStores) {
+    return activeUsers;
+  }
+  return activeUsers.filter((u) => {
+    if (retainedSet.has(u.id)) return true;
+    const effectiveStores = resolveEffectiveUserStoreIds({
+      assignedStoreIds: u.assignedStoreIds,
+      storeId: u.storeId,
+    });
+    return effectiveStores.includes(storeId);
+  });
 }
 
 export interface StoreKioskGroup {

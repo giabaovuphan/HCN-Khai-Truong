@@ -17,13 +17,19 @@ import type {
   UnitType,
   UserProfile,
 } from '../shared/types';
-import { normalizeUnitType, unitTypeLabel } from '../lib/firestoreValidation';
+import {
+  normalizeUnitType,
+  resolveEffectiveUserStoreIds,
+  unitTypeLabel,
+} from '../lib/firestoreValidation';
 import { ClearableInput, ClearableTextarea } from './ClearableFields';
 
 interface UnitsManagerPanelProps {
   stores: TakeawayStore[];
   kiosks: TakeawayKiosk[];
   users: UserProfile[];
+  canCreateUnit?: boolean;
+  canDeleteUnit?: boolean;
   onCreateStore: (payload: TakeawayStorePayloadInput) => Promise<void>;
   onUpdateStore: (id: string, payload: TakeawayStorePayloadInput) => Promise<void>;
   onToggleStoreActive: (id: string, isActive: boolean) => Promise<void>;
@@ -36,6 +42,8 @@ export const UnitsManagerPanel: React.FC<UnitsManagerPanelProps> = ({
   stores,
   kiosks,
   users,
+  canCreateUnit = true,
+  canDeleteUnit = true,
   onCreateStore,
   onUpdateStore,
   onToggleStoreActive,
@@ -69,8 +77,8 @@ export const UnitsManagerPanel: React.FC<UnitsManagerPanelProps> = ({
   const staffCountByStore = useMemo(() => {
     const map = new Map<string, number>();
     for (const u of users) {
-      if (u.storeId) {
-        map.set(u.storeId, (map.get(u.storeId) || 0) + 1);
+      for (const sid of resolveEffectiveUserStoreIds(u)) {
+        map.set(sid, (map.get(sid) || 0) + 1);
       }
     }
     return map;
@@ -210,14 +218,16 @@ export const UnitsManagerPanel: React.FC<UnitsManagerPanelProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => (showForm && !editingUnitId ? setShowForm(false) : openCreateForm())}
-          className="min-h-[44px] sm:min-h-0 sm:h-10 px-4 bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Thêm Đơn vị</span>
-        </button>
+        {canCreateUnit && (
+          <button
+            type="button"
+            onClick={() => (showForm && !editingUnitId ? setShowForm(false) : openCreateForm())}
+            className="min-h-[44px] sm:min-h-0 sm:h-10 px-4 bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Thêm Đơn vị</span>
+          </button>
+        )}
       </div>
 
       {errorMsg && (
@@ -524,18 +534,20 @@ export const UnitsManagerPanel: React.FC<UnitsManagerPanelProps> = ({
                         <Power className="w-3.5 h-3.5" />
                         <span>{st.isActive ? 'Tắt' : 'Bật'}</span>
                       </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => {
-                          setErrorMsg(null);
-                          setConfirmDeleteId(st.id);
-                        }}
-                        aria-label={`Xóa đơn vị ${st.name}`}
-                        className="min-h-[44px] min-w-[44px] sm:min-h-0 sm:h-9 sm:w-9 rounded-xl border border-red-200 dark:border-red-900/60 hover:bg-red-50 dark:hover:bg-red-950/30 text-red-600 dark:text-red-400 inline-flex items-center justify-center cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {canDeleteUnit && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setErrorMsg(null);
+                            setConfirmDeleteId(st.id);
+                          }}
+                          aria-label={`Xóa đơn vị ${st.name}`}
+                          className="min-h-[44px] min-w-[44px] sm:min-h-0 sm:h-9 sm:w-9 rounded-xl border border-red-200 dark:border-red-900/60 hover:bg-red-50 dark:hover:bg-red-950/30 text-red-600 dark:text-red-400 inline-flex items-center justify-center cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </>
                   )}
                 </div>

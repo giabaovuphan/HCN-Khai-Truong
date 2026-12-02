@@ -152,12 +152,13 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
     shortLabel: 'Nhân viên',
     shortTagline: 'Tham gia điểm khai trương, chấm công GPS tại quầy & báo lịch off cá nhân',
     summary:
-      'Tài khoản tác nghiệp tuyến đầu. Nhân viên xem đúng các lịch trình khai trương và ca Takeaway của mình, xác nhận tham gia hoặc báo bận theo từng ngày, tự đăng ký lịch off, chấm công GPS và gửi phản hồi điểm bán.',
+      'Tài khoản tác nghiệp tuyến đầu. Nhân viên có thể làm việc và được gán cùng lúc tại nhiều Cửa hàng; xem đúng các lịch trình khai trương và ca Takeaway của mình, xác nhận tham gia hoặc báo bận theo từng ngày, tự đăng ký lịch off, chấm công GPS và gửi phản hồi điểm bán.',
     defaultScheduleLabel: 'Tắt mặc định (không xếp lịch khai trương)',
     canGoOpeningPolicy: 'Bật mặc định (Admin / Quản lý chuỗi có thể tắt nếu chỉ làm tại quầy)',
     configAccessLabel: 'Không thấy tab Cấu hình (dùng tab Thông báo để chỉnh giao diện & phân hệ mặc định)',
     canDo: [
       'Xem các điểm khai trương mà mình được phân công và xem danh sách đồng đội đi cùng điểm.',
+      'Có thể thuộc cùng lúc nhiều Cửa hàng — mọi Quản lý phụ trách ít nhất 1 Cửa hàng chung đều có thể xem, xếp ca và quản lý thông tin cơ bản của bạn.',
       'Xác nhận tham gia hoặc Báo bận từng ngày/toàn đợt cho điểm khai trương.',
       'Tự đăng ký, chỉnh sửa và xóa lịch nghỉ (OFF) cá nhân theo từng buổi.',
       'Xem Bản đồ các điểm khai trương sắp tới và Bản đồ quầy Takeaway.',
@@ -200,9 +201,9 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
     role: 'shop_manager',
     title: roleLabel('shop_manager'),
     shortLabel: 'Quản lý quán',
-    shortTagline: 'Quản lý nhân sự thuộc Bộ phận/người tạo cho Khai Trương; không gán quầy Takeaway',
+    shortTagline: 'Chọn nhiều Cửa hàng/Bộ phận quản lý nhân sự Khai Trương; không gán quầy Takeaway',
     summary:
-      'Vai trò quản lý chuyên trách đội ngũ khai trương theo Bộ phận hoặc nhân sự do mình khởi tạo (không gắn phạm vi quầy Takeaway). Có toàn quyền xem lịch trình khai trương, báo lịch off hộ nhân sự và tự khởi tạo/quản lý thông tin cơ bản cho nhân viên của mình trong tab Cấu hình.',
+      'Vai trò quản lý chuyên trách đội ngũ khai trương theo Bộ phận, các Cửa hàng được chọn (đa cửa hàng) hoặc nhân sự do mình khởi tạo (không gắn phạm vi quầy Takeaway). Có toàn quyền xem lịch trình khai trương, báo lịch off hộ nhân sự và tự khởi tạo/quản lý thông tin cơ bản cho nhân viên trùng ít nhất 1 Cửa hàng trong tab Cấu hình.',
     defaultScheduleLabel: 'Tắt mặc định (Admin bật "Cho phép xếp lịch khai trương" khi cần)',
     canGoOpeningPolicy: 'Bật mặc định (chỉ Admin hoặc Quản lý chuỗi được điều chỉnh)',
     configAccessLabel: 'Thấy tab Cấu hình (gồm Người dùng thuộc quyền, Nhật ký của bạn & Thông báo/Giao diện)',
@@ -210,12 +211,12 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
       'Xem toàn bộ lịch trình khai trương trên Gantt, Bản đồ điểm khai trương và danh sách sự kiện.',
       'Đăng ký, chỉnh sửa hoặc xóa lịch off hộ nhân sự khác.',
       'Nếu được Admin bật "Cho phép tạo & xếp lịch khai trương": được tạo/sửa/hủy/khôi phục điểm khai trương, gán nhân sự và bấm Nhắc lịch 24h.',
-      'Mở tab Cấu hình -> Người dùng để tạo mới tài khoản Nhân viên, sửa thông tin cơ bản (tên hiển thị, tên đăng nhập, Bộ phận/Quán) và khóa/mở khóa nhân viên thuộc quyền quản lý của mình (cùng Bộ phận/Đơn vị hoặc do chính mình tạo).',
+      'Mở tab Cấu hình -> Người dùng để chọn nhiều Cửa hàng khi tạo/sửa Nhân viên thuộc quyền (trùng ít nhất 1 Cửa hàng chung, cùng Bộ phận hoặc do chính mình tạo) và khóa/mở khóa tài khoản; các Cửa hàng ngoài phạm vi của nhân viên được giữ nguyên.',
       'Xem Nhật ký thao tác của chính mình và cấu hình thông báo/giao diện cá nhân trong tab Cấu hình.',
     ],
     restrictions: [
-      'Không gắn danh sách Quầy / Cửa hàng Takeaway nên không điều phối mục Quản lý quầy hay xếp ca Takeaway (trừ khi được phân công như nhân sự thường nếu Admin bật Quầy Takeaway).',
-      'Trong Cấu hình -> Người dùng, chỉ nhìn thấy và thao tác được với Nhân viên thuộc Bộ phận của mình hoặc do mình tạo ra — không sửa được quản lý khác, không đổi vai trò, không bật tắt quyền phân hệ hay quyền đi khai trương.',
+      'Không gắn danh sách Quầy Takeaway nên không điều phối mục Quản lý quầy hay xếp ca Takeaway (trừ khi được phân công như nhân sự thường nếu Admin bật Quầy Takeaway).',
+      'Trong Cấu hình -> Người dùng, chỉ nhìn thấy và thao tác được với Nhân viên có ít nhất 1 Cửa hàng chung, cùng Bộ phận hoặc do mình tạo ra — không sửa được quản lý khác, không gỡ Cửa hàng thuộc quản lý khác, không đổi vai trò hay bật tắt phân hệ.',
       'Nhân viên mới tạo chỉ được dùng khi Quản trị viên duyệt gán liên kết tài khoản Google.',
       'Không truy cập mục Đơn vị, Duyệt Google hay Sao lưu JSON toàn hệ thống.',
     ],
@@ -269,22 +270,22 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
     role: 'store_manager',
     title: roleLabel('store_manager'),
     shortLabel: 'QL cửa hàng',
-    shortTagline: 'Quản lý các Quầy thuộc Cửa hàng được gán, xếp ca Takeaway & nhân sự Cửa hàng',
+    shortTagline: 'Quản lý nhiều Cửa hàng được giao, các Quầy trực thuộc & nhân sự trùng Cửa hàng',
     summary:
-      'Quản lý trực tiếp theo phân cấp Cửa hàng → Quầy Takeaway được Admin gán. Có toàn quyền điều phối quầy, xếp ca, kiểm duyệt chấm công GPS và xử lý phản hồi trong phạm vi các Quầy thuộc Cửa hàng của mình; đồng thời quản lý hồ sơ cơ bản cho nhân viên thuộc Cửa hàng đó trong tab Cấu hình.',
+      'Quản lý trực tiếp theo phân cấp đa Cửa hàng → Quầy Takeaway do Admin hoặc Quản lý chuỗi cấp trên phân công. Một Quản lý cửa hàng có thể phụ trách nhiều Cửa hàng; có toàn quyền điều phối quầy, xếp ca, kiểm duyệt chấm công GPS và xử lý phản hồi cho mọi Quầy thuộc các Cửa hàng mình phụ trách, đồng thời quản lý nhân viên có ít nhất 1 Cửa hàng chung.',
     defaultScheduleLabel: 'Tắt mặc định (Admin bật "Cho phép xếp lịch khai trương" khi cần)',
     canGoOpeningPolicy: 'Bật mặc định (chỉ Admin hoặc Quản lý chuỗi được điều chỉnh)',
-    configAccessLabel: 'Thấy tab Cấu hình (Người dùng thuộc Cửa hàng, Nhật ký của bạn & Thông báo/Giao diện)',
+    configAccessLabel: 'Thấy tab Cấu hình (Người dùng trùng Cửa hàng, Nhật ký của bạn & Thông báo/Giao diện)',
     canDo: [
-      'Nếu được cấp phân hệ Quầy Takeaway: quản lý các Quầy thuộc Cửa hàng được gán (tạo/sửa quầy trong Cửa hàng mình, chỉnh tọa độ GPS, bán kính chấm công, Lưu ý điểm bán, khung ca mẫu).',
-      'Xếp ca làm việc theo khung ca từng quầy (tự cảnh báo trùng ca hoặc trùng lịch đi khai trương của nhân sự).',
-      'Theo dõi lịch sử Chấm công GPS (bao gồm cờ cảnh báo ngoài vùng GPS) và xử lý Phản hồi điểm bán cho các Quầy thuộc Cửa hàng mình.',
+      'Nếu được cấp phân hệ Quầy Takeaway: quản lý các Quầy thuộc nhiều Cửa hàng được giao (sửa thông tin quầy, bán kính GPS, Lưu ý điểm bán, khung ca mẫu).',
+      'Xếp ca làm việc theo khung ca từng quầy (mặc định lọc nhân viên thuộc Cửa hàng của quầy kèm tùy chọn mượn nhân sự cửa hàng khác; tự cảnh báo trùng ca hoặc trùng lịch khai trương).',
+      'Theo dõi lịch sử Chấm công GPS (bao gồm cờ cảnh báo ngoài vùng GPS) và xử lý Phản hồi điểm bán cho các Quầy thuộc tập Cửa hàng mình phụ trách.',
       'Trong Khai Trương: xem toàn bộ lịch trình, báo lịch off hộ nhân sự; tạo/sửa lịch khai trương nếu được Admin bật quyền xếp lịch.',
-      'Trong Cấu hình -> Người dùng: tạo mới, sửa thông tin cơ bản và khóa/mở khóa nhân viên thuộc các Cửa hàng mình quản lý (hoặc do mình tạo).',
+      'Trong Cấu hình -> Người dùng: tạo mới, sửa thông tin cơ bản, gán nhiều Cửa hàng trong phạm vi mình và khóa/mở khóa nhân viên có ít nhất 1 Cửa hàng trùng khớp (các Cửa hàng ngoài phạm vi của nhân viên vẫn được giữ nguyên).',
     ],
     restrictions: [
-      'Không xem/sửa được Quầy, Ca làm, Chấm công hay Phản hồi của các Cửa hàng không được Admin phân công.',
-      'Không tạo/xóa danh mục Đơn vị (Cửa hàng / Quán / Bộ phận) — việc này thuộc Quản lý chuỗi và Admin.',
+      'Không xem/sửa được Quầy, Ca làm, Chấm công hay Phản hồi của các Cửa hàng không được Admin hoặc Quản lý chuỗi phân công.',
+      'Không tự tạo/xóa danh mục Đơn vị hay tự đổi phân công Cửa hàng của chính mình.',
       'Không tự gán liên kết Google cho nhân viên, không nâng vai trò hoặc cấp quyền phân hệ (chỉ Admin làm được).',
     ],
     workflows: [
@@ -341,23 +342,23 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
     role: 'chain_manager',
     title: roleLabel('chain_manager'),
     shortLabel: 'Quản lý chuỗi',
-    shortTagline: 'Điều phối toàn chuỗi Khai Trương & Takeaway, quản lý Đơn vị & quyền đi khai trương',
+    shortTagline: 'Điều hành Khai Trương toàn chuỗi, quản lý cụm nhiều Cửa hàng & cấp QL cửa hàng trực thuộc',
     summary:
-      'Cấp điều hành vận hành toàn hệ thống trên cả hai phân hệ Khai Trương và Quầy Takeaway. Ngoài quyền xếp lịch và quản lý toàn bộ quầy/cửa hàng, Quản lý chuỗi được phép quản lý danh mục Đơn vị (Cửa hàng / Quán / Bộ phận) và bật/tắt công tắc "Có thể đi khai trương" cho nhân sự.',
+      'Cấp quản lý cụm nhiều Cửa hàng và là quản lý cấp trên trực tiếp của các Quản lý cửa hàng trực thuộc. Trên Khai Trương, Quản lý chuỗi điều phối toàn hệ thống và bật/tắt cờ "Có thể đi khai trương". Trên Quầy Takeaway và tab Cấu hình, phạm vi của Quản lý chuỗi giới hạn theo danh sách nhiều Cửa hàng được Admin phân công.',
     defaultScheduleLabel: 'Bật mặc định (Cho phép tạo & xếp lịch khai trương)',
     canGoOpeningPolicy: 'Bật mặc định + ĐƯỢC PHÉP bật/tắt quyền đi khai trương cho nhân sự',
-    configAccessLabel: 'Thấy tab Cấu hình (Người dùng, Đơn vị, Nhật ký của bạn & Thông báo/Giao diện)',
+    configAccessLabel: 'Thấy tab Cấu hình (Người dùng trực thuộc cụm CH, Đơn vị được giao, Nhật ký của bạn & Thông báo/Giao diện)',
     canDo: [
       'Điều phối toàn bộ lịch Khai Trương trên cả nước (tạo, sửa, hủy, khôi phục lịch, gán nhân sự, gửi nhắc lịch 24h và báo off hộ).',
-      'Quản lý toàn bộ các Quầy Takeaway không giới hạn Cửa hàng: cấu hình GPS, khung ca, xếp ca toàn chuỗi, theo dõi chấm công và xử lý mọi Phản hồi điểm bán.',
-      'Trong tab Cấu hình -> Đơn vị: tạo mới, chỉnh sửa, đổi phân loại (Cửa hàng / Quán / Bộ phận), bật/tắt hoạt động hoặc xóa Đơn vị.',
-      'Trong tab Cấu hình -> Người dùng: bật/tắt công tắc "Có thể đi khai trương" (canGoOpening) cho nhân sự để lọc danh sách ứng viên phù hợp khi xếp lịch khai trương, đồng thời tạo/sửa thông tin cơ bản và khóa/mở khóa nhân viên.',
-      'Xem Nhật ký thao tác của bản thân và cấu hình thông báo/giao diện.',
+      'Quản lý cụm nhiều Cửa hàng được Admin giao: tạo quầy mới trong các Cửa hàng đó, chỉnh sửa GPS/bán kính/lưu ý quầy, xếp ca, theo dõi chấm công và xử lý Phản hồi điểm bán thuộc phạm vi mình.',
+      'Là cấp trên trực tiếp của Quản lý cửa hàng trực thuộc: được tạo mới tài khoản Quản lý cửa hàng (tự mở sẵn phân hệ Takeaway) hoặc Nhân viên, chỉnh sửa thông tin, khóa/mở khóa và phân công danh sách Cửa hàng phụ trách nằm trong tập Cửa hàng của mình.',
+      'Trong Cấu hình -> Đơn vị: cập nhật thông tin và bật/tắt hoạt động các Cửa hàng thuộc phạm vi phụ trách.',
+      'Trong Cấu hình -> Người dùng: bật/tắt công tắc "Có thể đi khai trương" (canGoOpening) để lọc danh sách ứng viên phù hợp khi xếp lịch khai trương; tự động giữ nguyên các Cửa hàng ngoài phạm vi của cấp dưới khi cập nhật.',
     ],
     restrictions: [
-      'Không có quyền duyệt gán tài khoản Google vào hồ sơ nhân sự (chỉ Quản trị viên thực hiện).',
-      'Không thể nâng vai trò lên Owner/Admin, không bật/tắt quyền phân hệ (allowedWorkspaces) hay công tắc "Cho phép xếp lịch khai trương" của người khác.',
-      'Không thực hiện Đồng bộ UID hệ thống hay Xuất/Nhập JSON sao lưu.',
+      'Trong Quầy Takeaway và Cấu hình (Người dùng / Đơn vị), chỉ thấy và thao tác được với các Cửa hàng, Quầy, Quản lý cửa hàng và Nhân viên thuộc tập Cửa hàng mình được Admin gán (chỉ Admin và Owner có tầm nhìn Takeaway toàn chuỗi).',
+      'Không tạo/xóa mới danh mục Cửa hàng/Đơn vị toàn hệ thống và không chỉnh sửa Quản lý chuỗi khác, Quản lý quán, Owner hoặc Admin.',
+      'Không có quyền duyệt gán tài khoản Google vào hồ sơ nhân sự, không nâng vai trò lên Owner/Admin và không bật/tắt quyền phân hệ hay Xuất/Nhập JSON sao lưu.',
     ],
     workflows: [
       SHARED_LOGIN_WORKFLOW,
@@ -365,7 +366,7 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
         id: 'chain-manager-opening',
         workspace: 'opening',
         title: 'Điều phối Khai Trương toàn chuỗi & Nhắc lịch 24h',
-        subtitle: 'Lập kế hoạch khai trương đa điểm, kiểm tra trùng ca với Takeaway và nhắc xác nhận đồng loạt.',
+        subtitle: 'Lập kế hoạch khai trương đa điểm, kiểm tra trùng ca và nhắc xác nhận đồng loạt.',
         requiresModule: 'opening',
         steps: [
           {
@@ -383,38 +384,38 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
       {
         id: 'chain-manager-takeaway',
         workspace: 'takeaway',
-        title: 'Quản trị toàn bộ hệ thống Quầy Takeaway & Phản hồi',
-        subtitle: 'Giám sát mọi Cửa hàng/Quầy, phân bổ nhân sự linh hoạt và chuẩn hóa lưu ý điểm bán.',
+        title: 'Quản trị cụm Cửa hàng & Quầy Takeaway được phân công',
+        subtitle: 'Tạo quầy, xếp ca, kiểm duyệt chấm công GPS và xử lý phản hồi trong phạm vi nhiều Cửa hàng được giao.',
         requiresModule: 'takeaway',
         steps: [
           {
-            title: 'Quản lý tập trung các Quầy theo nhóm Cửa hàng',
+            title: 'Tạo & cấu hình các Quầy thuộc cụm Cửa hàng phụ trách',
             detail:
-              'Trong Quản lý quầy, theo dõi danh sách quầy được nhóm gọn theo từng Cửa hàng (hoặc Quầy lẻ), cập nhật nhanh tọa độ GPS, khung ca mẫu và Lưu ý điểm bán đồng bộ.',
+              'Trong Quản lý quầy, bạn nhìn thấy toàn bộ quầy thuộc các Cửa hàng mình được gán. Có thể bấm "Tạo quầy mới" gắn vào Cửa hàng trong phạm vi, cài bán kính GPS, khung ca mẫu và Lưu ý điểm bán.',
           },
           {
-            title: 'Giám sát Chấm công, Bản đồ & Xử lý phản hồi toàn chuỗi',
+            title: 'Xếp ca, giám sát Chấm công GPS & Phản hồi điểm bán',
             detail:
-              'Theo dõi chấm công Check-in/Check-out của toàn bộ nhân sự trên mọi quầy, kiểm tra cảnh báo sai lệch GPS và điều phối xử lý mọi Phản hồi điểm bán.',
+              'Khi xếp ca tại một quầy, danh sách tự lọc nhân viên thuộc Cửa hàng đó (bao gồm nhân viên làm nhiều cửa hàng) kèm tùy chọn hiện thêm nhân sự cửa hàng khác. Theo dõi log chấm công và xử lý mọi phản hồi thuộc cụm Cửa hàng của mình.',
           },
         ],
       },
       {
         id: 'chain-manager-config',
         workspace: 'config',
-        title: 'Quản lý Đơn vị & Bật/tắt "Có thể đi khai trương" trong Cấu hình',
-        subtitle: 'Hai quyền cấu hình trọng tâm của Quản lý chuỗi trong tab Cấu hình.',
+        title: 'Quản lý QL cửa hàng trực thuộc, Nhân viên & Đơn vị trong Cấu hình',
+        subtitle: 'Phân cấp quản trị trực tiếp theo cụm Cửa hàng và giữ nguyên Cửa hàng ngoài phạm vi của cấp dưới.',
         requiresModule: 'config',
         steps: [
           {
-            title: 'Quản lý danh mục Đơn vị dùng chung (Cửa hàng / Quán / Bộ phận)',
+            title: 'Tạo, sửa, khóa & phân công Cửa hàng cho QL cửa hàng và Nhân viên',
             detail:
-              'Vào Cấu hình -> Đơn vị. Dùng bộ lọc Tất cả / Cửa hàng / Quán / Bộ phận để tra cứu, bấm Thêm đơn vị mới, phân loại rõ là Cửa hàng (dùng gom Quầy Takeaway), Quán hoặc Bộ phận (dùng gắn cho đội Khai Trương / Quản lý quán).',
+              'Vào Cấu hình -> Người dùng. Bạn chỉ thấy các Quản lý cửa hàng và Nhân viên có ít nhất 1 Cửa hàng trùng phạm vi của bạn (hoặc do bạn vừa tạo). Khi tạo hoặc sửa, chọn vai trò Quản lý cửa hàng hay Nhân viên rồi tick các Cửa hàng trong phạm vi để giao việc; các Cửa hàng ngoài phạm vi do QL chuỗi khác giao sẽ tự động được bảo toàn.',
           },
           {
-            title: 'Bật / tắt quyền "Có thể đi khai trương" cho từng nhân sự',
+            title: 'Cập nhật Đơn vị được giao & Bật/tắt "Có thể đi khai trương"',
             detail:
-              'Vào Cấu hình -> Người dùng. Chỉnh công tắc "Có thể đi khai trương" ngay trên hồ sơ nhân viên: bật cho đội đi khai trương, tắt với nhân viên cố định trực Quầy Takeaway để họ không bị xếp nhầm lịch khai trương.',
+              'Vào Cấu hình -> Đơn vị để sửa thông tin hoặc tạm ngưng Cửa hàng thuộc cụm mình, và dùng công tắc "Có thể đi khai trương" trên hồ sơ nhân sự để lọc đội ngũ đi điểm.',
           },
         ],
       },
@@ -509,9 +510,9 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
     configAccessLabel: 'Toàn quyền 5 mục trong tab Cấu hình (Người dùng, Đơn vị, Duyệt Google & Nhật ký, Hệ thống & Sao lưu, Thông báo & Giao diện)',
     canDo: [
       'Vận hành đầy đủ mọi chức năng của Khai Trương (bao gồm xóa vĩnh viễn lịch khai trương) và Quầy Takeaway (quản lý quầy, ca, chấm công, bản đồ, phản hồi).',
-      'Cấu hình -> Người dùng: tạo/sửa/xóa tài khoản, gán vai trò 6 cấp, phân công Cửa hàng cho QL cửa hàng, bật/tắt "Cho phép xếp lịch khai trương" và "Có thể đi khai trương".',
+      'Cấu hình -> Người dùng: tạo/sửa/xóa tài khoản, gán vai trò 6 cấp, chọn nhiều Cửa hàng phụ trách cho QL chuỗi, QL cửa hàng, QL quán và Nhân viên; bật/tắt "Cho phép xếp lịch khai trương" và "Có thể đi khai trương".',
       'Cấp quyền truy cập nhiều phân hệ (Khai Trương / Quầy Takeaway) và đặt Phân hệ mặc định cho từng người dùng (tài khoản cũ mặc định chỉ bật Khai Trương cho tới khi Admin cấp thêm).',
-      'Cấu hình -> Đơn vị: quản lý danh mục dùng chung gồm Cửa hàng, Quán và Bộ phận.',
+      'Cấu hình -> Đơn vị: quản lý danh mục dùng chung gồm Cửa hàng, Quán và Bộ phận (chỉ Admin và Owner có tầm nhìn Takeaway toàn chuỗi; Admin tạo/xóa danh mục gốc).',
       'Cấu hình -> Duyệt Google & Nhật ký: duyệt gắn tài khoản Google gửi yêu cầu vào hồ sơ có sẵn hoặc tạo hồ sơ mới; xem Nhật ký thao tác bất biến của toàn hệ thống.',
       'Cấu hình -> Hệ thống & Sao lưu: chạy Đồng bộ quyền truy cập đội ngũ (UID) và Xuất / Nhập tệp sao lưu JSON toàn dữ liệu.',
     ],
@@ -563,7 +564,7 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
         id: 'admin-config-users',
         workspace: 'config',
         title: '03. Quản lý Người dùng & Cấp quyền Phân hệ',
-        subtitle: 'Thiết lập vai trò 6 cấp, phạm vi Cửa hàng và danh sách phân hệ được phép dùng.',
+        subtitle: 'Thiết lập vai trò 6 cấp, phân công đa Cửa hàng và danh sách phân hệ được phép dùng.',
         requiresModule: 'config',
         steps: [
           {
@@ -573,9 +574,9 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
             tip: 'Tài khoản đã có trước bản cập nhật v3.2.0 mặc định chỉ bật Khai Trương — hãy mở Chỉnh sửa để cấp thêm Quầy Takeaway cho các nhân sự làm việc tại quầy.',
           },
           {
-            title: 'Phân quyền 6 vai trò & 2 công tắc Khai Trương',
+            title: 'Phân quyền 6 vai trò, đa Cửa hàng & 2 công tắc Khai Trương',
             detail:
-              'Gán đúng vai trò (Quản trị viên, Owner, QL chuỗi, QL cửa hàng — kèm chọn Cửa hàng phụ trách, QL quán — theo Bộ phận, hoặc Nhân viên). Điều chỉnh riêng 2 công tắc: "Có thể đi khai trương" (hiện trong danh sách ứng viên) và "Cho phép tạo & xếp lịch khai trương" (mặc định tắt với QL cửa hàng/QL quán/Nhân viên).',
+              'Gán đúng vai trò (Quản trị viên, Owner toàn chuỗi; QL chuỗi, QL cửa hàng, QL quán và Nhân viên có thể chọn nhiều Cửa hàng phụ trách cùng lúc). Điều chỉnh riêng 2 công tắc: "Có thể đi khai trương" (hiện trong danh sách ứng viên) và "Cho phép tạo & xếp lịch khai trương" (mặc định tắt với QL cửa hàng/QL quán/Nhân viên).',
           },
         ],
       },

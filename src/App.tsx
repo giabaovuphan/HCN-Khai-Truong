@@ -28,6 +28,7 @@ import { APP_VERSION_DISPLAY_TAG } from './shared/appVersion';
 import { useRealtimeSync } from './hooks/useRealtimeSync';
 import { usePushNotifications } from './hooks/usePushNotifications';
 import { computeConflicts } from './utils/scheduleUtils';
+import { filterScopedKiosks } from './utils/takeawayUtils';
 import {
   APP_MODULES,
   canAccessConfigTabRole,
@@ -1075,7 +1076,12 @@ export default function App() {
           {activeWorkspace === 'takeaway' && canAccessTakeaway && takeawayTab === 'tk_map' && (
             <Suspense fallback={<MapTabSkeleton />}>
               <TakeawayMapView
-                kiosks={takeawayKiosks}
+                kiosks={filterScopedKiosks(
+                  takeawayKiosks,
+                  sessionCapabilities.role,
+                  sessionCapabilities.assignedKioskIds,
+                  sessionCapabilities.assignedStoreIds
+                )}
                 shifts={kioskShifts}
                 users={snapshot.users}
                 canManageKiosks={sessionCapabilities.canManageAssignedKiosks}
@@ -1088,7 +1094,12 @@ export default function App() {
             <Suspense fallback={<TakeawayTabSkeleton />}>
               <TakeawayFeedbackView
                 sessionCapabilities={sessionCapabilities}
-                kiosks={takeawayKiosks}
+                kiosks={filterScopedKiosks(
+                  takeawayKiosks,
+                  sessionCapabilities.role,
+                  sessionCapabilities.assignedKioskIds,
+                  sessionCapabilities.assignedStoreIds
+                )}
                 feedbacks={kioskFeedbacks}
                 users={snapshot.users}
                 onCreateFeedback={createKioskFeedback}

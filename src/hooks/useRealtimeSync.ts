@@ -62,10 +62,13 @@ import {
   canEditGoOpeningRole,
   canEditSchedulePermissionRole,
   canManagerManageStaff,
+  canSelectMultipleStoresRole,
   clampCoord,
   clampRadiusMeters,
   clampString,
+  hasGlobalTakeawayAccessRole,
   isChainOperatorRole,
+  mergeScopedStoreAssignments,
   normalizeStoreNameKey,
   normalizeUnitType,
   normalizeUserRole,
@@ -75,6 +78,7 @@ import {
   resolveDayOffTeamUids,
   resolveDefaultWorkspace,
   resolveEffectiveAssignedKioskIds,
+  resolveEffectiveUserStoreIds,
   resolveUserAccessSyncPlan,
   sanitizeAllowedWorkspaces,
   sanitizeId,
@@ -298,6 +302,8 @@ export function useRealtimeSync() {
   const publicUsers: UserProfile[] = useMemo(() => {
     const canViewRoles =
       sessionCapabilities.canManageSchedule || sessionCapabilities.canManageAssignedKiosks;
+    const canViewStoreScopes =
+      canViewRoles || sessionCapabilities.canCreateStaff;
     return staffProfilesRaw
       .map((p) => {
         const allowedWorkspaces = resolveAllowedWorkspaces(p.allowedWorkspaces);
@@ -320,9 +326,9 @@ export function useRealtimeSync() {
           defaultWorkspace:
             sessionCapabilities.canManageUsers || p.id === myStaffId ? defaultWorkspace : 'opening',
           assignedStoreIds:
-            sessionCapabilities.canManageSchedule || p.id === myStaffId ? p.assignedStoreIds : [],
+            canViewStoreScopes || p.id === myStaffId ? p.assignedStoreIds : [],
           assignedKioskIds:
-            sessionCapabilities.canManageSchedule || p.id === myStaffId ? p.assignedKioskIds : [],
+            canViewStoreScopes || p.id === myStaffId ? p.assignedKioskIds : [],
           phone: '',
           storeId: p.storeId || '',
           department: p.department,
@@ -336,6 +342,7 @@ export function useRealtimeSync() {
     staffProfilesRaw,
     sessionCapabilities.canManageSchedule,
     sessionCapabilities.canManageAssignedKiosks,
+    sessionCapabilities.canCreateStaff,
     sessionCapabilities.canManageUsers,
     sessionCapabilities.role,
     myStaffId,
@@ -898,10 +905,15 @@ export function useRealtimeSync() {
           const isActive = memberData.isActive === true;
           const role = normalizeUserRole(memberData.role as LegacyUserRole);
           const assignedStoreIds =
-            isActive && role === 'store_manager' ? sanitizeStoreIds(memberData.assignedStoreIds) : [];
+            isActive && canSelectMultipleStoresRole(role)
+              ? sanitizeStoreIds(memberData.assignedStoreIds)
+              : [];
           const assignedKioskIds =
-            isActive && role === 'store_manager' ? sanitizeKioskIds(memberData.assignedKioskIds) : [];
+            isActive && (role === 'chain_manager' || role === 'store_manager')
+              ? sanitizeKioskIds(memberData.assignedKioskIds)
+              : [];
           const canManageChain = isActive && isChainOperatorRole(role);
+          const canManageGlobalTakeaway = isActive && hasGlobalTakeawayAccessRole(role);
           const canCreateStaff = isActive && canCreateStaffRole(role);
           const canApproveGoogleLink = isActive && canApproveGoogleLinkRole(role);
           const canEditGoOpening = isActive && canEditGoOpeningRole(role);
@@ -915,12 +927,12 @@ export function useRealtimeSync() {
             canScheduleOpenings: Boolean(
               isActive && resolveCanScheduleOpenings(role, memberData.canScheduleOpenings)
             ),
-            canManageTakeawayChain: canManageChain,
+            canManageTakeawayChain: canManageGlobalTakeaway,
             canManageAssignedKiosks:
-              canManageChain ||
+              canManageGlobalTakeaway ||
               Boolean(
                 isActive &&
-                  role === 'store_manager' &&
+                  (role === 'chain_manager' || role === 'store_manager') &&
                   (assignedKioskIds.length > 0 || assignedStoreIds.length > 0)
               ),
             assignedStoreIds,
@@ -982,13 +994,14 @@ export function useRealtimeSync() {
               allowedWorkspaces
             );
             const assignedStoreIds =
-              isActive && role === 'store_manager'
+              isActive && canSelectMultipleStoresRole(role)
                 ? sanitizeStoreIds(serverCaps.assignedStoreIds)
                 : [];
             const assignedKioskIds =
-              isActive && role === 'store_manager'
+              isActive && (role === 'chain_manager' || role === 'store_manager')
                 ? sanitizeKioskIds(serverCaps.assignedKioskIds)
                 : [];
+            const isGlobalTakeawayFallback = isActive && hasGlobalTakeawayAccessRole(role);
             return {
               isActive,
               role,
@@ -1000,13 +1013,14 @@ export function useRealtimeSync() {
               canManageSchedule: Boolean(serverCaps.canManageSchedule),
               canScheduleOpenings: Boolean(serverCaps.canScheduleOpenings),
               canManageTakeawayChain: Boolean(
-                serverCaps.canManageTakeawayChain ?? serverCaps.canManageSchedule
+                serverCaps.canManageTakeawayChain ?? isGlobalTakeawayFallback
               ),
               canManageAssignedKiosks: Boolean(
                 serverCaps.canManageAssignedKiosks ??
-                  serverCaps.canManageSchedule ??
-                  (role === 'store_manager' &&
-                    (assignedKioskIds.length > 0 || assignedStoreIds.length > 0))
+                  (isGlobalTakeawayFallback ||
+                    (isActive &&
+                      (role === 'chain_manager' || role === 'store_manager') &&
+                      (assignedKioskIds.length > 0 || assignedStoreIds.length > 0)))
               ),
               assignedStoreIds,
               assignedKioskIds,
@@ -1089,10 +1103,13 @@ export function useRealtimeSync() {
               inviteRole,
               inviteData.canScheduleOpenings
             );
-            const inviteAssignedStoreIds =
-              inviteRole === 'store_manager' ? sanitizeStoreIds(inviteData.assignedStoreIds) : [];
+            const inviteAssignedStoreIds = canSelectMultipleStoresRole(inviteRole)
+              ? sanitizeStoreIds(inviteData.assignedStoreIds)
+              : [];
             const inviteAssignedKioskIds =
-              inviteRole === 'store_manager' ? sanitizeKioskIds(inviteData.assignedKioskIds) : [];
+              inviteRole === 'chain_manager' || inviteRole === 'store_manager'
+                ? sanitizeKioskIds(inviteData.assignedKioskIds)
+                : [];
             const inviteAllowedWorkspaces = resolveAllowedWorkspaces(inviteData.allowedWorkspaces);
             const inviteDefaultWorkspace = resolveDefaultWorkspace(
               inviteData.defaultWorkspace,
@@ -1569,7 +1586,10 @@ export function useRealtimeSync() {
 
     // Takeaway Stores, Kiosks, Shifts, Attendances & Feedbacks listeners scoped by role & module permission
     const isChainTakeaway = sessionCapabilities.canManageTakeawayChain;
-    const isStoreMgr = sessionCapabilities.role === 'store_manager';
+    const isScopedTakeawayMgr =
+      !isChainTakeaway &&
+      (sessionCapabilities.role === 'chain_manager' ||
+        sessionCapabilities.role === 'store_manager');
     const shouldSyncTakeaway = Boolean(
       sessionCapabilities.canManageUsers ||
         resolveAllowedWorkspaces(sessionCapabilities.allowedWorkspaces).includes('takeaway')
@@ -1607,7 +1627,7 @@ export function useRealtimeSync() {
     } else {
       const kiosksQuery = isChainTakeaway
         ? collection(db, 'takeawayKiosks')
-        : isStoreMgr
+        : isScopedTakeawayMgr
         ? query(collection(db, 'takeawayKiosks'), where('managerUids', 'array-contains', uid))
         : query(collection(db, 'takeawayKiosks'), where('viewerUids', 'array-contains', uid));
 
@@ -1635,7 +1655,7 @@ export function useRealtimeSync() {
 
       const primaryShiftsQuery = isChainTakeaway
         ? collection(db, 'kioskShifts')
-        : isStoreMgr
+        : isScopedTakeawayMgr
         ? query(collection(db, 'kioskShifts'), where('managerUids', 'array-contains', uid))
         : query(collection(db, 'kioskShifts'), where('userId', '==', myStaffId));
 
@@ -1655,7 +1675,7 @@ export function useRealtimeSync() {
         }
       );
 
-      unsubKioskShiftsOwn = isStoreMgr
+      unsubKioskShiftsOwn = isScopedTakeawayMgr
         ? onSnapshot(
             query(collection(db, 'kioskShifts'), where('userId', '==', myStaffId)),
             (snap) => {
@@ -1677,7 +1697,7 @@ export function useRealtimeSync() {
 
       const primaryAttQuery = isChainTakeaway
         ? collection(db, 'kioskAttendances')
-        : isStoreMgr
+        : isScopedTakeawayMgr
         ? query(collection(db, 'kioskAttendances'), where('managerUids', 'array-contains', uid))
         : query(collection(db, 'kioskAttendances'), where('userId', '==', myStaffId));
 
@@ -1697,7 +1717,7 @@ export function useRealtimeSync() {
         }
       );
 
-      unsubKioskAttendancesOwn = isStoreMgr
+      unsubKioskAttendancesOwn = isScopedTakeawayMgr
         ? onSnapshot(
             query(collection(db, 'kioskAttendances'), where('userId', '==', myStaffId)),
             (snap) => {
@@ -1719,7 +1739,7 @@ export function useRealtimeSync() {
 
       const primaryFbQuery = isChainTakeaway
         ? collection(db, 'kioskFeedbacks')
-        : isStoreMgr
+        : isScopedTakeawayMgr
         ? query(collection(db, 'kioskFeedbacks'), where('managerUids', 'array-contains', uid))
         : query(collection(db, 'kioskFeedbacks'), where('userId', '==', myStaffId));
 
@@ -1739,7 +1759,7 @@ export function useRealtimeSync() {
         }
       );
 
-      unsubKioskFeedbacksOwn = isStoreMgr
+      unsubKioskFeedbacksOwn = isScopedTakeawayMgr
         ? onSnapshot(
             query(collection(db, 'kioskFeedbacks'), where('userId', '==', myStaffId)),
             (snap) => {
@@ -1798,23 +1818,23 @@ export function useRealtimeSync() {
         const nextRole = normalizeUserRole(data.role as LegacyUserRole);
         const nextStaffId = String(data.staffId || '');
         const nextAssignedStores =
-          nextIsActive && nextRole === 'store_manager'
+          nextIsActive && canSelectMultipleStoresRole(nextRole)
             ? sanitizeStoreIds(data.assignedStoreIds)
             : [];
         const nextAssignedKiosks =
-          nextIsActive && nextRole === 'store_manager'
+          nextIsActive && (nextRole === 'chain_manager' || nextRole === 'store_manager')
             ? sanitizeKioskIds(data.assignedKioskIds)
             : [];
         const nextCanAccessConfigTab = nextIsActive && canAccessConfigTabRole(nextRole);
         const nextCanManageSchedule = nextIsActive && isChainOperatorRole(nextRole);
         const nextCanScheduleOpenings =
           nextIsActive && resolveCanScheduleOpenings(nextRole, data.canScheduleOpenings);
-        const nextCanManageTakeawayChain = nextCanManageSchedule;
+        const nextCanManageTakeawayChain = nextIsActive && hasGlobalTakeawayAccessRole(nextRole);
         const nextCanManageAssignedKiosks =
           nextCanManageTakeawayChain ||
           Boolean(
             nextIsActive &&
-              nextRole === 'store_manager' &&
+              (nextRole === 'chain_manager' || nextRole === 'store_manager') &&
               (nextAssignedKiosks.length > 0 || nextAssignedStores.length > 0)
           );
         const nextCanManageUsers = nextIsActive && nextRole === 'admin';
@@ -2268,7 +2288,10 @@ export function useRealtimeSync() {
     try {
       const canManage = sessionCapabilities.canManageSchedule;
       const isChainTakeaway = sessionCapabilities.canManageTakeawayChain;
-      const isStoreMgr = sessionCapabilities.role === 'store_manager';
+      const isScopedTakeawayMgr =
+        !isChainTakeaway &&
+        (sessionCapabilities.role === 'chain_manager' ||
+          sessionCapabilities.role === 'store_manager');
       const shouldSyncTakeaway = Boolean(
         sessionCapabilities.canManageUsers ||
           resolveAllowedWorkspaces(sessionCapabilities.allowedWorkspaces).includes('takeaway')
@@ -2322,7 +2345,7 @@ export function useRealtimeSync() {
           ? getDocs(
               isChainTakeaway
                 ? collection(db, 'takeawayKiosks')
-                : isStoreMgr
+                : isScopedTakeawayMgr
                 ? query(collection(db, 'takeawayKiosks'), where('managerUids', 'array-contains', uid))
                 : query(collection(db, 'takeawayKiosks'), where('viewerUids', 'array-contains', uid))
             ).catch(() => null)
@@ -2331,7 +2354,7 @@ export function useRealtimeSync() {
           ? getDocs(
               isChainTakeaway
                 ? collection(db, 'kioskShifts')
-                : isStoreMgr
+                : isScopedTakeawayMgr
                 ? query(collection(db, 'kioskShifts'), where('managerUids', 'array-contains', uid))
                 : query(collection(db, 'kioskShifts'), where('userId', '==', myStaffId))
             ).catch(() => null)
@@ -2340,7 +2363,7 @@ export function useRealtimeSync() {
           ? getDocs(
               isChainTakeaway
                 ? collection(db, 'kioskAttendances')
-                : isStoreMgr
+                : isScopedTakeawayMgr
                 ? query(collection(db, 'kioskAttendances'), where('managerUids', 'array-contains', uid))
                 : query(collection(db, 'kioskAttendances'), where('userId', '==', myStaffId))
             ).catch(() => null)
@@ -2349,7 +2372,7 @@ export function useRealtimeSync() {
           ? getDocs(
               isChainTakeaway
                 ? collection(db, 'kioskFeedbacks')
-                : isStoreMgr
+                : isScopedTakeawayMgr
                 ? query(collection(db, 'kioskFeedbacks'), where('managerUids', 'array-contains', uid))
                 : query(collection(db, 'kioskFeedbacks'), where('userId', '==', myStaffId))
             ).catch(() => null)
@@ -2447,7 +2470,8 @@ export function useRealtimeSync() {
         !firebaseUser ||
         (!sessionCapabilities.canScheduleOpenings &&
           !sessionCapabilities.canManageUsers &&
-          !sessionCapabilities.canManageTakeawayChain)
+          !sessionCapabilities.canManageTakeawayChain &&
+          sessionCapabilities.role !== 'chain_manager')
       ) {
         return;
       }
@@ -2461,8 +2485,16 @@ export function useRealtimeSync() {
           isActive: Boolean(data.isActive),
           linkedUid: String(data.linkedUid || ''),
           storeId: String(data.storeId || ''),
-          assignedStoreIds: role === 'store_manager' ? sanitizeStoreIds(data.assignedStoreIds) : [],
-          assignedKioskIds: role === 'store_manager' ? sanitizeKioskIds(data.assignedKioskIds) : [],
+          assignedStoreIds: canSelectMultipleStoresRole(role)
+            ? resolveEffectiveUserStoreIds({
+                assignedStoreIds: data.assignedStoreIds,
+                storeId: data.storeId,
+              })
+            : [],
+          assignedKioskIds:
+            role === 'chain_manager' || role === 'store_manager'
+              ? sanitizeKioskIds(data.assignedKioskIds)
+              : [],
         };
       });
 
@@ -2502,10 +2534,23 @@ export function useRealtimeSync() {
 
       const ops: Array<(batch: WriteBatch) => void> = [];
 
-      // Cascade Store -> Kiosk assignments onto store_manager profiles & members when Admin syncs
+      // Cascade Store -> Kiosk assignments onto subordinate managers when Admin or Chain Manager syncs
+      const isAdminSync = Boolean(sessionCapabilities.canApproveGoogleLink);
+      const isChainMgrSync = sessionCapabilities.role === 'chain_manager';
       const driftedManagers: Array<{ id: string; linkedUid: string; nextKiosks: string[] }> = [];
       for (const p of freshProfiles) {
-        if (p.role === 'store_manager') {
+        if (p.role === 'chain_manager' || p.role === 'store_manager') {
+          const canManageDrifted =
+            isAdminSync ||
+            (isChainMgrSync &&
+              canManagerManageStaff({
+                actorRole: 'chain_manager',
+                actorUid: firebaseUser.uid,
+                actorStoreId: currentUser?.storeId,
+                actorAssignedStoreIds: sessionCapabilities.assignedStoreIds,
+                target: p,
+              }));
+          if (!canManageDrifted) continue;
           const effectiveKiosks = resolveEffectiveAssignedKioskIds({
             assignedStoreIds: p.assignedStoreIds,
             assignedKioskIds: p.assignedKioskIds,
@@ -2520,7 +2565,7 @@ export function useRealtimeSync() {
         }
       }
 
-      if (sessionCapabilities.canManageUsers && driftedManagers.length > 0) {
+      if ((isAdminSync || isChainMgrSync) && driftedManagers.length > 0) {
         const linkedSnaps = await Promise.all(
           driftedManagers.map((m) =>
             m.linkedUid ? getDoc(doc(db, 'members', m.linkedUid)).catch(() => null) : Promise.resolve(null)
@@ -2578,8 +2623,8 @@ export function useRealtimeSync() {
             (p) =>
               p.isActive &&
               p.linkedUid &&
-              (isChainOperatorRole(p.role) ||
-                (p.role === 'store_manager' &&
+              (hasGlobalTakeawayAccessRole(p.role) ||
+                ((p.role === 'chain_manager' || p.role === 'store_manager') &&
                   (p.assignedKioskIds.includes(kioskId) ||
                     (kStoreId !== '' && p.assignedStoreIds.includes(kStoreId)))))
           )
@@ -2595,7 +2640,7 @@ export function useRealtimeSync() {
             (p) =>
               p.isActive &&
               p.linkedUid &&
-              (p.role !== 'store_manager' ||
+              (!(p.role === 'chain_manager' || p.role === 'store_manager') ||
                 p.assignedKioskIds.includes(kioskId) ||
                 (kStoreId !== '' && p.assignedStoreIds.includes(kStoreId)))
           )
@@ -2675,7 +2720,17 @@ export function useRealtimeSync() {
         }
       }
 
-      if (storesSnap) {
+      const canSyncTakeawayKiosk = (kioskId: string): boolean => {
+        if (sessionCapabilities.canManageTakeawayChain) return true;
+        if (sessionCapabilities.role !== 'chain_manager' && sessionCapabilities.role !== 'store_manager') {
+          return false;
+        }
+        if (sessionCapabilities.assignedKioskIds.includes(kioskId)) return true;
+        const kStoreId = kioskStoreMap.get(kioskId) || '';
+        return Boolean(kStoreId && sessionCapabilities.assignedStoreIds?.includes(kStoreId));
+      };
+
+      if (storesSnap && sessionCapabilities.canManageTakeawayChain) {
         for (const d of storesSnap.docs) {
           if (needsSync(d.data().teamUids)) {
             ops.push((batch) =>
@@ -2687,6 +2742,7 @@ export function useRealtimeSync() {
 
       if (kiosksSnap) {
         for (const d of kiosksSnap.docs) {
+          if (!canSyncTakeawayKiosk(d.id)) continue;
           const data = d.data();
           const nextMgrs = computeKioskManagerUids(d.id);
           const nextViewers = computeKioskViewerUids(d.id);
@@ -2705,7 +2761,9 @@ export function useRealtimeSync() {
       if (kioskShiftsSnap) {
         for (const d of kioskShiftsSnap.docs) {
           const data = d.data();
-          const nextMgrs = computeKioskManagerUids(String(data.kioskId || ''));
+          const kioskId = String(data.kioskId || '');
+          if (!canSyncTakeawayKiosk(kioskId)) continue;
+          const nextMgrs = computeKioskManagerUids(kioskId);
           const expectedAssigneeUid = staffUidMap.get(String(data.userId || '')) || '';
           const mgrsOutdated = !hasExactUidSet(data.managerUids, nextMgrs);
           const assigneeOutdated = Boolean(
@@ -2726,7 +2784,9 @@ export function useRealtimeSync() {
       if (kioskAttSnap) {
         for (const d of kioskAttSnap.docs) {
           const data = d.data();
-          const nextMgrs = computeKioskManagerUids(String(data.kioskId || ''));
+          const kioskId = String(data.kioskId || '');
+          if (!canSyncTakeawayKiosk(kioskId)) continue;
+          const nextMgrs = computeKioskManagerUids(kioskId);
           if (!hasExactUidSet(data.managerUids, nextMgrs)) {
             ops.push((batch) =>
               batch.update(d.ref, { managerUids: nextMgrs, updatedAt: serverTimestamp() })
@@ -2738,7 +2798,9 @@ export function useRealtimeSync() {
       if (kioskFbSnap) {
         for (const d of kioskFbSnap.docs) {
           const data = d.data();
-          const nextMgrs = computeKioskManagerUids(String(data.kioskId || ''));
+          const kioskId = String(data.kioskId || '');
+          if (!canSyncTakeawayKiosk(kioskId)) continue;
+          const nextMgrs = computeKioskManagerUids(kioskId);
           if (!hasExactUidSet(data.managerUids, nextMgrs)) {
             ops.push((batch) =>
               batch.update(d.ref, { managerUids: nextMgrs, updatedAt: serverTimestamp() })
@@ -2751,10 +2813,15 @@ export function useRealtimeSync() {
     },
     [
       activeTeamUids,
+      currentUser?.storeId,
       firebaseUser,
-      sessionCapabilities.canScheduleOpenings,
-      sessionCapabilities.canManageUsers,
+      sessionCapabilities.assignedKioskIds,
+      sessionCapabilities.assignedStoreIds,
+      sessionCapabilities.canApproveGoogleLink,
       sessionCapabilities.canManageTakeawayChain,
+      sessionCapabilities.canManageUsers,
+      sessionCapabilities.canScheduleOpenings,
+      sessionCapabilities.role,
       takeawayKiosks,
     ]
   );
@@ -4053,19 +4120,58 @@ export function useRealtimeSync() {
         throw new Error('Tên đăng nhập này đã tồn tại.');
       }
 
-      const requestedRole = isAdminActor ? normalizeUserRole(data.role) : 'staff';
+      const requestedRole = isAdminActor
+        ? normalizeUserRole(data.role)
+        : sessionCapabilities.role === 'chain_manager'
+        ? data.role === 'store_manager'
+          ? 'store_manager'
+          : 'staff'
+        : 'staff';
       if (!VALID_ROLES.includes(requestedRole)) throw new Error('Vai trò không hợp lệ.');
 
-      let storeId = clampString(data.storeId || '', 128);
-      if (!isAdminActor && sessionCapabilities.role === 'store_manager') {
-        const allowedStores = sessionCapabilities.assignedStoreIds || [];
-        if (storeId && !allowedStores.includes(storeId)) {
-          throw new Error('Bạn chỉ được gán nhân viên vào Cửa hàng thuộc quyền quản lý của mình.');
+      const actorAllowedStores = resolveEffectiveUserStoreIds({
+        assignedStoreIds: sessionCapabilities.assignedStoreIds,
+        storeId: currentUser?.storeId,
+      });
+      let assignedStoreIds: string[] = [];
+      let storeId = '';
+
+      if (canSelectMultipleStoresRole(requestedRole)) {
+        const candidateStoreIds = resolveEffectiveUserStoreIds({
+          assignedStoreIds: data.assignedStoreIds,
+          storeId: data.storeId,
+        });
+        if (
+          !isAdminActor &&
+          (sessionCapabilities.role === 'chain_manager' ||
+            sessionCapabilities.role === 'store_manager' ||
+            (sessionCapabilities.role === 'shop_manager' && actorAllowedStores.length > 0))
+        ) {
+          if (candidateStoreIds.some((sid) => !actorAllowedStores.includes(sid))) {
+            throw new Error('Bạn chỉ được gán nhân sự vào các Cửa hàng thuộc quyền quản lý của mình.');
+          }
+          if (
+            sessionCapabilities.role === 'chain_manager' &&
+            requestedRole === 'store_manager' &&
+            actorAllowedStores.length === 0
+          ) {
+            throw new Error('Tài khoản Quản lý chuỗi chưa được gán Cửa hàng phụ trách.');
+          }
+          assignedStoreIds =
+            candidateStoreIds.length > 0
+              ? candidateStoreIds
+              : actorAllowedStores.length > 0
+              ? [actorAllowedStores[0]]
+              : [];
+        } else {
+          assignedStoreIds = candidateStoreIds;
         }
-        if (!storeId && allowedStores.length > 0) {
-          storeId = allowedStores[0];
-        }
+        storeId = assignedStoreIds[0] || clampString(data.storeId || '', 128);
+      } else {
+        assignedStoreIds = [];
+        storeId = '';
       }
+
       const matchedStore = storeId ? stores.find((s) => s.id === storeId) : undefined;
       const department = matchedStore
         ? clampString(matchedStore.name, 120)
@@ -4076,21 +4182,24 @@ export function useRealtimeSync() {
       const canScheduleOpenings = isAdminActor
         ? resolveCanScheduleOpenings(requestedRole, data.canScheduleOpenings)
         : false;
-      const canGoOpening = isAdminActor ? resolveCanGoOpening(data.canGoOpening) : true;
-      const allowedWorkspaces = isAdminActor
+      const canGoOpening =
+        isAdminActor || sessionCapabilities.role === 'chain_manager'
+          ? resolveCanGoOpening(data.canGoOpening)
+          : true;
+      const allowedWorkspaces: AppModuleId[] = isAdminActor
         ? data.allowedWorkspaces !== undefined
           ? sanitizeAllowedWorkspaces(data.allowedWorkspaces)
           : resolveAllowedWorkspaces(undefined)
-        : ['opening' as AppModuleId];
-      const defaultWorkspace = isAdminActor
+        : sessionCapabilities.role === 'chain_manager' && requestedRole === 'store_manager'
+        ? ['opening', 'takeaway']
+        : ['opening'];
+      const defaultWorkspace: AppModuleId = isAdminActor
         ? resolveDefaultWorkspace(data.defaultWorkspace, allowedWorkspaces)
+        : sessionCapabilities.role === 'chain_manager' && requestedRole === 'store_manager'
+        ? 'takeaway'
         : 'opening';
-      const assignedStoreIds =
-        isAdminActor && requestedRole === 'store_manager'
-          ? sanitizeStoreIds(data.assignedStoreIds)
-          : [];
       const assignedKioskIds =
-        isAdminActor && requestedRole === 'store_manager'
+        requestedRole === 'chain_manager' || requestedRole === 'store_manager'
           ? resolveEffectiveAssignedKioskIds({
               assignedStoreIds,
               assignedKioskIds: data.assignedKioskIds,
@@ -4169,6 +4278,7 @@ export function useRealtimeSync() {
     },
     [
       firebaseUser,
+      currentUser?.storeId,
       sessionCapabilities.canApproveGoogleLink,
       sessionCapabilities.canCreateStaff,
       sessionCapabilities.role,
@@ -4209,27 +4319,162 @@ export function useRealtimeSync() {
 
       const isAdminActor = Boolean(sessionCapabilities.canApproveGoogleLink);
 
-      // Case 1: Chain Manager -> ONLY toggles canGoOpening on user accounts
+      // Case 1: Chain Manager -> manages subordinate store_manager & staff in assigned stores,
+      // or toggles canGoOpening on other accounts for Khai Truong
       if (!isAdminActor && sessionCapabilities.role === 'chain_manager') {
-        if (data.canGoOpening === undefined) {
-          throw new Error('Quản lý chuỗi chỉ được phép bật/tắt quyền đi khai trương.');
+        const isSubordinate = canManagerManageStaff({
+          actorRole: 'chain_manager',
+          actorUid: firebaseUser.uid,
+          actorStoreId: currentUser?.storeId,
+          actorAssignedStoreIds: sessionCapabilities.assignedStoreIds,
+          target: existing,
+        });
+        const hasSubordinateProfileEdit =
+          data.internalName !== undefined ||
+          data.username !== undefined ||
+          data.storeId !== undefined ||
+          data.assignedStoreIds !== undefined ||
+          data.isActive !== undefined ||
+          data.department !== undefined;
+
+        if (!isSubordinate) {
+          if (data.canGoOpening === undefined || hasSubordinateProfileEdit) {
+            throw new Error(
+              'Quản lý chuỗi chỉ được sửa thông tin/cửa hàng với Quản lý cửa hàng & Nhân viên trực thuộc, hoặc bật/tắt quyền đi khai trương.'
+            );
+          }
+          const nextCanGoOpening = resolveCanGoOpening(data.canGoOpening);
+          try {
+            await updateDoc(doc(db, 'staffProfiles', id), {
+              canGoOpening: nextCanGoOpening,
+              updatedAt: serverTimestamp(),
+            });
+            void recordAuditLog({
+              actionType: 'user_update',
+              targetType: 'user',
+              targetId: id,
+              targetLabel: `${existing.internalName} (${existing.username})`,
+              summary: `Cập nhật quyền đi khai trương cho ${existing.internalName}: ${nextCanGoOpening ? 'Bật' : 'Tắt'}`,
+            });
+            pushToast({
+              title: 'Đã cập nhật quyền đi khai trương',
+              message: `${existing.internalName}: ${nextCanGoOpening ? 'Có thể đi khai trương' : 'Không đi khai trương'}.`,
+              tone: 'success',
+            });
+          } catch (err) {
+            handleFirestoreError(err, OperationType.UPDATE, `staffProfiles/${id}`);
+          }
+          return;
         }
-        const nextCanGoOpening = resolveCanGoOpening(data.canGoOpening);
+
+        const internalName =
+          data.internalName !== undefined ? clampString(data.internalName, 120) : existing.internalName;
+        const username =
+          data.username !== undefined ? validateUsername(data.username) : validateUsername(existing.username);
+        if (!internalName) throw new Error('Tên nhân sự không được để trống.');
+        if (staffProfilesRaw.some((u) => u.id !== id && u.username.toLowerCase() === username)) {
+          throw new Error('Tên đăng nhập này đã tồn tại.');
+        }
+
+        const actorAllowedStores = resolveEffectiveUserStoreIds({
+          assignedStoreIds: sessionCapabilities.assignedStoreIds,
+          storeId: currentUser?.storeId,
+        });
+        const existingEffectiveStores = resolveEffectiveUserStoreIds(existing);
+        const incomingStoreIds =
+          data.assignedStoreIds !== undefined
+            ? sanitizeStoreIds(data.assignedStoreIds)
+            : data.storeId !== undefined
+            ? sanitizeStoreIds(data.storeId ? [data.storeId] : [])
+            : undefined;
+        if (
+          incomingStoreIds !== undefined &&
+          incomingStoreIds.some((sid) => !actorAllowedStores.includes(sid))
+        ) {
+          throw new Error('Bạn chỉ được phân công Cửa hàng thuộc phạm vi quản lý của mình.');
+        }
+        const nextAssignedStoreIds =
+          incomingStoreIds !== undefined
+            ? mergeScopedStoreAssignments({
+                existingStoreIds: existingEffectiveStores,
+                selectedScopedStoreIds: incomingStoreIds,
+                actorAllowedStoreIds: actorAllowedStores,
+              })
+            : existingEffectiveStores;
+        if (existing.role === 'store_manager' && nextAssignedStoreIds.length === 0) {
+          throw new Error('Quản lý cửa hàng phải phụ trách ít nhất 1 Cửa hàng.');
+        }
+        const nextStoreId = nextAssignedStoreIds[0] || '';
+        const nextAssignedKioskIds =
+          existing.role === 'store_manager'
+            ? resolveEffectiveAssignedKioskIds({
+                assignedStoreIds: nextAssignedStoreIds,
+                assignedKioskIds: existing.assignedKioskIds,
+                kiosks: takeawayKiosks,
+              })
+            : [];
+        const matchedStore = nextStoreId ? stores.find((s) => s.id === nextStoreId) : undefined;
+        const nextDepartment = matchedStore
+          ? clampString(matchedStore.name, 120)
+          : data.department !== undefined
+          ? clampString(data.department, 120)
+          : existing.department;
+        const nextCanGoOpening =
+          data.canGoOpening !== undefined
+            ? resolveCanGoOpening(data.canGoOpening)
+            : resolveCanGoOpening(existing.canGoOpening);
+        const nextIsActive = data.isActive !== undefined ? Boolean(data.isActive) : existing.isActive;
+
+        const storesChanged =
+          existingEffectiveStores.slice().sort().join(',') !== nextAssignedStoreIds.slice().sort().join(',');
+        const prevKioskIds =
+          existing.role === 'store_manager' ? sanitizeKioskIds(existing.assignedKioskIds) : [];
+        const kiosksChanged =
+          prevKioskIds.slice().sort().join(',') !== nextAssignedKioskIds.slice().sort().join(',');
+        const activeChanged = nextIsActive !== existing.isActive;
+        const needMemberUpdate = Boolean(existing.linkedUid && (activeChanged || storesChanged || kiosksChanged));
+
         try {
-          await updateDoc(doc(db, 'staffProfiles', id), {
+          const existingMemberSnap = needMemberUpdate
+            ? await getDoc(doc(db, 'members', existing.linkedUid)).catch(() => null)
+            : null;
+
+          const batch = writeBatch(db);
+          batch.update(doc(db, 'staffProfiles', id), {
+            internalName,
+            username,
+            storeId: nextStoreId,
+            assignedStoreIds: nextAssignedStoreIds,
+            assignedKioskIds: nextAssignedKioskIds,
+            department: nextDepartment,
             canGoOpening: nextCanGoOpening,
+            isActive: nextIsActive,
             updatedAt: serverTimestamp(),
           });
+          if (existing.linkedUid && needMemberUpdate && existingMemberSnap?.exists()) {
+            batch.update(doc(db, 'members', existing.linkedUid), {
+              ...(activeChanged ? { isActive: nextIsActive } : {}),
+              ...(storesChanged ? { assignedStoreIds: nextAssignedStoreIds } : {}),
+              ...(kiosksChanged ? { assignedKioskIds: nextAssignedKioskIds } : {}),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+          if (existing.linkedUid && (storesChanged || kiosksChanged || activeChanged)) {
+            await syncTeamUidsEverywhere().catch(() => {});
+          }
           void recordAuditLog({
-            actionType: 'user_update',
+            actionType: activeChanged ? 'user_lock_toggle' : 'user_update',
             targetType: 'user',
             targetId: id,
-            targetLabel: `${existing.internalName} (${existing.username})`,
-            summary: `Cập nhật quyền đi khai trương cho ${existing.internalName}: ${nextCanGoOpening ? 'Bật' : 'Tắt'}`,
+            targetLabel: `${internalName} (${username})`,
+            summary: activeChanged
+              ? `${nextIsActive ? 'Mở khóa' : 'Khóa'} tài khoản nhân sự ${internalName}`
+              : `Quản lý chuỗi cập nhật hồ sơ/cửa hàng cho ${internalName}`,
           });
           pushToast({
-            title: 'Đã cập nhật quyền đi khai trương',
-            message: `${existing.internalName}: ${nextCanGoOpening ? 'Có thể đi khai trương' : 'Không đi khai trương'}.`,
+            title: 'Đã cập nhật hồ sơ nhân sự',
+            message: `${internalName} đã được lưu lên đám mây.`,
             tone: 'success',
           });
         } catch (err) {
@@ -4238,7 +4483,7 @@ export function useRealtimeSync() {
         return;
       }
 
-      // Case 2: Store Manager or Shop Manager -> basic info + Lock/Unlock ONLY on scoped staff
+      // Case 2: Store Manager or Shop Manager -> basic info + multi-store scoped update + Lock/Unlock on scoped staff
       if (
         !isAdminActor &&
         (sessionCapabilities.role === 'store_manager' || sessionCapabilities.role === 'shop_manager')
@@ -4268,14 +4513,34 @@ export function useRealtimeSync() {
           throw new Error('Tên đăng nhập này đã tồn tại.');
         }
 
-        let nextStoreId =
-          data.storeId !== undefined ? clampString(data.storeId, 128) : existing.storeId || '';
-        if (sessionCapabilities.role === 'store_manager' && data.storeId !== undefined) {
-          const allowedStores = sessionCapabilities.assignedStoreIds || [];
-          if (nextStoreId && !allowedStores.includes(nextStoreId)) {
-            throw new Error('Bạn chỉ được chuyển nhân viên trong các Cửa hàng mình phụ trách.');
+        const actorEffectiveStores = resolveEffectiveUserStoreIds({
+          assignedStoreIds: sessionCapabilities.assignedStoreIds,
+          storeId: currentUser?.storeId,
+        });
+        const existingEffectiveStores = resolveEffectiveUserStoreIds(existing);
+        const incomingStoreIds =
+          data.assignedStoreIds !== undefined
+            ? sanitizeStoreIds(data.assignedStoreIds)
+            : data.storeId !== undefined
+            ? sanitizeStoreIds(data.storeId ? [data.storeId] : [])
+            : undefined;
+
+        let nextAssignedStoreIds = existingEffectiveStores;
+        if (incomingStoreIds !== undefined) {
+          if (sessionCapabilities.role === 'store_manager' || actorEffectiveStores.length > 0) {
+            if (incomingStoreIds.some((sid) => !actorEffectiveStores.includes(sid))) {
+              throw new Error('Bạn chỉ được chuyển nhân viên trong các Cửa hàng mình phụ trách.');
+            }
+            nextAssignedStoreIds = mergeScopedStoreAssignments({
+              existingStoreIds: existingEffectiveStores,
+              selectedScopedStoreIds: incomingStoreIds,
+              actorAllowedStoreIds: actorEffectiveStores,
+            });
+          } else {
+            nextAssignedStoreIds = incomingStoreIds;
           }
         }
+        const nextStoreId = nextAssignedStoreIds[0] || '';
         const matchedStore = nextStoreId ? stores.find((s) => s.id === nextStoreId) : undefined;
         const nextDepartment = matchedStore
           ? clampString(matchedStore.name, 120)
@@ -4283,38 +4548,42 @@ export function useRealtimeSync() {
           ? clampString(data.department, 120)
           : existing.department;
         const nextIsActive = data.isActive !== undefined ? Boolean(data.isActive) : existing.isActive;
+        const storesChanged =
+          existingEffectiveStores.slice().sort().join(',') !== nextAssignedStoreIds.slice().sort().join(',');
+        const activeChanged = nextIsActive !== existing.isActive;
+        const needMemberUpdate = Boolean(existing.linkedUid && (activeChanged || storesChanged));
 
         try {
-          const existingMemberSnap =
-            nextIsActive !== existing.isActive && existing.linkedUid
-              ? await getDoc(doc(db, 'members', existing.linkedUid)).catch(() => null)
-              : null;
+          const existingMemberSnap = needMemberUpdate
+            ? await getDoc(doc(db, 'members', existing.linkedUid)).catch(() => null)
+            : null;
 
           const batch = writeBatch(db);
           batch.update(doc(db, 'staffProfiles', id), {
             internalName,
             username,
             storeId: nextStoreId,
+            assignedStoreIds: nextAssignedStoreIds,
             department: nextDepartment,
             isActive: nextIsActive,
             updatedAt: serverTimestamp(),
           });
-          if (existing.linkedUid && nextIsActive !== existing.isActive && existingMemberSnap?.exists()) {
+          if (existing.linkedUid && needMemberUpdate && existingMemberSnap?.exists()) {
             batch.update(doc(db, 'members', existing.linkedUid), {
-              isActive: nextIsActive,
+              ...(activeChanged ? { isActive: nextIsActive } : {}),
+              ...(storesChanged ? { assignedStoreIds: nextAssignedStoreIds } : {}),
               updatedAt: serverTimestamp(),
             });
           }
           await batch.commit();
           void recordAuditLog({
-            actionType: nextIsActive !== existing.isActive ? 'user_lock_toggle' : 'user_update',
+            actionType: activeChanged ? 'user_lock_toggle' : 'user_update',
             targetType: 'user',
             targetId: id,
             targetLabel: `${internalName} (${username})`,
-            summary:
-              nextIsActive !== existing.isActive
-                ? `${nextIsActive ? 'Mở khóa' : 'Khóa'} tài khoản nhân sự ${internalName}`
-                : `Cập nhật thông tin cơ bản cho ${internalName}`,
+            summary: activeChanged
+              ? `${nextIsActive ? 'Mở khóa' : 'Khóa'} tài khoản nhân sự ${internalName}`
+              : `Cập nhật thông tin cơ bản cho ${internalName}`,
           });
           pushToast({
             title: 'Đã cập nhật hồ sơ nhân viên',
@@ -4365,25 +4634,33 @@ export function useRealtimeSync() {
         data.defaultWorkspace !== undefined ? data.defaultWorkspace : existing.defaultWorkspace,
         nextAllowedWorkspaces
       );
+      const existingEffectiveStores = resolveEffectiveUserStoreIds(existing);
+      const rawNextAssignedStoreIds = canSelectMultipleStoresRole(role)
+        ? data.assignedStoreIds !== undefined
+          ? sanitizeStoreIds(data.assignedStoreIds)
+          : data.storeId !== undefined
+          ? sanitizeStoreIds([data.storeId, ...existingEffectiveStores])
+          : existingEffectiveStores
+        : [];
+      const nextStoreId = canSelectMultipleStoresRole(role)
+        ? rawNextAssignedStoreIds[0] ||
+          (data.assignedStoreIds !== undefined ? '' : clampString(data.storeId ?? existing.storeId ?? '', 128))
+        : '';
       const nextAssignedStoreIds =
-        role === 'store_manager'
-          ? sanitizeStoreIds(
-              data.assignedStoreIds !== undefined ? data.assignedStoreIds : existing.assignedStoreIds
-            )
-          : [];
-      const prevAssignedKioskIds =
-        existing.role === 'store_manager' ? sanitizeKioskIds(existing.assignedKioskIds) : [];
-      const nextAssignedKioskIds =
-        role === 'store_manager'
-          ? resolveEffectiveAssignedKioskIds({
-              assignedStoreIds: nextAssignedStoreIds,
-              assignedKioskIds:
-                data.assignedKioskIds !== undefined ? data.assignedKioskIds : existing.assignedKioskIds,
-              kiosks: takeawayKiosks,
-            })
-          : [];
-      const nextStoreId =
-        data.storeId !== undefined ? clampString(data.storeId, 128) : existing.storeId || '';
+        canSelectMultipleStoresRole(role) && nextStoreId && !rawNextAssignedStoreIds.includes(nextStoreId)
+          ? sanitizeStoreIds([nextStoreId, ...rawNextAssignedStoreIds])
+          : rawNextAssignedStoreIds;
+      const isKioskManagerRole = role === 'chain_manager' || role === 'store_manager';
+      const wasKioskManagerRole = existing.role === 'chain_manager' || existing.role === 'store_manager';
+      const prevAssignedKioskIds = wasKioskManagerRole ? sanitizeKioskIds(existing.assignedKioskIds) : [];
+      const nextAssignedKioskIds = isKioskManagerRole
+        ? resolveEffectiveAssignedKioskIds({
+            assignedStoreIds: nextAssignedStoreIds,
+            assignedKioskIds:
+              data.assignedKioskIds !== undefined ? data.assignedKioskIds : existing.assignedKioskIds,
+            kiosks: takeawayKiosks,
+          })
+        : [];
       const matchedStore = nextStoreId ? stores.find((s) => s.id === nextStoreId) : undefined;
       const department = matchedStore
         ? clampString(matchedStore.name, 120)
@@ -4425,7 +4702,7 @@ export function useRealtimeSync() {
         nextCanScheduleOpenings,
         previousAssignedKioskIds: prevAssignedKioskIds,
         nextAssignedKioskIds,
-        previousAssignedStoreIds: existing.assignedStoreIds || [],
+        previousAssignedStoreIds: existingEffectiveStores,
         nextAssignedStoreIds,
         previousAllowedWorkspaces: prevAllowedWorkspaces,
         nextAllowedWorkspaces,
@@ -4645,14 +4922,16 @@ export function useRealtimeSync() {
         defaultWorkspaceInput !== undefined ? defaultWorkspaceInput : staff.defaultWorkspace,
         finalAllowedWorkspaces
       );
-      const finalAssignedStoreIds =
-        finalRole === 'store_manager'
-          ? sanitizeStoreIds(
-              assignedStoreIds !== undefined ? assignedStoreIds : staff.assignedStoreIds
-            )
-          : [];
+      const finalAssignedStoreIds = canSelectMultipleStoresRole(finalRole)
+        ? resolveEffectiveUserStoreIds({
+            assignedStoreIds:
+              assignedStoreIds !== undefined ? assignedStoreIds : staff.assignedStoreIds,
+            storeId: assignedStoreIds !== undefined ? '' : staff.storeId,
+          })
+        : [];
+      const finalPrimaryStoreId = finalAssignedStoreIds[0] || '';
       const finalAssignedKioskIds =
-        finalRole === 'store_manager'
+        finalRole === 'chain_manager' || finalRole === 'store_manager'
           ? resolveEffectiveAssignedKioskIds({
               assignedStoreIds: finalAssignedStoreIds,
               assignedKioskIds:
@@ -4675,6 +4954,7 @@ export function useRealtimeSync() {
               canGoOpening: finalCanGoOpening,
               allowedWorkspaces: finalAllowedWorkspaces,
               defaultWorkspace: finalDefaultWorkspace,
+              storeId: finalPrimaryStoreId,
               assignedStoreIds: finalAssignedStoreIds,
               assignedKioskIds: finalAssignedKioskIds,
               isActive: true,
@@ -4831,7 +5111,15 @@ export function useRealtimeSync() {
       const internalName = clampString(data.internalName, 120);
       const username = validateUsername(data.username);
       const phone = clampString(data.phone, 40);
-      const storeId = clampString(data.storeId || '', 128);
+      const assignedStoreIds = canSelectMultipleStoresRole(data.role)
+        ? resolveEffectiveUserStoreIds({
+            assignedStoreIds: data.assignedStoreIds,
+            storeId: data.storeId,
+          })
+        : [];
+      const storeId = canSelectMultipleStoresRole(data.role)
+        ? assignedStoreIds[0] || clampString(data.storeId || '', 128)
+        : '';
       const matchedStore = storeId ? stores.find((s) => s.id === storeId) : undefined;
       const department = matchedStore
         ? clampString(matchedStore.name, 120)
@@ -4851,10 +5139,8 @@ export function useRealtimeSync() {
           ? sanitizeAllowedWorkspaces(data.allowedWorkspaces)
           : resolveAllowedWorkspaces(undefined);
       const defaultWorkspace = resolveDefaultWorkspace(data.defaultWorkspace, allowedWorkspaces);
-      const assignedStoreIds =
-        data.role === 'store_manager' ? sanitizeStoreIds(data.assignedStoreIds) : [];
       const assignedKioskIds =
-        data.role === 'store_manager'
+        data.role === 'chain_manager' || data.role === 'store_manager'
           ? resolveEffectiveAssignedKioskIds({
               assignedStoreIds,
               assignedKioskIds: data.assignedKioskIds,
@@ -5071,7 +5357,7 @@ export function useRealtimeSync() {
     async (payload: TakeawayStorePayloadInput) => {
       if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
       if (!sessionCapabilities.canManageTakeawayChain) {
-        throw new Error('Chỉ Quản trị viên, Owner hoặc Quản lý chuỗi mới có quyền cấu hình Đơn vị.');
+        throw new Error('Chỉ Quản trị viên hoặc Owner mới có quyền tạo Đơn vị mới.');
       }
 
       const unitType: UnitType = normalizeUnitType(payload.unitType);
@@ -5135,10 +5421,14 @@ export function useRealtimeSync() {
   const updateStore = useCallback(
     async (id: string, payload: TakeawayStorePayloadInput) => {
       if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
-      if (!sessionCapabilities.canManageTakeawayChain) {
-        throw new Error('Chỉ Quản trị viên, Owner hoặc Quản lý chuỗi mới có quyền sửa Đơn vị.');
-      }
       assertValidId(id, 'ID Đơn vị');
+      const canEditScopedStore =
+        sessionCapabilities.canManageTakeawayChain ||
+        (sessionCapabilities.role === 'chain_manager' &&
+          Boolean(sessionCapabilities.assignedStoreIds?.includes(id)));
+      if (!canEditScopedStore) {
+        throw new Error('Bạn chỉ có quyền sửa các Cửa hàng thuộc phạm vi quản lý của mình.');
+      }
       const existing = stores.find((s) => s.id === id);
       if (!existing) throw new Error('Không tìm thấy Đơn vị.');
 
@@ -5163,14 +5453,23 @@ export function useRealtimeSync() {
               address,
               notes,
               isActive: payload.isActive !== false,
-              teamUids: activeTeamUids,
+              ...(sessionCapabilities.canManageTakeawayChain ? { teamUids: activeTeamUids } : {}),
               updatedAt: serverTimestamp(),
             }),
         ];
 
         if (sessionCapabilities.canManageUsers && name !== existing.name) {
           for (const p of staffProfilesRaw) {
-            if (p.storeId === id) {
+            const canSyncDept =
+              sessionCapabilities.canApproveGoogleLink ||
+              canManagerManageStaff({
+                actorRole: sessionCapabilities.role,
+                actorUid: firebaseUser.uid,
+                actorStoreId: currentUser?.storeId,
+                actorAssignedStoreIds: sessionCapabilities.assignedStoreIds,
+                target: p,
+              });
+            if (canSyncDept && (p.storeId === id || p.assignedStoreIds?.[0] === id)) {
               ops.push((batch) =>
                 batch.update(doc(db, 'staffProfiles', p.id), {
                   department: name,
@@ -5201,7 +5500,10 @@ export function useRealtimeSync() {
     [
       firebaseUser,
       currentUser,
+      sessionCapabilities.canApproveGoogleLink,
       sessionCapabilities.canManageTakeawayChain,
+      sessionCapabilities.role,
+      sessionCapabilities.assignedStoreIds,
       sessionCapabilities.canManageUsers,
       stores,
       staffProfilesRaw,
@@ -5213,10 +5515,14 @@ export function useRealtimeSync() {
 
   const toggleStoreActive = useCallback(
     async (id: string, isActive: boolean) => {
-      if (!sessionCapabilities.canManageTakeawayChain) {
-        throw new Error('Bạn không có quyền thay đổi trạng thái Đơn vị.');
-      }
       assertValidId(id, 'ID Đơn vị');
+      const canEditScopedStore =
+        sessionCapabilities.canManageTakeawayChain ||
+        (sessionCapabilities.role === 'chain_manager' &&
+          Boolean(sessionCapabilities.assignedStoreIds?.includes(id)));
+      if (!canEditScopedStore) {
+        throw new Error('Bạn không có quyền thay đổi trạng thái Đơn vị này.');
+      }
       const existing = stores.find((s) => s.id === id);
       try {
         await updateDoc(doc(db, 'stores', id), {
@@ -5239,20 +5545,27 @@ export function useRealtimeSync() {
         handleFirestoreError(err, OperationType.UPDATE, `stores/${id}`);
       }
     },
-    [sessionCapabilities.canManageTakeawayChain, stores, recordAuditLog, pushToast]
+    [
+      sessionCapabilities.canManageTakeawayChain,
+      sessionCapabilities.role,
+      sessionCapabilities.assignedStoreIds,
+      stores,
+      recordAuditLog,
+      pushToast,
+    ]
   );
 
   const deleteStore = useCallback(
     async (id: string) => {
       if (!sessionCapabilities.canManageTakeawayChain) {
-        throw new Error('Bạn không có quyền xóa Đơn vị.');
+        throw new Error('Chỉ Quản trị viên hoặc Owner mới có quyền xóa Đơn vị.');
       }
       assertValidId(id, 'ID Đơn vị');
       const existing = stores.find((s) => s.id === id);
       if (takeawayKiosks.some((k) => k.storeId === id)) {
         throw new Error('Đơn vị đang có quầy takeaway trực thuộc. Vui lòng chuyển hoặc gỡ liên kết quầy trước khi xóa.');
       }
-      if (staffProfilesRaw.some((u) => u.storeId === id)) {
+      if (staffProfilesRaw.some((u) => resolveEffectiveUserStoreIds(u).includes(id))) {
         throw new Error('Đơn vị đang có nhân sự trực thuộc. Vui lòng chuyển đơn vị cho nhân sự trước khi xóa.');
       }
       try {
@@ -5296,8 +5609,8 @@ export function useRealtimeSync() {
           (p) =>
             p.isActive &&
             p.linkedUid &&
-            (isChainOperatorRole(p.role) ||
-              (p.role === 'store_manager' &&
+            (hasGlobalTakeawayAccessRole(p.role) ||
+              ((p.role === 'chain_manager' || p.role === 'store_manager') &&
                 (p.assignedKioskIds.includes(kioskId) ||
                   (storeId !== '' && p.assignedStoreIds.includes(storeId)))))
         )
@@ -5319,7 +5632,7 @@ export function useRealtimeSync() {
           (p) =>
             p.isActive &&
             p.linkedUid &&
-            (p.role !== 'store_manager' ||
+            (!(p.role === 'chain_manager' || p.role === 'store_manager') ||
               p.assignedKioskIds.includes(kioskId) ||
               (storeId !== '' && p.assignedStoreIds.includes(storeId)))
         )
@@ -5332,7 +5645,12 @@ export function useRealtimeSync() {
 
   const isAssignedStoreManagerForKiosk = useCallback(
     (kioskId: string): boolean => {
-      if (sessionCapabilities.role !== 'store_manager') return false;
+      if (
+        sessionCapabilities.role !== 'chain_manager' &&
+        sessionCapabilities.role !== 'store_manager'
+      ) {
+        return false;
+      }
       if (sessionCapabilities.assignedKioskIds.includes(kioskId)) return true;
       const kioskStoreId = takeawayKiosks.find((k) => k.id === kioskId)?.storeId || '';
       return Boolean(
@@ -5350,11 +5668,20 @@ export function useRealtimeSync() {
   const createKiosk = useCallback(
     async (payload: TakeawayKioskPayloadInput) => {
       if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
-      if (!sessionCapabilities.canManageTakeawayChain) {
-        throw new Error('Chỉ Owner, Quản lý chuỗi hoặc Quản trị viên mới có thể tạo quầy takeaway mới.');
+      const isGlobalTakeaway = sessionCapabilities.canManageTakeawayChain;
+      const isScopedChainMgr =
+        sessionCapabilities.role === 'chain_manager' &&
+        (sessionCapabilities.assignedStoreIds?.length ?? 0) > 0;
+      if (!isGlobalTakeaway && !isScopedChainMgr) {
+        throw new Error('Chỉ Owner, Quản trị viên hoặc Quản lý chuỗi (đã gán cửa hàng) mới có thể tạo quầy takeaway mới.');
       }
 
       const storeId = clampString(payload.storeId || '', 128);
+      if (!isGlobalTakeaway && isScopedChainMgr) {
+        if (!storeId || !sessionCapabilities.assignedStoreIds?.includes(storeId)) {
+          throw new Error('Quản lý chuỗi chỉ được tạo quầy thuộc Cửa hàng trong phạm vi quản lý của mình.');
+        }
+      }
       const code = clampString(payload.code, 40).toUpperCase();
       const name = clampString(payload.name, 160);
       const address = clampString(payload.address, 400);
@@ -5413,6 +5740,8 @@ export function useRealtimeSync() {
       firebaseUser,
       currentUser,
       sessionCapabilities.canManageTakeawayChain,
+      sessionCapabilities.role,
+      sessionCapabilities.assignedStoreIds,
       sessionCapabilities.canManageUsers,
       resolveKioskScopedManagerUids,
       resolveKioskScopedViewerUids,
@@ -5425,16 +5754,22 @@ export function useRealtimeSync() {
     async (id: string, payload: TakeawayKioskPayloadInput) => {
       if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
       assertValidId(id, 'ID quầy');
-      const isChainOp = sessionCapabilities.canManageTakeawayChain;
-      const isAssignedStoreMgr = isAssignedStoreManagerForKiosk(id);
-      if (!isChainOp && !isAssignedStoreMgr) {
+      const isGlobalTakeaway = sessionCapabilities.canManageTakeawayChain;
+      const isAssignedMgr = isAssignedStoreManagerForKiosk(id);
+      if (!isGlobalTakeaway && !isAssignedMgr) {
         throw new Error('Bạn không có quyền chỉnh sửa cấu hình quầy này.');
       }
 
       const existingKiosk = takeawayKiosks.find((k) => k.id === id);
-      const nextStoreId = isChainOp
+      const canEditStore = isGlobalTakeaway || sessionCapabilities.role === 'chain_manager';
+      const nextStoreId = canEditStore
         ? clampString(payload.storeId ?? existingKiosk?.storeId ?? '', 128)
         : existingKiosk?.storeId || '';
+      if (!isGlobalTakeaway && sessionCapabilities.role === 'chain_manager') {
+        if (!nextStoreId || !sessionCapabilities.assignedStoreIds?.includes(nextStoreId)) {
+          throw new Error('Quản lý chuỗi chỉ được gán quầy vào Cửa hàng thuộc phạm vi của mình.');
+        }
+      }
       const code = clampString(payload.code, 40).toUpperCase();
       const name = clampString(payload.name, 160);
       const address = clampString(payload.address, 400);
@@ -5464,7 +5799,7 @@ export function useRealtimeSync() {
           checkInNotice,
           shiftTemplates,
           isActive: payload.isActive !== false,
-          ...(isChainOp
+          ...(canEditStore
             ? {
                 storeId: nextStoreId,
                 managerUids: resolveKioskScopedManagerUids(id, nextStoreId),
@@ -5473,7 +5808,7 @@ export function useRealtimeSync() {
             : {}),
           updatedAt: serverTimestamp(),
         });
-        if (isChainOp && (existingKiosk?.storeId || '') !== nextStoreId) {
+        if (canEditStore && (existingKiosk?.storeId || '') !== nextStoreId && sessionCapabilities.canManageUsers) {
           await syncTeamUidsEverywhere().catch(() => {});
         }
         pushToast({
@@ -5489,6 +5824,9 @@ export function useRealtimeSync() {
       firebaseUser,
       currentUser,
       sessionCapabilities.canManageTakeawayChain,
+      sessionCapabilities.role,
+      sessionCapabilities.assignedStoreIds,
+      sessionCapabilities.canManageUsers,
       isAssignedStoreManagerForKiosk,
       takeawayKiosks,
       resolveKioskScopedManagerUids,
@@ -5889,8 +6227,10 @@ export function useRealtimeSync() {
         (p) =>
           p.isActive &&
           p.id !== currentUser.id &&
-          (isChainOperatorRole(p.role) ||
-            (p.role === 'store_manager' && p.assignedKioskIds.includes(kiosk.id)))
+          (hasGlobalTakeawayAccessRole(p.role) ||
+            ((p.role === 'chain_manager' || p.role === 'store_manager') &&
+              (p.assignedKioskIds.includes(kiosk.id) ||
+                (Boolean(kiosk.storeId) && p.assignedStoreIds.includes(String(kiosk.storeId))))))
       );
 
       const notifTitle = clampString(`Phản hồi điểm bán: ${kiosk.name}`, 200);
@@ -6121,10 +6461,19 @@ export function useRealtimeSync() {
             u.defaultWorkspace !== undefined ? u.defaultWorkspace : prev?.defaultWorkspace,
             allowedWorkspaces
           );
-          const assignedStoreIds =
-            role === 'store_manager' ? sanitizeStoreIds(u.assignedStoreIds) : [];
+          const assignedStoreIds = canSelectMultipleStoresRole(role)
+            ? resolveEffectiveUserStoreIds({
+                assignedStoreIds: u.assignedStoreIds,
+                storeId: u.storeId,
+              })
+            : [];
+          const primaryStoreId = canSelectMultipleStoresRole(role)
+            ? assignedStoreIds[0] || clampString(u.storeId || '', 128)
+            : '';
           const assignedKioskIds =
-            role === 'store_manager' ? sanitizeKioskIds(u.assignedKioskIds) : [];
+            role === 'chain_manager' || role === 'store_manager'
+              ? sanitizeKioskIds(u.assignedKioskIds)
+              : [];
           const isActive = Boolean(u.isActive);
 
           resolvedUidMap.set(staffId, linkedUid);
@@ -6142,7 +6491,7 @@ export function useRealtimeSync() {
                 defaultWorkspace,
                 assignedStoreIds,
                 assignedKioskIds,
-                storeId: clampString(u.storeId || '', 128),
+                storeId: primaryStoreId,
                 department: clampString(u.department, 120),
                 isActive,
                 linkedUid,
@@ -6161,7 +6510,7 @@ export function useRealtimeSync() {
                 defaultWorkspace,
                 assignedStoreIds,
                 assignedKioskIds,
-                storeId: clampString(u.storeId || '', 128),
+                storeId: primaryStoreId,
                 department: clampString(u.department, 120),
                 isActive,
                 linkedUid,
@@ -6197,6 +6546,8 @@ export function useRealtimeSync() {
               nextIsActive: isActive,
               previousCanScheduleOpenings: prev?.canScheduleOpenings ?? canScheduleOpenings,
               nextCanScheduleOpenings: canScheduleOpenings,
+              previousAssignedStoreIds: prev?.assignedStoreIds ?? assignedStoreIds,
+              nextAssignedStoreIds: assignedStoreIds,
               previousAssignedKioskIds: prev?.assignedKioskIds ?? assignedKioskIds,
               nextAssignedKioskIds: assignedKioskIds,
               previousAllowedWorkspaces: prev?.allowedWorkspaces,

@@ -53,11 +53,14 @@ import {
   canEditSchedulePermissionRole,
   canManageAnyTakeawayRole,
   canManagerManageStaff,
+  canSelectMultipleStoresRole,
   clampCoord,
   clampRadiusMeters,
   clampString,
   defaultCanScheduleOpeningsForRole,
+  hasGlobalTakeawayAccessRole,
   isChainOperatorRole,
+  mergeScopedStoreAssignments,
   normalizeUnitType,
   normalizeUserRole,
   resolveAllowedWorkspaces,
@@ -66,11 +69,13 @@ import {
   resolveDayOffTeamUids,
   resolveDefaultWorkspace,
   resolveEffectiveAssignedKioskIds,
+  resolveEffectiveUserStoreIds,
   resolveUserAccessSyncPlan,
   sanitizeAllowedWorkspaces,
   sanitizeId,
   sanitizeKioskIds,
   sanitizeStoreIds,
+  storesIntersect,
   unitTypeLabel,
   validateUsername,
 } from '../src/lib/firestoreValidation.ts';
@@ -172,6 +177,7 @@ import {
   evaluateGpsRadius,
   filterOpeningEligibleUsers,
   filterScopedKiosks,
+  filterStaffForKioskShift,
   formatWorkedDuration,
   groupKiosksByStore,
 } from '../src/utils/takeawayUtils.ts';
@@ -3303,7 +3309,8 @@ test('v3.0.0 Quầy Takeaway GPS Radius, Shift Timing, Scope & Cross-Workspace C
   ];
 
   assert.equal(canUserManageKiosk('owner', [], 'ksk_2'), true);
-  assert.equal(canUserManageKiosk('chain_manager', [], 'ksk_2'), true);
+  assert.equal(canUserManageKiosk('chain_manager', [], 'ksk_2'), false);
+  assert.equal(canUserManageKiosk('chain_manager', ['ksk_2'], 'ksk_2'), true);
   assert.equal(canUserManageKiosk('store_manager', ['ksk_1'], 'ksk_1'), true);
   assert.equal(canUserManageKiosk('store_manager', ['ksk_1'], 'ksk_2'), false);
   assert.deepEqual(
@@ -4257,7 +4264,197 @@ test('Automated Version Assessment, Changelog/Fallback Sync & Live Server Versio
   assert.equal(serverSrc.includes('FALLBACK_APP_VERSION'), true);
 });
 
+test('Multi-store RBAC & Chain Manager <-> Store Manager hierarchy: scoping, intersection, preservation & rules', () => {
+  // 1. Role capabilities matrix: multi-store roles vs global Takeaway vs Khai Truong chain operator
+  assert.equal(hasGlobalTakeawayAccessRole('admin'), true);
+  assert.equal(hasGlobalTakeawayAccessRole('owner'), true);
+  assert.equal(hasGlobalTakeawayAccessRole('chain_manager'), false);
+  assert.equal(hasGlobalTakeawayAccessRole('manager'), false);
+  assert.equal(hasGlobalTakeawayAccessRole('store_manager'), false);
+  assert.equal(hasGlobalTakeawayAccessRole('shop_manager'), false);
+  assert.equal(hasGlobalTakeawayAccessRole('staff'), false);
 
+  assert.equal(canSelectMultipleStoresRole('admin'), false);
+  assert.equal(canSelectMultipleStoresRole('owner'), false);
+  assert.equal(canSelectMultipleStoresRole('chain_manager'), true);
+  assert.equal(canSelectMultipleStoresRole('store_manager'), true);
+  assert.equal(canSelectMultipleStoresRole('shop_manager'), true);
+  assert.equal(canSelectMultipleStoresRole('staff'), true);
 
+  // Chain manager stays chain-wide for Khai Truong
+  assert.equal(isChainOperatorRole('chain_manager'), true);
 
+  // 2. Store resolution, intersection, and out-of-scope store preservation
+  assert.deepEqual(
+    resolveEffectiveUserStoreIds({ assignedStoreIds: ['str_2', 'str_1'], storeId: 'str_3' }),
+    ['str_2', 'str_1', 'str_3']
+  );
+  assert.deepEqual(resolveEffectiveUserStoreIds({ storeId: 'str_legacy' }), ['str_legacy']);
 
+  assert.equal(storesIntersect(['str_1', 'str_2'], ['str_2', 'str_3']), true);
+  assert.equal(storesIntersect(['str_1'], ['str_2', 'str_3']), false);
+
+  // Manager of [str_1, str_3] edits staff in [str_1, str_2, str_3]: unchecks str_3, keeps str_1 -> str_2 must be preserved!
+  assert.deepEqual(
+    mergeScopedStoreAssignments({
+      existingStoreIds: ['str_1', 'str_2', 'str_3'],
+      selectedScopedStoreIds: ['str_1'],
+      actorAllowedStoreIds: ['str_1', 'str_3'],
+    }),
+    ['str_1', 'str_2']
+  );
+  // Manager of [str_1] unchecks all stores in their scope -> out-of-scope str_2 still preserved
+  assert.deepEqual(
+    mergeScopedStoreAssignments({
+      existingStoreIds: ['str_1', 'str_2'],
+      selectedScopedStoreIds: [],
+      actorAllowedStoreIds: ['str_1'],
+    }),
+    ['str_2']
+  );
+
+  // 3. Chain Manager <-> Store Manager hierarchy & multi-store staff visibility
+  assert.equal(
+    canManagerManageStaff({
+      actorRole: 'chain_manager',
+      actorUid: 'uid_cm_1',
+      actorAssignedStoreIds: ['str_1', 'str_2'],
+      target: { role: 'store_manager', assignedStoreIds: ['str_2', 'str_9'] },
+    }),
+    true
+  );
+  assert.equal(
+    canManagerManageStaff({
+      actorRole: 'chain_manager',
+      actorUid: 'uid_cm_1',
+      actorAssignedStoreIds: ['str_1', 'str_2'],
+      target: { role: 'store_manager', assignedStoreIds: ['str_9'] },
+    }),
+    false
+  );
+  // Peer or higher roles remain out of chain_manager management
+  assert.equal(
+    canManagerManageStaff({
+      actorRole: 'chain_manager',
+      actorUid: 'uid_cm_1',
+      actorAssignedStoreIds: ['str_1'],
+      target: { role: 'chain_manager', assignedStoreIds: ['str_1'] },
+    }),
+    false
+  );
+  assert.equal(
+    canManagerManageStaff({
+      actorRole: 'chain_manager',
+      actorUid: 'uid_cm_1',
+      actorAssignedStoreIds: ['str_1'],
+      target: { role: 'shop_manager', assignedStoreIds: ['str_1'] },
+    }),
+    false
+  );
+  assert.equal(
+    canManagerManageStaff({
+      actorRole: 'chain_manager',
+      actorUid: 'uid_cm_1',
+      actorAssignedStoreIds: ['str_1'],
+      target: { role: 'owner', assignedStoreIds: [] },
+    }),
+    false
+  );
+
+  // Store Manager & Shop Manager multi-store staff management
+  assert.equal(
+    canManagerManageStaff({
+      actorRole: 'store_manager',
+      actorUid: 'uid_sm_1',
+      actorAssignedStoreIds: ['str_2'],
+      target: { role: 'staff', assignedStoreIds: ['str_1', 'str_2'] },
+    }),
+    true
+  );
+  assert.equal(
+    canManagerManageStaff({
+      actorRole: 'store_manager',
+      actorUid: 'uid_sm_1',
+      actorAssignedStoreIds: ['str_2'],
+      target: { role: 'store_manager', assignedStoreIds: ['str_2'] },
+    }),
+    false
+  );
+  assert.equal(
+    canManagerManageStaff({
+      actorRole: 'shop_manager',
+      actorUid: 'uid_shop_1',
+      actorAssignedStoreIds: ['str_2', 'str_4'],
+      actorDepartment: 'Quán Alpha',
+      target: { role: 'staff', assignedStoreIds: ['str_4'], department: 'Khác' },
+    }),
+    true
+  );
+
+  // 4. Scoped Takeaway Kiosks + Store -> Kiosk auto-sync + Shift staff filter
+  const kiosksForScope = [
+    { id: 'ksk_1', storeId: 'str_1' },
+    { id: 'ksk_2', storeId: 'str_2' },
+    { id: 'ksk_3', storeId: 'str_3' },
+  ] as TakeawayKiosk[];
+
+  assert.deepEqual(
+    resolveEffectiveAssignedKioskIds({
+      assignedStoreIds: ['str_1', 'str_3'],
+      assignedKioskIds: [],
+      kiosks: kiosksForScope,
+    }),
+    ['ksk_1', 'ksk_3']
+  );
+
+  assert.deepEqual(
+    filterScopedKiosks(kiosksForScope, 'chain_manager', [], ['str_2']).map((k) => k.id),
+    ['ksk_2']
+  );
+  assert.equal(canUserManageKiosk('chain_manager', [], 'ksk_2', ['str_2'], 'str_2'), true);
+  assert.equal(canUserManageKiosk('chain_manager', [], 'ksk_1', ['str_2'], 'str_1'), false);
+  assert.equal(canUserManageKiosk('admin', [], 'ksk_1', [], 'str_1'), true);
+  assert.equal(canUserManageKiosk('owner', [], 'ksk_3', [], 'str_3'), true);
+
+  const staffPool = [
+    { id: 'u1', internalName: 'An (S1+S2)', isActive: true, storeId: 'str_1', assignedStoreIds: ['str_1', 'str_2'] },
+    { id: 'u2', internalName: 'Bình (S3)', isActive: true, storeId: 'str_3', assignedStoreIds: ['str_3'] },
+    { id: 'u3', internalName: 'Chi (Nghỉ)', isActive: false, storeId: 'str_2', assignedStoreIds: ['str_2'] },
+  ] as UserProfile[];
+
+  assert.deepEqual(
+    filterStaffForKioskShift({
+      users: staffPool,
+      kioskStoreId: 'str_2',
+      includeOtherStores: false,
+      retainedUserIds: [],
+    }).map((u) => u.id),
+    ['u1']
+  );
+  assert.deepEqual(
+    filterStaffForKioskShift({
+      users: staffPool,
+      kioskStoreId: 'str_2',
+      includeOtherStores: true,
+      retainedUserIds: [],
+    }).map((u) => u.id),
+    ['u1', 'u2']
+  );
+
+  // 5. Structural wiring checks across firestore.rules, server.ts, App.tsx, KioskShiftFormModal, and TakeawayAttendanceView
+  const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  assert.equal(rulesSrc.includes('function hasGlobalTakeawayAccess()'), true);
+  assert.equal(rulesSrc.includes('function isScopedTakeawayManagerForKiosk(kioskId)'), true);
+  assert.equal(rulesSrc.includes('function effectiveAssignedStoreIds(data)'), true);
+  assert.equal(rulesSrc.includes('effectiveAssignedStoreIds(incoming()).removeAll(actorEffectiveAssignedStoreIds())'), true);
+
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.equal(serverSrc.includes('hasGlobalTakeawayAccessRole'), true);
+
+  const shiftModalSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/KioskShiftFormModal.tsx'), 'utf8');
+  assert.equal(shiftModalSrc.includes('filterStaffForKioskShift'), true);
+  assert.equal(shiftModalSrc.includes('Hiện thêm nhân sự cửa hàng khác'), true);
+
+  const attendanceSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TakeawayAttendanceView.tsx'), 'utf8');
+  assert.equal(attendanceSrc.includes('hasGlobalTakeawayAccessRole'), true);
+});

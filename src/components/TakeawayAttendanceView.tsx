@@ -26,6 +26,7 @@ import {
   formatYMD,
   getGoogleMapsDirectionsUrl,
 } from '../utils/scheduleUtils';
+import { hasGlobalTakeawayAccessRole } from '../lib/firestoreValidation';
 import {
   attendanceCheckInStatusLabel,
   attendanceCheckOutStatusLabel,
@@ -243,8 +244,9 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
   const filteredManagerAttendances = useMemo(() => {
     if (!canManageAssignedKiosks) return [];
     const allowedKioskSet = new Set(scopedKiosks.map((k) => k.id));
+    const isGlobal = hasGlobalTakeawayAccessRole(sessionRole);
     return attendances.filter((att) => {
-      if (sessionRole === 'store_manager' && !allowedKioskSet.has(att.kioskId)) return false;
+      if (!isGlobal && !allowedKioskSet.has(att.kioskId)) return false;
       if (logKioskFilter !== 'all' && att.kioskId !== logKioskFilter) return false;
       if (logDateFilter && att.workDate !== logDateFilter) return false;
       if (logWarningOnly && !att.checkInGpsWarning && !att.checkOutGpsWarning) return false;
@@ -271,7 +273,12 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
   const summaryStats = useMemo(() => {
     const todayMyShifts = myShifts.filter((s) => s.workDate === todayYMD);
     const todayCheckedIn = todayMyShifts.filter((s) => attendanceByShiftId.get(s.id)?.checkInAt).length;
-    const todayLog = attendances.filter((a) => a.workDate === todayYMD);
+    const isGlobal = hasGlobalTakeawayAccessRole(sessionRole);
+    const allowedKioskSet = new Set(scopedKiosks.map((k) => k.id));
+    const scopedAttendances = isGlobal
+      ? attendances
+      : attendances.filter((a) => allowedKioskSet.has(a.kioskId));
+    const todayLog = scopedAttendances.filter((a) => a.workDate === todayYMD);
     const todayWarnings = todayLog.filter((a) => a.checkInGpsWarning || a.checkOutGpsWarning).length;
     return {
       todayMyCount: todayMyShifts.length,
@@ -279,7 +286,7 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
       todayLogCount: todayLog.length,
       todayWarnings,
     };
-  }, [myShifts, todayYMD, attendanceByShiftId, attendances]);
+  }, [myShifts, todayYMD, attendanceByShiftId, attendances, scopedKiosks, sessionRole]);
 
   return (
     <div className="space-y-4">
@@ -528,8 +535,8 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                 Bảng theo dõi chấm công theo quầy ({filteredManagerAttendances.length})
               </h2>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                {sessionRole === 'store_manager'
-                  ? `Hiển thị dữ liệu chấm công các quầy bạn được phân công (${scopedKiosks.length} quầy)`
+                {!hasGlobalTakeawayAccessRole(sessionRole)
+                  ? `Hiển thị dữ liệu chấm công các quầy thuộc phạm vi được phân công (${scopedKiosks.length} quầy)`
                   : 'Hiển thị dữ liệu chấm công toàn chuỗi Takeaway'}
               </p>
             </div>

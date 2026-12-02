@@ -304,22 +304,22 @@ export function buildInteractiveTourSteps(config: InteractiveTourConfig): Onboar
       shop_manager: {
         title: 'Chào mừng Quản lý quán',
         description: config.canScheduleOpenings
-          ? 'Bạn quản lý đội ngũ khai trương theo Bộ phận/người tạo, có quyền tạo & xếp lịch khai trương, báo off hộ nhân sự và tạo hồ sơ nhân viên trong Cấu hình.'
-          : 'Bạn theo dõi toàn bộ lịch khai trương, báo/sửa lịch off hộ nhân sự và tạo mới/quản lý nhân viên thuộc Bộ phận trong tab Cấu hình.',
+          ? 'Bạn quản lý đội ngũ khai trương theo Bộ phận, nhiều Cửa hàng được chọn hoặc nhân sự mình tạo; có quyền tạo & xếp lịch khai trương và báo off hộ.'
+          : 'Bạn theo dõi toàn bộ lịch khai trương, báo/sửa lịch off hộ nhân sự và tạo mới/quản lý nhân viên thuộc Bộ phận hoặc Cửa hàng chung trong tab Cấu hình.',
         hint: 'Quản lý quán không gán quầy Takeaway mà tập trung điều phối nhân sự khai trương của mình.',
       },
       store_manager: {
         title: 'Chào mừng Quản lý cửa hàng',
         description: config.canScheduleOpenings
-          ? 'Bạn phụ trách nhân sự và các Quầy thuộc Cửa hàng được gán, đồng thời có quyền điều phối điểm khai trương và báo lịch off hộ.'
-          : 'Bạn theo dõi toàn bộ lịch khai trương, báo lịch off hộ và quản lý nhân viên/quầy thuộc các Cửa hàng được Admin giao.',
-        hint: 'Phạm vi nhân sự và quầy của bạn tự động lọc theo các Cửa hàng được phân công.',
+          ? 'Bạn phụ trách nhiều Cửa hàng được giao, các Quầy trực thuộc và nhân sự có ít nhất 1 Cửa hàng chung, đồng thời được phép xếp lịch khai trương.'
+          : 'Bạn theo dõi toàn bộ lịch khai trương, báo lịch off hộ và quản lý quầy/nhân viên thuộc nhiều Cửa hàng được Admin hoặc Quản lý chuỗi giao.',
+        hint: 'Phạm vi nhân sự và quầy của bạn tự động lọc theo tập Cửa hàng được phân công.',
       },
       chain_manager: {
         title: 'Chào mừng Quản lý chuỗi',
         description:
-          'Bạn điều phối toàn chuỗi trên Khai Trương & Quầy Takeaway, quản lý danh mục Đơn vị (Cửa hàng/Quán/Bộ phận) và bật/tắt quyền "Có thể đi khai trương" của nhân sự.',
-        hint: 'Mọi điểm khai trương, quầy Takeaway và cảnh báo trùng ca toàn chuỗi đều hiển thị đầy đủ.',
+          'Bạn điều phối Khai Trương toàn chuỗi, đồng thời quản lý cụm nhiều Cửa hàng được giao cùng các Quản lý cửa hàng trực thuộc, Quầy Takeaway và nhân sự trong phạm vi.',
+        hint: 'Lịch Khai Trương hiển thị toàn chuỗi, còn Quầy Takeaway và Nhân sự lọc theo các Cửa hàng bạn phụ trách.',
       },
       owner: {
         title: 'Chào mừng Owner',
@@ -470,9 +470,9 @@ export function buildInteractiveTourSteps(config: InteractiveTourConfig): Onboar
       description:
         role === 'staff'
           ? 'Tra cứu thông tin các Quầy thuộc phạm vi tham gia, khung giờ ca, địa chỉ và quy định Lưu ý điểm bán.'
-          : role === 'store_manager'
-          ? 'Tạo/chỉnh sửa các Quầy thuộc Cửa hàng được giao, cấu hình bán kính GPS (10m–5.000m), khung ca mẫu và Lưu ý điểm bán.'
-          : 'Quản trị danh sách Quầy gom theo từng Cửa hàng, thiết lập tọa độ GPS, khung ca mẫu và nội dung Lưu ý điểm bán.',
+          : role === 'store_manager' || role === 'chain_manager'
+          ? 'Quản lý các Quầy thuộc nhiều Cửa hàng được giao, cấu hình bán kính GPS (10m–5.000m), khung ca mẫu và Lưu ý điểm bán.'
+          : 'Quản trị toàn bộ Quầy gom theo từng Cửa hàng, thiết lập tọa độ GPS, khung ca mẫu và nội dung Lưu ý điểm bán.',
       actionHint: 'Bán kính GPS linh hoạt giúp nhận biết chấm công đúng vị trí quầy.',
       roles: [roleGroup],
     });
@@ -502,12 +502,12 @@ export function buildInteractiveTourSteps(config: InteractiveTourConfig): Onboar
       title: 'Tab Cấu hình theo đúng phạm vi vai trò',
       description:
         role === 'admin'
-          ? 'Quản trị toàn hệ thống: cấp quyền đa phân hệ (Khai Trương / Takeaway) cho từng người, quản lý Đơn vị (Cửa hàng/Quán/Bộ phận), Duyệt Google, Nhật ký thao tác và Sao lưu JSON.'
+          ? 'Quản trị toàn hệ thống: cấp quyền đa phân hệ (Khai Trương / Takeaway) và nhiều Cửa hàng cho từng người, quản lý Đơn vị, Duyệt Google, Nhật ký và Sao lưu JSON.'
           : role === 'chain_manager'
-          ? 'Quản lý danh mục Đơn vị (Cửa hàng/Quán/Bộ phận), bật/tắt quyền "Có thể đi khai trương" cho nhân sự, tạo/sửa nhân viên và xem Nhật ký thao tác của bạn.'
+          ? 'Quản lý Đơn vị trong cụm Cửa hàng được giao, tạo/sửa/khóa và phân công Cửa hàng cho Quản lý cửa hàng trực thuộc & Nhân viên, kèm bật/tắt cờ "Có thể đi khai trương".'
           : role === 'store_manager'
-          ? 'Tạo mới, sửa thông tin cơ bản và khóa/mở khóa nhân viên thuộc các Cửa hàng bạn quản lý; xem Nhật ký thao tác của bạn và chỉnh Thông báo/Giao diện.'
-          : 'Tạo mới, sửa thông tin cơ bản và khóa/mở khóa nhân viên thuộc Bộ phận của bạn hoặc do bạn khởi tạo; xem Nhật ký thao tác và chỉnh giao diện cá nhân.',
+          ? 'Tạo mới, sửa thông tin cơ bản, phân công Cửa hàng trong phạm vi và khóa/mở khóa nhân viên trùng ít nhất 1 Cửa hàng chung; xem Nhật ký thao tác cá nhân.'
+          : 'Tạo mới, sửa thông tin cơ bản và khóa/mở khóa nhân viên trùng Cửa hàng, cùng Bộ phận hoặc do bạn khởi tạo; xem Nhật ký thao tác và chỉnh giao diện cá nhân.',
       actionHint:
         role === 'admin'
           ? 'Nhớ tích chọn phân hệ "Quầy Takeaway" cho những nhân sự cần chấm công tại quầy.'

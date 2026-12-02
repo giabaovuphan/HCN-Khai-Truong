@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Clock,
@@ -56,6 +56,8 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
   const [isActive, setIsActive] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const defaultSingleStoreRef = useRef<string>('');
+  defaultSingleStoreRef.current = canEditStore && stores.length === 1 ? stores[0].id : '';
 
   useEffect(() => {
     if (!isOpen) return;
@@ -76,7 +78,7 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
       );
       setIsActive(editingKiosk.isActive !== false);
     } else {
-      setStoreId('');
+      setStoreId(defaultSingleStoreRef.current);
       setCode('');
       setName('');
       setAddress('');

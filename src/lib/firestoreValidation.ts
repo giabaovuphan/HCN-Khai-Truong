@@ -112,6 +112,21 @@ export function isChainOperatorRole(raw: unknown): boolean {
   return role === 'admin' || role === 'owner' || role === 'chain_manager';
 }
 
+export function hasGlobalTakeawayAccessRole(raw: unknown): boolean {
+  const role = normalizeUserRole(raw);
+  return role === 'admin' || role === 'owner';
+}
+
+export function canSelectMultipleStoresRole(raw: unknown): boolean {
+  const role = normalizeUserRole(raw);
+  return (
+    role === 'chain_manager' ||
+    role === 'store_manager' ||
+    role === 'shop_manager' ||
+    role === 'staff'
+  );
+}
+
 export function canManageAnyTakeawayRole(raw: unknown): boolean {
   const role = normalizeUserRole(raw);
   return role === 'admin' || role === 'owner' || role === 'chain_manager' || role === 'store_manager';
@@ -190,28 +205,45 @@ export function canManagerManageStaff(params: {
   target: {
     role: LegacyUserRole;
     storeId?: string;
+    assignedStoreIds?: string[];
     department?: string;
     createdByUid?: string;
   };
 }): boolean {
   const actorRole = normalizeUserRole(params.actorRole);
-  if (actorRole === 'admin' || actorRole === 'chain_manager') return true;
+  if (actorRole === 'admin') return true;
   const targetRole = normalizeUserRole(params.target.role);
-  if (targetRole !== 'staff') return false;
   const actorUid = String(params.actorUid || '').trim();
+  const actorEffectiveStores = resolveEffectiveUserStoreIds({
+    assignedStoreIds: params.actorAssignedStoreIds,
+    storeId: params.actorStoreId,
+  });
+  const targetEffectiveStores = resolveEffectiveUserStoreIds({
+    assignedStoreIds: params.target.assignedStoreIds,
+    storeId: params.target.storeId,
+  });
+
+  if (actorRole === 'chain_manager') {
+    if (targetRole !== 'store_manager' && targetRole !== 'staff') {
+      return false;
+    }
+    if (actorUid && params.target.createdByUid && params.target.createdByUid === actorUid) {
+      if (targetRole === 'staff' || targetEffectiveStores.length === 0) {
+        return true;
+      }
+    }
+    return storesIntersect(actorEffectiveStores, targetEffectiveStores);
+  }
+
+  if (targetRole !== 'staff') return false;
   if (actorUid && params.target.createdByUid && params.target.createdByUid === actorUid) {
     return true;
   }
   if (actorRole === 'store_manager') {
-    const allowedStores = sanitizeStoreIds(params.actorAssignedStoreIds ?? []);
-    return Boolean(params.target.storeId && allowedStores.includes(params.target.storeId));
+    return storesIntersect(actorEffectiveStores, targetEffectiveStores);
   }
   if (actorRole === 'shop_manager') {
-    if (
-      params.actorStoreId &&
-      params.target.storeId &&
-      params.actorStoreId === params.target.storeId
-    ) {
+    if (storesIntersect(actorEffectiveStores, targetEffectiveStores)) {
       return true;
     }
     const actorDeptKey = normalizeStoreNameKey(params.actorDepartment);
@@ -306,6 +338,39 @@ export function sanitizeKioskIds(kioskIds: unknown): string[] {
 
 export function sanitizeStoreIds(storeIds: unknown): string[] {
   return sanitizeKioskIds(storeIds);
+}
+
+export function resolveEffectiveUserStoreIds(params: {
+  assignedStoreIds?: unknown;
+  storeId?: unknown;
+}): string[] {
+  const fromArray = Array.isArray(params.assignedStoreIds) ? params.assignedStoreIds : [];
+  const single = params.storeId ? [String(params.storeId)] : [];
+  return sanitizeStoreIds([...fromArray, ...single]);
+}
+
+export function storesIntersect(storeIdsA: unknown, storeIdsB: unknown): boolean {
+  const listA = sanitizeStoreIds(storeIdsA);
+  if (listA.length === 0) return false;
+  const setB = new Set(sanitizeStoreIds(storeIdsB));
+  if (setB.size === 0) return false;
+  return listA.some((id) => setB.has(id));
+}
+
+export function mergeScopedStoreAssignments(params: {
+  existingStoreIds?: unknown;
+  selectedScopedStoreIds?: unknown;
+  actorAllowedStoreIds?: unknown;
+}): string[] {
+  const existing = sanitizeStoreIds(params.existingStoreIds ?? []);
+  const selected = sanitizeStoreIds(params.selectedScopedStoreIds ?? []);
+  if (params.actorAllowedStoreIds === undefined || params.actorAllowedStoreIds === null) {
+    return selected;
+  }
+  const actorAllowedSet = new Set(sanitizeStoreIds(params.actorAllowedStoreIds));
+  const preservedOutOfScope = existing.filter((id) => !actorAllowedSet.has(id));
+  const scopedSelected = selected.filter((id) => actorAllowedSet.has(id));
+  return sanitizeStoreIds([...scopedSelected, ...preservedOutOfScope]);
 }
 
 export function normalizeStoreNameKey(name: unknown): string {

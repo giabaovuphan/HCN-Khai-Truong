@@ -376,9 +376,15 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
       {/* Section 2: Đơn vị (Quán / Cửa hàng / Bộ phận) */}
       {activeSection === 'units' && canConfigureUnits && (
         <UnitsManagerPanel
-          stores={stores}
+          stores={
+            actorRole === 'chain_manager'
+              ? stores.filter((s) => sessionCapabilities.assignedStoreIds?.includes(s.id))
+              : stores
+          }
           kiosks={kiosks}
           users={users}
+          canCreateUnit={isAdmin || sessionCapabilities.canManageTakeawayChain}
+          canDeleteUnit={isAdmin || sessionCapabilities.canManageTakeawayChain}
           onCreateStore={onCreateStore}
           onUpdateStore={onUpdateStore}
           onToggleStoreActive={onToggleStoreActive}

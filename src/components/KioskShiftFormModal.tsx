@@ -20,7 +20,10 @@ import type {
   UserProfile,
 } from '../shared/types';
 import { formatFullDisplayDate, formatYMD } from '../utils/scheduleUtils';
-import { collectKioskShiftConflicts } from '../utils/takeawayUtils';
+import {
+  collectKioskShiftConflicts,
+  filterStaffForKioskShift,
+} from '../utils/takeawayUtils';
 import { ClearableInput } from './ClearableFields';
 import { MultiDateSelectInput } from './MultiDateSelectInput';
 
@@ -63,6 +66,7 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
   const [shiftTemplateId, setShiftTemplateId] = useState<string>('');
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
   const [staffSearch, setStaffSearch] = useState('');
+  const [includeOtherStoreStaff, setIncludeOtherStoreStaff] = useState(false);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -79,6 +83,7 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
     setWorkDates([formatYMD(new Date())]);
     setSelectedUserIds([]);
     setStaffSearch('');
+    setIncludeOtherStoreStaff(false);
     setNotes('');
     setError(null);
     setSaving(false);
@@ -104,16 +109,27 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
     [selectedKiosk, shiftTemplateId]
   );
 
+  const scopedUsers = useMemo(
+    () =>
+      filterStaffForKioskShift({
+        users: activeUsers,
+        kioskStoreId: selectedKiosk?.storeId,
+        includeOtherStores: includeOtherStoreStaff,
+        retainedUserIds: selectedUserIds,
+      }),
+    [activeUsers, selectedKiosk?.storeId, includeOtherStoreStaff, selectedUserIds]
+  );
+
   const filteredUsers = useMemo(() => {
     const q = staffSearch.trim().toLowerCase();
-    if (!q) return activeUsers;
-    return activeUsers.filter(
+    if (!q) return scopedUsers;
+    return scopedUsers.filter(
       (u) =>
         u.internalName.toLowerCase().includes(q) ||
         u.username.toLowerCase().includes(q) ||
         u.department.toLowerCase().includes(q)
     );
-  }, [activeUsers, staffSearch]);
+  }, [scopedUsers, staffSearch]);
 
   const conflicts = useMemo(() => {
     if (!selectedKiosk || !selectedTemplate || selectedUserIds.length === 0 || workDates.length === 0) {
@@ -328,6 +344,23 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
               )}
             </div>
 
+            {selectedKiosk?.storeId && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-600 dark:text-zinc-400">
+                <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={includeOtherStoreStaff}
+                    onChange={(e) => setIncludeOtherStoreStaff(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-orange-600 rounded cursor-pointer"
+                  />
+                  <span>Hiện thêm nhân sự cửa hàng khác</span>
+                </label>
+                <span className="font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
+                  {scopedUsers.length}/{activeUsers.length} nhân sự
+                </span>
+              </div>
+            )}
+
             <ClearableInput
               type="text"
               value={staffSearch}
@@ -341,8 +374,24 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
 
             <div className="max-h-48 overflow-y-auto border border-zinc-200 dark:border-zinc-800 rounded-xl divide-y divide-zinc-100 dark:divide-zinc-800 bg-white dark:bg-zinc-950">
               {filteredUsers.length === 0 ? (
-                <div className="p-4 text-center text-xs text-zinc-500 dark:text-zinc-400">
-                  Không tìm thấy nhân sự phù hợp.
+                <div className="p-4 text-center text-xs text-zinc-500 dark:text-zinc-400 space-y-2">
+                  <div>
+                    {scopedUsers.length === 0 && selectedKiosk?.storeId && !includeOtherStoreStaff
+                      ? 'Chưa có nhân sự nào được gắn vào Cửa hàng của quầy này.'
+                      : 'Không tìm thấy nhân sự phù hợp.'}
+                  </div>
+                  {scopedUsers.length === 0 &&
+                    selectedKiosk?.storeId &&
+                    !includeOtherStoreStaff &&
+                    activeUsers.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setIncludeOtherStoreStaff(true)}
+                        className="text-orange-600 dark:text-orange-400 font-semibold hover:underline cursor-pointer"
+                      >
+                        Hiện thêm nhân sự cửa hàng khác ({activeUsers.length})
+                      </button>
+                    )}
                 </div>
               ) : (
                 filteredUsers.map((u) => {

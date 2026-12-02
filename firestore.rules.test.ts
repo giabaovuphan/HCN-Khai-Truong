@@ -259,4 +259,83 @@ export async function runDirtyDozenChecks(testEnv: RulesTestEnvironment) {
       updatedAt: serverTimestamp(),
     })
   );
+
+  // 19. Chain Manager Creating Kiosk Outside Assigned Stores
+  const chainMgrDb = testEnv
+    .authenticatedContext('chain_mgr_uid_1', { email: 'chainmgr1@example.com', email_verified: true })
+    .firestore();
+  await assertFails(
+    setDoc(doc(chainMgrDb, 'takeawayKiosks', 'ksk_out_of_scope'), {
+      id: 'ksk_out_of_scope',
+      storeId: 'str_other_chain',
+      code: 'TK-OOS',
+      name: 'Quầy ngoài phạm vi',
+      address: '99 Đường X',
+      lat: null,
+      lng: null,
+      mapsUrl: '',
+      radiusMeters: 150,
+      checkInNotice: '',
+      shiftTemplates: [],
+      isActive: true,
+      createdBy: 'usr_chain_mgr_1',
+      createdByUid: 'chain_mgr_uid_1',
+      managerUids: ['chain_mgr_uid_1'],
+      viewerUids: ['chain_mgr_uid_1'],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 20. Chain Manager Escalating New Profile to chain_manager / Outside Assigned Stores
+  await assertFails(
+    setDoc(doc(chainMgrDb, 'staffProfiles', 'usr_escalate_chain'), {
+      id: 'usr_escalate_chain',
+      internalName: 'Escalated Peer',
+      username: 'escalated.peer',
+      role: 'chain_manager',
+      canScheduleOpenings: false,
+      canGoOpening: true,
+      allowedWorkspaces: ['opening', 'takeaway'],
+      defaultWorkspace: 'takeaway',
+      storeId: 'str_1',
+      assignedStoreIds: ['str_1'],
+      assignedKioskIds: [],
+      department: 'Cửa hàng 1',
+      isActive: true,
+      linkedUid: '',
+      createdByUid: 'chain_mgr_uid_1',
+      teamUids: ['chain_mgr_uid_1'],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 21. Store Manager Stripping Out-of-Scope Store From Multi-Store Staff
+  await assertFails(
+    updateDoc(doc(storeMgrDb, 'staffProfiles', 'usr_multistore_staff'), {
+      storeId: 'str_1',
+      assignedStoreIds: ['str_1'], // attempts to drop 'str_2' belonging to another manager
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 22. Chain Manager Deleting Existing Store Outside Admin/Owner Authority
+  await assertFails(
+    setDoc(doc(chainMgrDb, 'stores', 'str_create_denied'), {
+      id: 'str_create_denied',
+      code: 'CH-DENY',
+      name: 'Cửa hàng tự tạo',
+      unitType: 'store',
+      address: '',
+      notes: '',
+      isActive: true,
+      createdBy: 'usr_chain_mgr_1',
+      createdByUid: 'chain_mgr_uid_1',
+      teamUids: ['chain_mgr_uid_1'],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
 }
+

@@ -26,7 +26,7 @@
     },
     "TeamMember": {
       "title": "TeamMember",
-      "description": "Authoritative RBAC membership record binding a Firebase Auth UID to an internal staff profile, 5-tier role, and assigned kiosk IDs.",
+      "description": "Authoritative RBAC membership record binding a Firebase Auth UID to an internal staff profile, 6-tier role, multi-store scope, and assigned kiosk IDs.",
       "type": "object",
       "properties": {
         "uid": {
@@ -200,7 +200,7 @@
     },
     "EmailInvite": {
       "title": "EmailInvite",
-      "description": "Admin-issued Google email link pre-authorizing a team member to claim their staff profile, role, and kiosk scope.",
+      "description": "Admin-issued Google email link pre-authorizing a team member to claim their staff profile, role, multi-store scope, and kiosk scope.",
       "type": "object",
       "properties": {
         "id": {
@@ -1585,13 +1585,13 @@
       "schema": {
         "$ref": "#/entities/Store"
       },
-      "description": "Configured stores / departments serving as parent scope for takeaway kiosks and staff profiles."
+      "description": "Configured stores / departments serving as parent scope for takeaway kiosks and staff profiles. Created/deleted by Admin/Owner; updated within assigned scope by Chain Manager."
     },
     "/takeawayKiosks/{kioskId}": {
       "schema": {
         "$ref": "#/entities/TakeawayKiosk"
       },
-      "description": "Takeaway kiosks with GPS geofence, shift templates, and check-in pop-up notices."
+      "description": "Takeaway kiosks with GPS geofence, shift templates, and check-in pop-up notices. Managed globally by Admin/Owner and within assigned stores by Chain Manager and Store Manager."
     },
     "/kioskShifts/{shiftId}": {
       "schema": {

@@ -16,7 +16,11 @@ import type {
   UnitType,
   UserProfile,
 } from '../shared/types';
-import { normalizeUnitType, unitTypeLabel } from '../lib/firestoreValidation';
+import {
+  normalizeUnitType,
+  resolveEffectiveUserStoreIds,
+  unitTypeLabel,
+} from '../lib/firestoreValidation';
 import { ClearableInput, ClearableTextarea } from './ClearableFields';
 
 interface StoreConfigModalProps {
@@ -68,8 +72,8 @@ export const StoreConfigModal: React.FC<StoreConfigModalProps> = ({
   const staffCountByStore = useMemo(() => {
     const map = new Map<string, number>();
     for (const u of users) {
-      if (u.storeId) {
-        map.set(u.storeId, (map.get(u.storeId) || 0) + 1);
+      for (const sid of resolveEffectiveUserStoreIds(u)) {
+        map.set(sid, (map.get(sid) || 0) + 1);
       }
     }
     return map;

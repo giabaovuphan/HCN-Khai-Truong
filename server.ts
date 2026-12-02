@@ -27,6 +27,8 @@ import {
   canAccessConfigTabRole,
   canApproveGoogleLinkRole,
   canCreateStaffRole,
+  canSelectMultipleStoresRole,
+  hasGlobalTakeawayAccessRole,
   isChainOperatorRole,
   normalizeUserRole,
   resolveAllowedWorkspaces,
@@ -276,10 +278,12 @@ async function resolveMemberAccess(
       const canEditGoOpening = isBootstrap || role === 'admin' || role === 'chain_manager';
       const canCreateStaff = isBootstrap || (isActive && canCreateStaffRole(role));
       const canApproveGoogleLink = isBootstrap || (isActive && canApproveGoogleLinkRole(role));
-      const canManageTakeawayChain = isBootstrap || isChainOperatorRole(role);
+      const canManageTakeawayChain =
+        isBootstrap || (isActive && hasGlobalTakeawayAccessRole(role));
       const canManageAssignedKiosks =
         canManageTakeawayChain ||
-        (role === 'store_manager' &&
+        (isActive &&
+          (role === 'chain_manager' || role === 'store_manager') &&
           (assignedKioskIds.length > 0 || assignedStoreIds.length > 0));
 
       const access: MemberAccessContext = isBootstrap
@@ -307,8 +311,9 @@ async function resolveMemberAccess(
             canApproveGoogleLink,
             canManageTakeawayChain,
             canManageAssignedKiosks,
-            assignedStoreIds: role === 'store_manager' ? assignedStoreIds : [],
-            assignedKioskIds: role === 'store_manager' ? assignedKioskIds : [],
+            assignedStoreIds: canSelectMultipleStoresRole(role) ? assignedStoreIds : [],
+            assignedKioskIds:
+              role === 'chain_manager' || role === 'store_manager' ? assignedKioskIds : [],
             allowedWorkspaces,
             defaultWorkspace,
             staffId: docStaffId,
@@ -1778,15 +1783,21 @@ async function startServer(): Promise<void> {
       : access?.role || 'staff';
     const isActiveMemberSession = Boolean(access?.isActive);
     const canManageSchedule = Boolean(isActiveMemberSession && isChainOperatorRole(accessRole));
-    const canManageTakeawayChain = canManageSchedule;
+    const canManageTakeawayChain = Boolean(
+      isActiveMemberSession && (isBootstrapSession || hasGlobalTakeawayAccessRole(accessRole))
+    );
     const assignedStoreIds =
-      isActiveMemberSession && accessRole === 'store_manager' ? access?.assignedStoreIds || [] : [];
+      isActiveMemberSession && canSelectMultipleStoresRole(accessRole)
+        ? access?.assignedStoreIds || []
+        : [];
     const assignedKioskIds =
-      isActiveMemberSession && accessRole === 'store_manager' ? access?.assignedKioskIds || [] : [];
+      isActiveMemberSession && (accessRole === 'chain_manager' || accessRole === 'store_manager')
+        ? access?.assignedKioskIds || []
+        : [];
     const canManageAssignedKiosks = Boolean(
       canManageTakeawayChain ||
         (isActiveMemberSession &&
-          accessRole === 'store_manager' &&
+          (accessRole === 'chain_manager' || accessRole === 'store_manager') &&
           (assignedKioskIds.length > 0 || assignedStoreIds.length > 0))
     );
 
@@ -2013,13 +2024,44 @@ async function startServer(): Promise<void> {
     const isChainOperator = isChainOperatorRole(callerRole);
     const rawKioskId = String(req.body?.kioskId || '').trim().slice(0, 128);
     const kioskId = /^[a-zA-Z0-9_-]+$/.test(rawKioskId) ? rawKioskId : '';
-    const isScopedStoreManager =
-      callerRole === 'store_manager' &&
+    const isBootstrap = callerEmail === BOOTSTRAP_ADMIN_EMAIL;
+    const isGlobalTakeaway = isBootstrap || hasGlobalTakeawayAccessRole(callerRole);
+    let isScopedKioskManager =
+      (callerRole === 'chain_manager' || callerRole === 'store_manager') &&
       Boolean(kioskId) &&
       Boolean(req.memberAccess?.assignedKioskIds.includes(kioskId));
-    const isBootstrap = callerEmail === BOOTSTRAP_ADMIN_EMAIL;
-    const canManageAll = isBootstrap || isChainOperator;
-    const canDispatchToStaff = canManageAll || isScopedStoreManager;
+    if (
+      !isScopedKioskManager &&
+      (callerRole === 'chain_manager' || callerRole === 'store_manager') &&
+      kioskId &&
+      (req.memberAccess?.assignedStoreIds?.length || 0) > 0 &&
+      req.firebaseToken
+    ) {
+      try {
+        const projectId = firebaseConfig.projectId;
+        const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+        const kioskUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+          projectId
+        )}/databases/${encodeURIComponent(dbId)}/documents/takeawayKiosks/${encodeURIComponent(kioskId)}`;
+        const kioskResp = await fetch(kioskUrl, {
+          headers: { Authorization: `Bearer ${req.firebaseToken}` },
+          signal: AbortSignal.timeout(3000),
+        });
+        if (kioskResp.ok) {
+          const kioskJson = (await kioskResp.json()) as {
+            fields?: { storeId?: { stringValue?: string } };
+          };
+          const kioskStoreId = kioskJson.fields?.storeId?.stringValue || '';
+          if (kioskStoreId && req.memberAccess?.assignedStoreIds.includes(kioskStoreId)) {
+            isScopedKioskManager = true;
+          }
+        }
+      } catch {
+        // Ignore kiosk lookup fallback failure
+      }
+    }
+    const canManageAll = kioskId ? isGlobalTakeaway : isBootstrap || isChainOperator;
+    const canDispatchToStaff = canManageAll || isScopedKioskManager;
 
     const rawSenderDeviceId = String(req.body?.senderDeviceId || '').trim().slice(0, 128);
     const senderDeviceId = /^[a-zA-Z0-9_-]+$/.test(rawSenderDeviceId) ? rawSenderDeviceId : '';

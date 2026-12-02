@@ -46,6 +46,7 @@ import {
   canEditGoOpeningRole,
   canEditSchedulePermissionRole,
   canManagerManageStaff,
+  canSelectMultipleStoresRole,
   defaultCanScheduleOpeningsForRole,
   normalizeUserRole,
   resolveAllowedWorkspaces,
@@ -53,6 +54,7 @@ import {
   resolveCanScheduleOpenings,
   resolveDefaultWorkspace,
   resolveEffectiveAssignedKioskIds,
+  resolveEffectiveUserStoreIds,
   unitTypeLabel,
 } from '../lib/firestoreValidation';
 import { ClearableInput } from './ClearableFields';
@@ -77,13 +79,17 @@ function renderStoreMultiSelect(
   selectedStoreIds: string[],
   legacyKioskIds: string[],
   onToggle: (storeId: string) => void,
-  disabled: boolean = false
+  disabled: boolean = false,
+  isKioskManager: boolean = true,
+  outOfScopeCount: number = 0
 ) {
-  const effectiveKiosks = resolveEffectiveAssignedKioskIds({
-    assignedStoreIds: selectedStoreIds,
-    assignedKioskIds: legacyKioskIds,
-    kiosks,
-  });
+  const effectiveKiosks = isKioskManager
+    ? resolveEffectiveAssignedKioskIds({
+        assignedStoreIds: selectedStoreIds,
+        assignedKioskIds: legacyKioskIds,
+        kiosks,
+      })
+    : [];
 
   const kioskCountByStore = new Map<string, number>();
   for (const k of kiosks) {
@@ -96,15 +102,19 @@ function renderStoreMultiSelect(
     <div className="rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-950/60 p-3 space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-          Cửa hàng phụ trách ({selectedStoreIds.length})
+          {isKioskManager
+            ? `Cửa hàng phụ trách (${selectedStoreIds.length})`
+            : `Cửa hàng làm việc / phụ trách (${selectedStoreIds.length})`}
         </span>
         <span className="text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
-          Tự động quản lý {effectiveKiosks.length} quầy
+          {isKioskManager
+            ? `Tự động quản lý ${effectiveKiosks.length} quầy`
+            : `Làm việc tại ${selectedStoreIds.length} cửa hàng`}
         </span>
       </div>
       {stores.length === 0 ? (
         <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-          Chưa có Cửa hàng nào. Hãy bấm &quot;Cấu hình Cửa hàng&quot; để tạo trước khi gán.
+          Chưa có Cửa hàng nào trong phạm vi khả dụng để gán.
         </p>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-1">
@@ -134,16 +144,21 @@ function renderStoreMultiSelect(
                   </span>
                 </span>
                 <span className="text-[10px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400 shrink-0">
-                  {kCount} quầy
+                  {kCount > 0 ? `${kCount} quầy` : unitTypeLabel(st.unitType)}
                 </span>
               </label>
             );
           })}
         </div>
       )}
-      {selectedStoreIds.length === 0 && legacyKioskIds.length > 0 && (
+      {isKioskManager && selectedStoreIds.length === 0 && legacyKioskIds.length > 0 && (
         <p className="text-[11px] text-amber-700 dark:text-amber-400">
           Đang giữ tạm {legacyKioskIds.length} quầy gán lẻ cũ cho đến khi chọn Cửa hàng phụ trách.
+        </p>
+      )}
+      {outOfScopeCount > 0 && (
+        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+          Nhân sự còn đang phụ trách/làm việc tại {outOfScopeCount} cửa hàng khác ngoài phạm vi của bạn (sẽ được giữ nguyên khi lưu).
         </p>
       )}
     </div>
@@ -390,11 +405,11 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   const isStoreMgr = actorRole === 'store_manager';
   const isShopMgr = actorRole === 'shop_manager';
   const canCreateStaff = canCreateStaffRole(actorRole);
-  const canConfigureStores = isAdmin || isChainMgr;
+  const canConfigureStores = isAdmin;
   const canEditGoOpening = canEditGoOpeningRole(actorRole);
   const canEditSchedulePerm = canEditSchedulePermissionRole(actorRole);
-  const canLockUnlockStaff = isAdmin || isStoreMgr || isShopMgr;
-  const canEditBasicInfo = isAdmin || isStoreMgr || isShopMgr;
+  const canLockUnlockStaff = isAdmin || isChainMgr || isStoreMgr || isShopMgr;
+  const canEditBasicInfo = isAdmin || isChainMgr || isStoreMgr || isShopMgr;
 
   const [storeConfigOpen, setStoreConfigOpen] = useState(false);
 
@@ -410,9 +425,10 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   const [allowedWorkspaces, setAllowedWorkspaces] = useState<AppModuleId[]>(['opening']);
   const [defaultWorkspace, setDefaultWorkspace] = useState<AppModuleId>('opening');
   const [assignedStoreIds, setAssignedStoreIds] = useState<string[]>([]);
-  const [storeId, setStoreId] = useState<string>(() =>
-    isStoreMgr && currentUser.assignedStoreIds?.length ? currentUser.assignedStoreIds[0] : currentUser.storeId || ''
-  );
+  const [storeId, setStoreId] = useState<string>(() => {
+    const actorStores = resolveEffectiveUserStoreIds(currentUser);
+    return (isChainMgr || isStoreMgr) && actorStores.length > 0 ? actorStores[0] : currentUser.storeId || '';
+  });
   const [department, setDepartment] = useState<string>(() =>
     isShopMgr ? currentUser.department || '' : ''
   );
@@ -462,15 +478,19 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   const kioskMap = useMemo(() => new Map(kiosks.map((k) => [k.id, k])), [kiosks]);
 
   const assignableStoresForActor = useMemo(() => {
-    if (isStoreMgr) {
-      const allowed = new Set(currentUser.assignedStoreIds || []);
-      return stores.filter((s) => allowed.has(s.id));
+    if (isChainMgr || isStoreMgr || isShopMgr) {
+      const actorStores = resolveEffectiveUserStoreIds(currentUser);
+      if (actorStores.length > 0) {
+        const allowed = new Set(actorStores);
+        return stores.filter((s) => allowed.has(s.id));
+      }
+      return [];
     }
     return stores;
-  }, [isStoreMgr, currentUser.assignedStoreIds, stores]);
+  }, [isChainMgr, isStoreMgr, isShopMgr, currentUser, stores]);
 
   const visibleUsers = useMemo(() => {
-    if (isAdmin || isChainMgr) return users;
+    if (isAdmin) return users;
     return users.filter((u) =>
       canManagerManageStaff({
         actorRole,
@@ -484,7 +504,6 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   }, [
     users,
     isAdmin,
-    isChainMgr,
     actorRole,
     currentUser.linkedUid,
     currentUser.storeId,
@@ -498,26 +517,35 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   );
 
   function getDisplayStoreOrDept(u: UserProfile): string {
-    if (u.storeId) {
-      const st = storeMap.get(u.storeId);
-      if (st) return st.code ? `${st.code} · ${st.name}` : st.name;
+    const effectiveIds = resolveEffectiveUserStoreIds(u);
+    if (effectiveIds.length > 0) {
+      const st = storeMap.get(effectiveIds[0]);
+      if (st) {
+        const primary = st.code ? `${st.code} · ${st.name}` : st.name;
+        return effectiveIds.length > 1 ? `${primary} (+${effectiveIds.length - 1})` : primary;
+      }
     }
     return u.department || '';
   }
 
   function getAssignedStoresSummary(u: UserProfile): string {
-    if (normalizeUserRole(u.role) !== 'store_manager') return '';
-    const storeLabels = (u.assignedStoreIds || [])
+    const normalized = normalizeUserRole(u.role);
+    if (!canSelectMultipleStoresRole(normalized)) return '';
+    const effectiveIds = resolveEffectiveUserStoreIds(u);
+    const storeLabels = effectiveIds
       .map((sid) => {
         const st = storeMap.get(sid);
         return st ? (st.code ? `${st.code} (${st.name})` : st.name) : sid;
       })
       .filter(Boolean);
     if (storeLabels.length > 0) return storeLabels.join(', ');
-    const legacyLabels = (u.assignedKioskIds || [])
-      .map((kid) => kioskMap.get(kid)?.code || kioskMap.get(kid)?.name || kid)
-      .filter(Boolean);
-    return legacyLabels.length > 0 ? `Quầy lẻ: ${legacyLabels.join(', ')}` : '';
+    if (normalized === 'chain_manager' || normalized === 'store_manager') {
+      const legacyLabels = (u.assignedKioskIds || [])
+        .map((kid) => kioskMap.get(kid)?.code || kioskMap.get(kid)?.name || kid)
+        .filter(Boolean);
+      return legacyLabels.length > 0 ? `Quầy lẻ: ${legacyLabels.join(', ')}` : '';
+    }
+    return '';
   }
 
   async function handleToggleUserActive(u: UserProfile) {
@@ -592,14 +620,17 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
     setCanGoOpening(true);
     setAllowedWorkspaces(['opening']);
     setDefaultWorkspace('opening');
-    setAssignedStoreIds([]);
-    if (isStoreMgr && assignableStoresForActor.length > 0) {
-      setStoreId(assignableStoresForActor[0].id);
-      setDepartment(assignableStoresForActor[0].name);
+    if ((isChainMgr || isStoreMgr || isShopMgr) && assignableStoresForActor.length > 0) {
+      const firstStore = assignableStoresForActor[0];
+      setAssignedStoreIds([firstStore.id]);
+      setStoreId(firstStore.id);
+      setDepartment(firstStore.name);
     } else if (isShopMgr) {
-      setStoreId(currentUser.storeId || '');
+      setAssignedStoreIds([]);
+      setStoreId('');
       setDepartment(currentUser.department || '');
     } else {
+      setAssignedStoreIds([]);
       setStoreId('');
       setDepartment('');
     }
@@ -611,6 +642,11 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   function openEditModal(u: UserProfile) {
     const normalized = normalizeUserRole(u.role);
     const resolvedWorkspaces = resolveAllowedWorkspaces(u.allowedWorkspaces);
+    const effectiveStores = resolveEffectiveUserStoreIds(u);
+    const scopedInitialStores =
+      !isAdmin && assignableStoresForActor.length > 0
+        ? effectiveStores.filter((sid) => assignableStoresForActor.some((st) => st.id === sid))
+        : effectiveStores;
     setEditModalUser(u);
     setEditInternalName(u.internalName);
     setEditUsername(u.username);
@@ -619,8 +655,8 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
     setEditCanGoOpening(resolveCanGoOpening(u.canGoOpening));
     setEditAllowedWorkspaces(resolvedWorkspaces);
     setEditDefaultWorkspace(resolveDefaultWorkspace(u.defaultWorkspace, resolvedWorkspaces));
-    setEditAssignedStoreIds(Array.isArray(u.assignedStoreIds) ? [...u.assignedStoreIds] : []);
-    setEditStoreId(u.storeId || '');
+    setEditAssignedStoreIds(scopedInitialStores);
+    setEditStoreId(scopedInitialStores[0] || u.storeId || '');
     setEditDepartment(u.department || '');
     setEditPhone(u.phone || '');
     setEditLinkedEmail(u.linkedEmail || '');
@@ -635,8 +671,16 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
     setEditError(null);
     setBusyKey(`edit:${editModalUser.id}`);
     try {
+      const scopedPrimaryStoreId = editAssignedStoreIds[0] || '';
+      const matchedScopedStore = scopedPrimaryStoreId ? storeMap.get(scopedPrimaryStoreId) : undefined;
+
       if (isChainMgr && !isAdmin) {
         await onUpdateUser(editModalUser.id, {
+          internalName: editInternalName.trim(),
+          username: editUsername.trim().toLowerCase(),
+          assignedStoreIds: editAssignedStoreIds,
+          storeId: scopedPrimaryStoreId,
+          department: matchedScopedStore ? matchedScopedStore.name : editDepartment.trim(),
           canGoOpening: editCanGoOpening,
         });
         setEditModalUser(null);
@@ -644,28 +688,35 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
       }
 
       if ((isStoreMgr || isShopMgr) && !isAdmin) {
-        const matchedStore = editStoreId ? storeMap.get(editStoreId) : undefined;
+        const effectiveSelected =
+          assignableStoresForActor.length > 0 ? editAssignedStoreIds : [];
+        const primaryId = effectiveSelected[0] || editStoreId || '';
+        const matched = primaryId ? storeMap.get(primaryId) : undefined;
         await onUpdateUser(editModalUser.id, {
           internalName: editInternalName.trim(),
           username: editUsername.trim().toLowerCase(),
-          storeId: editStoreId,
-          department: matchedStore ? matchedStore.name : editDepartment.trim(),
+          assignedStoreIds: effectiveSelected,
+          storeId: primaryId,
+          department: matched ? matched.name : editDepartment.trim(),
         });
         setEditModalUser(null);
         return;
       }
 
       // Admin full update
-      const matchedStore = editStoreId ? storeMap.get(editStoreId) : undefined;
-      const nextAssignedStores = editRole === 'store_manager' ? editAssignedStoreIds : [];
-      const nextAssignedKiosks =
-        editRole === 'store_manager'
-          ? resolveEffectiveAssignedKioskIds({
-              assignedStoreIds: nextAssignedStores,
-              assignedKioskIds: editModalUser.assignedKioskIds || [],
-              kiosks,
-            })
-          : [];
+      const nextAssignedStores = canSelectMultipleStoresRole(editRole)
+        ? editAssignedStoreIds
+        : [];
+      const primaryStoreId = nextAssignedStores[0] || '';
+      const matchedStore = primaryStoreId ? storeMap.get(primaryStoreId) : undefined;
+      const isKioskManagerRole = editRole === 'chain_manager' || editRole === 'store_manager';
+      const nextAssignedKiosks = isKioskManagerRole
+        ? resolveEffectiveAssignedKioskIds({
+            assignedStoreIds: nextAssignedStores,
+            assignedKioskIds: editModalUser.assignedKioskIds || [],
+            kiosks,
+          })
+        : [];
 
       const payload: Parameters<typeof onUpdateUser>[1] = {
         internalName: editInternalName.trim(),
@@ -673,7 +724,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
         canGoOpening: editCanGoOpening,
         allowedWorkspaces: editAllowedWorkspaces,
         defaultWorkspace: resolveDefaultWorkspace(editDefaultWorkspace, editAllowedWorkspaces),
-        storeId: editStoreId,
+        storeId: primaryStoreId,
         department: matchedStore ? matchedStore.name : editDepartment.trim(),
         phone: editPhone.trim(),
         linkedEmail: editLinkedEmail.trim().toLowerCase(),
@@ -684,7 +735,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
         payload.canScheduleOpenings = editCanScheduleOpenings;
         payload.assignedStoreIds = nextAssignedStores;
         payload.assignedKioskIds = nextAssignedKiosks;
-      } else if (normalizeUserRole(editModalUser.role) === 'store_manager') {
+      } else if (canSelectMultipleStoresRole(normalizeUserRole(editModalUser.role))) {
         payload.assignedStoreIds = nextAssignedStores;
         payload.assignedKioskIds = nextAssignedKiosks;
       }
@@ -703,20 +754,33 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
     setError(null);
     setBusyKey('create');
     try {
-      const matchedStore = storeId ? storeMap.get(storeId) : undefined;
-      const effectiveRole: UserRole = isAdmin ? role : 'staff';
-      const nextAssignedStores = isAdmin && effectiveRole === 'store_manager' ? assignedStoreIds : [];
+      const effectiveRole: UserRole = isAdmin
+        ? role
+        : isChainMgr
+        ? role === 'store_manager'
+          ? 'store_manager'
+          : 'staff'
+        : 'staff';
+      const nextAssignedStores = canSelectMultipleStoresRole(effectiveRole) ? assignedStoreIds : [];
+      const primaryStoreId = nextAssignedStores[0] || storeId || '';
+      const matchedStore = primaryStoreId ? storeMap.get(primaryStoreId) : undefined;
       const nextAssignedKiosks =
-        isAdmin && effectiveRole === 'store_manager'
+        effectiveRole === 'chain_manager' || effectiveRole === 'store_manager'
           ? resolveEffectiveAssignedKioskIds({
               assignedStoreIds: nextAssignedStores,
               kiosks,
             })
           : [];
 
-      const effectiveAllowedWorkspaces: AppModuleId[] = isAdmin ? allowedWorkspaces : ['opening'];
+      const effectiveAllowedWorkspaces: AppModuleId[] = isAdmin
+        ? allowedWorkspaces
+        : isChainMgr && effectiveRole === 'store_manager'
+        ? ['opening', 'takeaway']
+        : ['opening'];
       const effectiveDefaultWorkspace: AppModuleId = isAdmin
         ? resolveDefaultWorkspace(defaultWorkspace, effectiveAllowedWorkspaces)
+        : isChainMgr && effectiveRole === 'store_manager'
+        ? 'takeaway'
         : 'opening';
 
       await onCreateUser({
@@ -724,13 +788,13 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
         username,
         role: effectiveRole,
         canScheduleOpenings: isAdmin ? canScheduleOpenings : undefined,
-        canGoOpening: isAdmin ? canGoOpening : true,
+        canGoOpening: isAdmin || isChainMgr ? canGoOpening : true,
         allowedWorkspaces: effectiveAllowedWorkspaces,
         defaultWorkspace: effectiveDefaultWorkspace,
         assignedStoreIds: nextAssignedStores,
         assignedKioskIds: nextAssignedKiosks,
         phone: isAdmin ? phone : '',
-        storeId,
+        storeId: primaryStoreId,
         department: matchedStore ? matchedStore.name : department,
         linkedEmail: isAdmin ? linkedEmail.trim().toLowerCase() : '',
       });
@@ -787,7 +851,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   const headerSubtitle = isAdmin
     ? 'Quản lý hồ sơ nhân sự, phân quyền vai trò, cấp quyền phân hệ & gán Google'
     : isChainMgr
-    ? 'Khởi tạo nhân sự và bật/tắt quyền đi khai trương'
+    ? 'Tạo, sửa, khóa/mở khóa Quản lý cửa hàng & Nhân viên thuộc các Cửa hàng bạn phụ trách'
     : 'Khởi tạo, cập nhật thông tin cơ bản và khóa/mở khóa nhân viên thuộc quyền quản lý của bạn';
 
   return (
@@ -1051,9 +1115,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
               );
               const assignedStoresReq =
                 selectedStoresForReq[req.uid] ??
-                (!isCreateNew && matchedProfile?.assignedStoreIds
-                  ? matchedProfile.assignedStoreIds
-                  : []);
+                (!isCreateNew && matchedProfile ? resolveEffectiveUserStoreIds(matchedProfile) : []);
               const newForm = newUserFormForReq[req.uid] || {
                 internalName: req.displayName || req.email.split('@')[0],
                 username: slugifyUsername(req.displayName || req.email.split('@')[0]),
@@ -1149,7 +1211,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                               }));
                               setSelectedStoresForReq((prev) => ({
                                 ...prev,
-                                [req.uid]: nextProf.assignedStoreIds || [],
+                                [req.uid]: resolveEffectiveUserStoreIds(nextProf),
                               }));
                             }
                           }}
@@ -1218,10 +1280,13 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                             setError(null);
                             setBusyKey(`req:${req.uid}`);
                             try {
+                              const finalStoresReq = canSelectMultipleStoresRole(assignedRole)
+                                ? assignedStoresReq
+                                : [];
                               const resolvedKiosks =
-                                assignedRole === 'store_manager'
+                                assignedRole === 'chain_manager' || assignedRole === 'store_manager'
                                   ? resolveEffectiveAssignedKioskIds({
-                                      assignedStoreIds: assignedStoresReq,
+                                      assignedStoreIds: finalStoresReq,
                                       assignedKioskIds: matchedProfile?.assignedKioskIds || [],
                                       kiosks,
                                     })
@@ -1234,7 +1299,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                                 assignedCanSchedule,
                                 assignedCanGoOpening,
                                 resolvedKiosks,
-                                assignedRole === 'store_manager' ? assignedStoresReq : [],
+                                finalStoresReq,
                                 assignedWorkspacesReq,
                                 assignedDefaultWorkspaceReq
                               );
@@ -1283,7 +1348,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                           setSelectedDefaultWorkspaceForReq((prev) => ({ ...prev, [req.uid]: modId })),
                       })}
 
-                      {assignedRole === 'store_manager' &&
+                      {canSelectMultipleStoresRole(assignedRole) &&
                         renderStoreMultiSelect(
                           stores,
                           kiosks,
@@ -1299,7 +1364,9 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                                   : [...cur, sId],
                               };
                             });
-                          }
+                          },
+                          false,
+                          assignedRole === 'chain_manager' || assignedRole === 'store_manager'
                         )}
                     </div>
                   ) : (
@@ -1441,18 +1508,26 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                           setSelectedDefaultWorkspaceForReq((prev) => ({ ...prev, [req.uid]: modId })),
                       })}
 
-                      {assignedRole === 'store_manager' &&
-                        renderStoreMultiSelect(stores, kiosks, assignedStoresReq, [], (sId) => {
-                          setSelectedStoresForReq((prev) => {
-                            const cur = prev[req.uid] || assignedStoresReq;
-                            return {
-                              ...prev,
-                              [req.uid]: cur.includes(sId)
-                                ? cur.filter((id) => id !== sId)
-                                : [...cur, sId],
-                            };
-                          });
-                        })}
+                      {canSelectMultipleStoresRole(assignedRole) &&
+                        renderStoreMultiSelect(
+                          stores,
+                          kiosks,
+                          assignedStoresReq,
+                          [],
+                          (sId) => {
+                            setSelectedStoresForReq((prev) => {
+                              const cur = prev[req.uid] || assignedStoresReq;
+                              return {
+                                ...prev,
+                                [req.uid]: cur.includes(sId)
+                                  ? cur.filter((id) => id !== sId)
+                                  : [...cur, sId],
+                              };
+                            });
+                          },
+                          false,
+                          assignedRole === 'chain_manager' || assignedRole === 'store_manager'
+                        )}
 
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
@@ -1513,10 +1588,18 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                               setError(null);
                               setBusyKey(`req:${req.uid}`);
                               try {
+                                const finalStoresReq = canSelectMultipleStoresRole(assignedRole)
+                                  ? assignedStoresReq.length > 0
+                                    ? assignedStoresReq
+                                    : newForm.storeId
+                                    ? [newForm.storeId]
+                                    : []
+                                  : [];
+                                const primaryStoreId = finalStoresReq[0] || newForm.storeId || '';
                                 const resolvedKiosks =
-                                  assignedRole === 'store_manager'
+                                  assignedRole === 'chain_manager' || assignedRole === 'store_manager'
                                     ? resolveEffectiveAssignedKioskIds({
-                                        assignedStoreIds: assignedStoresReq,
+                                        assignedStoreIds: finalStoresReq,
                                         kiosks,
                                       })
                                     : [];
@@ -1530,10 +1613,9 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                                   canGoOpening: assignedCanGoOpening,
                                   allowedWorkspaces: assignedWorkspacesReq,
                                   defaultWorkspace: assignedDefaultWorkspaceReq,
-                                  assignedStoreIds:
-                                    assignedRole === 'store_manager' ? assignedStoresReq : [],
+                                  assignedStoreIds: finalStoresReq,
                                   assignedKioskIds: resolvedKiosks,
-                                  storeId: newForm.storeId,
+                                  storeId: primaryStoreId,
                                   department: newForm.department,
                                   phone: newForm.phone,
                                 });
@@ -1575,7 +1657,9 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
               </h3>
               {!isAdmin && (
                 <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
-                  Hồ sơ được khởi tạo với vai trò Nhân viên. Quản trị viên sẽ duyệt gán tài khoản Google khi nhân sự đăng nhập.
+                  {isChainMgr
+                    ? 'Quản lý chuỗi có thể tạo Quản lý cửa hàng hoặc Nhân viên trong các Cửa hàng bạn phụ trách. Quản trị viên sẽ duyệt gán Google sau.'
+                    : 'Hồ sơ được khởi tạo với vai trò Nhân viên. Quản trị viên sẽ duyệt gán tài khoản Google khi nhân sự đăng nhập.'}
                 </p>
               )}
             </div>
@@ -1621,48 +1705,39 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
               />
             </div>
 
-            {isAdmin && (
+            {(isAdmin || isChainMgr) && (
               <div>
                 <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
                   Phân vai trò
                 </label>
                 <select
-                  value={role}
+                  value={isAdmin ? role : role === 'store_manager' ? 'store_manager' : 'staff'}
                   onChange={(e) => {
                     const nextRole = e.target.value as UserRole;
                     setRole(nextRole);
-                    setCanScheduleOpenings(defaultCanScheduleOpeningsForRole(nextRole));
+                    if (isAdmin) {
+                      setCanScheduleOpenings(defaultCanScheduleOpeningsForRole(nextRole));
+                    }
                   }}
                   className="w-full h-10 px-3 text-sm bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
                 >
-                  {renderRoleOptions()}
+                  {isAdmin ? (
+                    renderRoleOptions()
+                  ) : (
+                    <>
+                      <option value="staff">{roleLabel('staff')}</option>
+                      <option value="store_manager">{roleLabel('store_manager')}</option>
+                    </>
+                  )}
                 </select>
               </div>
             )}
 
-            <div>
-              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
-                {assignableStoresForActor.length > 0 ? 'Thuộc Cửa hàng' : 'Bộ phận / Cửa hàng'}
-              </label>
-              {assignableStoresForActor.length > 0 ? (
-                <select
-                  value={storeId}
-                  onChange={(e) => {
-                    const nextSId = e.target.value;
-                    setStoreId(nextSId);
-                    const matched = storeMap.get(nextSId);
-                    if (matched) setDepartment(matched.name);
-                  }}
-                  className="w-full h-10 px-3 text-sm bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
-                >
-                  {!isStoreMgr && <option value="">— Chọn Đơn vị / Bộ phận —</option>}
-                  {assignableStoresForActor.map((st) => (
-                    <option key={st.id} value={st.id}>
-                      {st.code ? `${st.code} · ${st.name}` : st.name} ({unitTypeLabel(st.unitType)})
-                    </option>
-                  ))}
-                </select>
-              ) : (
+            {isShopMgr && assignableStoresForActor.length === 0 && (
+              <div>
+                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                  Bộ phận / Cửa hàng
+                </label>
                 <ClearableInput
                   type="text"
                   value={department}
@@ -1672,13 +1747,13 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                   placeholder="Tên cửa hàng / bộ phận"
                   className="w-full h-10 px-3 text-sm bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
                 />
-              )}
-            </div>
+              </div>
+            )}
 
-            {!isStoreMgr && assignableStoresForActor.length > 0 && !storeId && (
+            {isAdmin && canSelectMultipleStoresRole(role) && assignedStoreIds.length === 0 && (
               <div>
                 <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
-                  Tên bộ phận khác (nếu chưa có trong danh mục)
+                  Tên bộ phận khác (nếu chưa gắn Cửa hàng)
                 </label>
                 <ClearableInput
                   type="text"
@@ -1727,7 +1802,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
             )}
           </div>
 
-          {isAdmin && (
+          {(isAdmin || isChainMgr) && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-950/60 px-3.5 py-2.5">
                 <div className="min-w-0">
@@ -1756,32 +1831,34 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                 </button>
               </div>
 
-              <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-950/60 px-3.5 py-2.5">
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                    Cho phép tạo &amp; xếp lịch khai trương
+              {isAdmin && (
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-950/60 px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                      Cho phép tạo &amp; xếp lịch khai trương
+                    </div>
+                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      Bật sẵn cho Admin, Owner, QL chuỗi; tắt mặc định với cấp dưới.
+                    </div>
                   </div>
-                  <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
-                    Bật sẵn cho Admin, Owner, QL chuỗi; tắt mặc định với cấp dưới.
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={canScheduleOpenings}
-                  aria-label="Cho phép tạo và xếp lịch khai trương cho tài khoản mới"
-                  onClick={() => setCanScheduleOpenings((v) => !v)}
-                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                    canScheduleOpenings ? 'bg-orange-600' : 'bg-zinc-300 dark:bg-zinc-700'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
-                      canScheduleOpenings ? 'translate-x-6' : 'translate-x-1'
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={canScheduleOpenings}
+                    aria-label="Cho phép tạo và xếp lịch khai trương cho tài khoản mới"
+                    onClick={() => setCanScheduleOpenings((v) => !v)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                      canScheduleOpenings ? 'bg-orange-600' : 'bg-zinc-300 dark:bg-zinc-700'
                     }`}
-                  />
-                </button>
-              </div>
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
+                        canScheduleOpenings ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1797,12 +1874,22 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
               onChangeDefault: (modId) => setDefaultWorkspace(modId),
             })}
 
-          {isAdmin &&
-            role === 'store_manager' &&
-            renderStoreMultiSelect(stores, kiosks, assignedStoreIds, [], (sId) =>
-              setAssignedStoreIds((prev) =>
-                prev.includes(sId) ? prev.filter((id) => id !== sId) : [...prev, sId]
-              )
+          {canSelectMultipleStoresRole(
+            isAdmin ? role : isChainMgr && role === 'store_manager' ? 'store_manager' : 'staff'
+          ) &&
+            (assignableStoresForActor.length > 0 || isAdmin || isChainMgr || isStoreMgr) &&
+            renderStoreMultiSelect(
+              assignableStoresForActor,
+              kiosks,
+              assignedStoreIds,
+              [],
+              (sId) =>
+                setAssignedStoreIds((prev) =>
+                  prev.includes(sId) ? prev.filter((id) => id !== sId) : [...prev, sId]
+                ),
+              false,
+              (isAdmin && (role === 'chain_manager' || role === 'store_manager')) ||
+                (isChainMgr && role === 'store_manager')
             )}
 
           <div className="flex justify-end gap-2 pt-1">
@@ -2104,9 +2191,9 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                   </h3>
                   <p className="text-[11px] text-zinc-400">
                     {isChainMgr && !isAdmin
-                      ? 'Cập nhật quyền đi khai trương cho nhân sự'
+                      ? 'Sửa thông tin, phân công Cửa hàng trực thuộc, quyền đi khai trương & khóa tài khoản'
                       : !isAdmin
-                      ? 'Cập nhật thông tin cơ bản & trạng thái khóa tài khoản'
+                      ? 'Cập nhật thông tin cơ bản, Cửa hàng làm việc & trạng thái khóa tài khoản'
                       : 'Cập nhật hồ sơ, vai trò, quyền khai trương, Cửa hàng & Google'}
                   </p>
                 </div>
@@ -2130,7 +2217,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
 
               {isChainMgr && !isAdmin && (
                 <div className="text-xs text-zinc-600 dark:text-zinc-300 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl px-3.5 py-2.5">
-                  Quản lý chuỗi chỉ thao tác bật/tắt <strong>Có thể đi khai trương</strong>. Thông tin hồ sơ và các quyền khác được giữ nguyên.
+                  Quản lý chuỗi có thể sửa thông tin cơ bản, phân công Cửa hàng trong phạm vi quản lý, bật/tắt <strong>Có thể đi khai trương</strong> và khóa/mở khóa tài khoản trực thuộc.
                 </div>
               )}
 
@@ -2190,30 +2277,12 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                   </select>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
-                    {assignableStoresForActor.length > 0 ? 'Thuộc Cửa hàng' : 'Bộ phận / Cửa hàng'}
-                  </label>
-                  {assignableStoresForActor.length > 0 ? (
-                    <select
-                      value={editStoreId}
-                      disabled={!canEditBasicInfo}
-                      onChange={(e) => {
-                        const nextSId = e.target.value;
-                        setEditStoreId(nextSId);
-                        const matched = storeMap.get(nextSId);
-                        if (matched) setEditDepartment(matched.name);
-                      }}
-                      className="w-full h-10 px-3 text-sm bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600 disabled:bg-zinc-100 dark:disabled:bg-zinc-800 disabled:text-zinc-500"
-                    >
-                      {!isStoreMgr && <option value="">— Chọn Đơn vị / Bộ phận —</option>}
-                      {assignableStoresForActor.map((st) => (
-                        <option key={st.id} value={st.id}>
-                          {st.code ? `${st.code} · ${st.name}` : st.name} ({unitTypeLabel(st.unitType)})
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
+                {((isShopMgr && assignableStoresForActor.length === 0) ||
+                  (canSelectMultipleStoresRole(editRole) && editAssignedStoreIds.length === 0 && isAdmin)) && (
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                      Bộ phận / Cửa hàng khác
+                    </label>
                     <ClearableInput
                       type="text"
                       disabled={!canEditBasicInfo}
@@ -2224,26 +2293,9 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                       placeholder="Cửa hàng / Bộ phận"
                       className="w-full h-10 px-3 text-sm bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600 disabled:bg-zinc-100 dark:disabled:bg-zinc-900 disabled:text-zinc-500"
                     />
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
-
-              {canEditBasicInfo && !isStoreMgr && assignableStoresForActor.length > 0 && !editStoreId && (
-                <div>
-                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
-                    Tên bộ phận khác
-                  </label>
-                  <ClearableInput
-                    type="text"
-                    value={editDepartment}
-                    onChange={(e) => setEditDepartment(e.target.value)}
-                    onClear={() => setEditDepartment('')}
-                    clearButtonLabel="Xóa bộ phận"
-                    placeholder="Kỹ thuật / Sự kiện / Quán Khai Trương"
-                    className="w-full h-10 px-3 text-sm bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
-                  />
-                </div>
-              )}
 
               {/* Dual Opening Permissions — Visible on ALL user accounts */}
               <div className="space-y-2.5 pt-1">
@@ -2284,7 +2336,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                     </div>
                     <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
                       {canEditSchedulePerm
-                        ? 'Mặc định bật cho Admin, Owner, Quản lý chuỗi; tắt với cấp dưới. Khi tắt, chỉ xem lịch & báo/sửa lịch off.'
+                        ? 'Mặc định bật cho Admin, Owner, QL chuỗi; tắt với cấp dưới. Khi tắt, chỉ xem lịch & báo/sửa lịch off.'
                         : 'Chỉ Quản trị viên được bật/tắt quyền tạo và xếp lịch khai trương.'}
                     </div>
                   </div>
@@ -2320,18 +2372,29 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                   onChangeDefault: (modId) => setEditDefaultWorkspace(modId),
                 })}
 
-              {editRole === 'store_manager' &&
-                renderStoreMultiSelect(
-                  stores,
-                  kiosks,
-                  editAssignedStoreIds,
-                  editModalUser.assignedKioskIds || [],
-                  (sId) =>
-                    setEditAssignedStoreIds((prev) =>
-                      prev.includes(sId) ? prev.filter((id) => id !== sId) : [...prev, sId]
-                    ),
-                  !isAdmin
-                )}
+              {canSelectMultipleStoresRole(editRole) &&
+                (assignableStoresForActor.length > 0 || isAdmin || isChainMgr || isStoreMgr) &&
+                (() => {
+                  const allTargetStores = resolveEffectiveUserStoreIds(editModalUser);
+                  const allowedSet = new Set(assignableStoresForActor.map((s) => s.id));
+                  const outOfScopeCount =
+                    !isAdmin && assignableStoresForActor.length > 0
+                      ? allTargetStores.filter((sid) => !allowedSet.has(sid)).length
+                      : 0;
+                  return renderStoreMultiSelect(
+                    assignableStoresForActor,
+                    kiosks,
+                    editAssignedStoreIds,
+                    editModalUser.assignedKioskIds || [],
+                    (sId) =>
+                      setEditAssignedStoreIds((prev) =>
+                        prev.includes(sId) ? prev.filter((id) => id !== sId) : [...prev, sId]
+                      ),
+                    !canEditBasicInfo,
+                    editRole === 'chain_manager' || editRole === 'store_manager',
+                    outOfScopeCount
+                  );
+                })()}
 
               {isAdmin && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

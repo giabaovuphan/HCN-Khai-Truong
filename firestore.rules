@@ -89,6 +89,13 @@ service cloud.firestore {
       );
     }
 
+    function hasGlobalTakeawayAccess() {
+      return isAdmin() || (
+        isActiveMember() &&
+        memberData().role in ['admin', 'owner']
+      );
+    }
+
     function isManagerOrAdmin() {
       return isChainOperator();
     }
@@ -108,21 +115,9 @@ service cloud.firestore {
         memberData().role in ['chain_manager', 'manager', 'store_manager', 'shop_manager'];
     }
 
-    function isStoreManagerForKiosk(kioskId) {
-      return isStoreManager() && (
-        ('assignedKioskIds' in memberData() && kioskId in memberData().assignedKioskIds) ||
-        (
-          'assignedStoreIds' in memberData() &&
-          exists(/databases/$(database)/documents/takeawayKiosks/$(kioskId)) &&
-          'storeId' in get(/databases/$(database)/documents/takeawayKiosks/$(kioskId)).data &&
-          get(/databases/$(database)/documents/takeawayKiosks/$(kioskId)).data.storeId != '' &&
-          get(/databases/$(database)/documents/takeawayKiosks/$(kioskId)).data.storeId in memberData().assignedStoreIds
-        )
-      );
-    }
-
-    function canManageKiosk(kioskId) {
-      return isChainOperator() || isStoreManagerForKiosk(kioskId);
+    function isScopedTakeawayManager() {
+      return isActiveMember() &&
+        memberData().role in ['chain_manager', 'manager', 'store_manager'];
     }
 
     function hasWorkspaceAccess(moduleId) {
@@ -157,30 +152,62 @@ service cloud.firestore {
       return memberData().staffId;
     }
 
+    function effectiveAssignedStoreIds(data) {
+      return ('assignedStoreIds' in data && data.assignedStoreIds is list && data.assignedStoreIds.size() > 0)
+        ? data.assignedStoreIds
+        : (('storeId' in data && data.storeId is string && data.storeId != '') ? [data.storeId] : []);
+    }
+
+    function actorEffectiveAssignedStoreIds() {
+      return ('assignedStoreIds' in memberData() && memberData().assignedStoreIds is list && memberData().assignedStoreIds.size() > 0)
+        ? memberData().assignedStoreIds
+        : effectiveAssignedStoreIds(targetStaffData(memberStaffId()));
+    }
+
+    function isScopedTakeawayManagerForKiosk(kioskId) {
+      return isScopedTakeawayManager() && (
+        ('assignedKioskIds' in memberData() && kioskId in memberData().assignedKioskIds) ||
+        (
+          exists(/databases/$(database)/documents/takeawayKiosks/$(kioskId)) &&
+          'storeId' in get(/databases/$(database)/documents/takeawayKiosks/$(kioskId)).data &&
+          get(/databases/$(database)/documents/takeawayKiosks/$(kioskId)).data.storeId != '' &&
+          get(/databases/$(database)/documents/takeawayKiosks/$(kioskId)).data.storeId in actorEffectiveAssignedStoreIds()
+        )
+      );
+    }
+
+    function isStoreManagerForKiosk(kioskId) {
+      return isStoreManager() && isScopedTakeawayManagerForKiosk(kioskId);
+    }
+
+    function canManageKiosk(kioskId) {
+      return hasGlobalTakeawayAccess() || isScopedTakeawayManagerForKiosk(kioskId);
+    }
+
     function canScopedManagerManageStaffData(staffData) {
-      return staffData.role == 'staff' && (
-        ('createdByUid' in staffData && staffData.createdByUid == request.auth.uid) ||
+      return (
+        isChainManager() &&
+        staffData.role in ['store_manager', 'staff'] &&
         (
-          isStoreManager() &&
-          'storeId' in staffData &&
-          staffData.storeId != '' &&
-          'assignedStoreIds' in memberData() &&
-          staffData.storeId in memberData().assignedStoreIds
-        ) ||
-        (
-          isShopManager() &&
+          effectiveAssignedStoreIds(staffData).hasAny(actorEffectiveAssignedStoreIds()) ||
           (
-            (
-              'storeId' in staffData &&
-              staffData.storeId != '' &&
-              'storeId' in targetStaffData(memberStaffId()) &&
-              staffData.storeId == targetStaffData(memberStaffId()).storeId
-            ) ||
-            (
-              staffData.department != '' &&
-              targetStaffData(memberStaffId()).department != '' &&
-              staffData.department.lower() == targetStaffData(memberStaffId()).department.lower()
-            )
+            'createdByUid' in staffData &&
+            staffData.createdByUid == request.auth.uid &&
+            (staffData.role == 'staff' || effectiveAssignedStoreIds(staffData).size() == 0)
+          )
+        )
+      ) ||
+      (
+        (isStoreManager() || isShopManager()) &&
+        staffData.role == 'staff' &&
+        (
+          ('createdByUid' in staffData && staffData.createdByUid == request.auth.uid) ||
+          effectiveAssignedStoreIds(staffData).hasAny(actorEffectiveAssignedStoreIds()) ||
+          (
+            isShopManager() &&
+            staffData.department != '' &&
+            targetStaffData(memberStaffId()).department != '' &&
+            staffData.department.lower() == targetStaffData(memberStaffId()).department.lower()
           )
         )
       );
@@ -832,11 +859,38 @@ service cloud.firestore {
             )
           ) ||
           (
+            isChainManager() &&
+            uid != request.auth.uid &&
+            existing().role in ['store_manager', 'staff'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'isActive', 'assignedStoreIds', 'assignedKioskIds', 'updatedAt'
+            ]) &&
+            canScopedManagerManageStaffData(targetStaffData(existing().staffId)) &&
+            (
+              !incoming().diff(existing()).affectedKeys().hasAny(['assignedStoreIds']) ||
+              (
+                effectiveAssignedStoreIds(incoming()).removeAll(actorEffectiveAssignedStoreIds()) ==
+                  effectiveAssignedStoreIds(targetStaffData(existing().staffId)).removeAll(actorEffectiveAssignedStoreIds()) &&
+                (existing().role != 'store_manager' || effectiveAssignedStoreIds(incoming()).size() > 0)
+              )
+            ) &&
+            (
+              existing().role != 'staff' ||
+              !('assignedKioskIds' in incoming()) ||
+              incoming().assignedKioskIds.size() == 0
+            )
+          ) ||
+          (
             (isStoreManager() || isShopManager()) &&
             uid != request.auth.uid &&
             existing().role == 'staff' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'updatedAt']) &&
-            canScopedManagerManageStaffData(targetStaffData(existing().staffId))
+            incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'assignedStoreIds', 'updatedAt']) &&
+            canScopedManagerManageStaffData(targetStaffData(existing().staffId)) &&
+            (
+              !incoming().diff(existing()).affectedKeys().hasAny(['assignedStoreIds']) ||
+              effectiveAssignedStoreIds(incoming()).removeAll(actorEffectiveAssignedStoreIds()) ==
+                effectiveAssignedStoreIds(targetStaffData(existing().staffId)).removeAll(actorEffectiveAssignedStoreIds())
+            )
           )
         );
       allow delete: if isAdmin() && isValidId(uid) && uid != request.auth.uid;
@@ -853,7 +907,35 @@ service cloud.firestore {
         (
           isAdmin() ||
           (
-            isStaffCreatorManager() &&
+            isChainManager() &&
+            incoming().role in ['store_manager', 'staff'] &&
+            (!('canScheduleOpenings' in incoming()) || incoming().canScheduleOpenings == false) &&
+            (
+              (
+                incoming().role == 'store_manager' &&
+                'allowedWorkspaces' in incoming() &&
+                incoming().allowedWorkspaces == ['opening', 'takeaway'] &&
+                'defaultWorkspace' in incoming() &&
+                incoming().defaultWorkspace == 'takeaway'
+              ) ||
+              (
+                incoming().role == 'staff' &&
+                (!('allowedWorkspaces' in incoming()) || incoming().allowedWorkspaces == ['opening']) &&
+                (!('defaultWorkspace' in incoming()) || incoming().defaultWorkspace == 'opening') &&
+                (!('assignedKioskIds' in incoming()) || incoming().assignedKioskIds.size() == 0)
+              )
+            ) &&
+            incoming().linkedUid == '' &&
+            'createdByUid' in incoming() &&
+            incoming().createdByUid == request.auth.uid &&
+            actorEffectiveAssignedStoreIds().hasAll(effectiveAssignedStoreIds(incoming())) &&
+            (
+              incoming().role != 'store_manager' ||
+              effectiveAssignedStoreIds(incoming()).size() > 0
+            )
+          ) ||
+          (
+            (isStoreManager() || isShopManager()) &&
             incoming().role == 'staff' &&
             (!('canScheduleOpenings' in incoming()) || incoming().canScheduleOpenings == false) &&
             (!('allowedWorkspaces' in incoming()) || incoming().allowedWorkspaces == ['opening']) &&
@@ -861,14 +943,8 @@ service cloud.firestore {
             incoming().linkedUid == '' &&
             'createdByUid' in incoming() &&
             incoming().createdByUid == request.auth.uid &&
-            (!('assignedStoreIds' in incoming()) || incoming().assignedStoreIds.size() == 0) &&
             (!('assignedKioskIds' in incoming()) || incoming().assignedKioskIds.size() == 0) &&
-            (
-              !isStoreManager() ||
-              !('storeId' in incoming()) ||
-              incoming().storeId == '' ||
-              ('assignedStoreIds' in memberData() && incoming().storeId in memberData().assignedStoreIds)
-            )
+            actorEffectiveAssignedStoreIds().hasAll(effectiveAssignedStoreIds(incoming()))
           )
         );
       allow update: if isVerified() &&
@@ -897,19 +973,35 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['canGoOpening', 'updatedAt'])
           ) ||
           (
+            isChainManager() &&
+            canScopedManagerManageStaffData(existing()) &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'internalName', 'username', 'storeId', 'assignedStoreIds',
+              'assignedKioskIds', 'department', 'canGoOpening', 'isActive', 'updatedAt'
+            ]) &&
+            effectiveAssignedStoreIds(incoming()).removeAll(actorEffectiveAssignedStoreIds()) ==
+              effectiveAssignedStoreIds(existing()).removeAll(actorEffectiveAssignedStoreIds()) &&
+            (
+              incoming().role != 'store_manager' ||
+              effectiveAssignedStoreIds(incoming()).size() > 0
+            ) &&
+            (
+              incoming().role != 'staff' ||
+              !('assignedKioskIds' in incoming()) ||
+              incoming().assignedKioskIds.size() == 0
+            )
+          ) ||
+          (
             (isStoreManager() || isShopManager()) &&
             canScopedManagerManageStaffData(existing()) &&
             incoming().role == 'staff' &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'internalName', 'username', 'storeId', 'department', 'isActive', 'updatedAt'
+              'internalName', 'username', 'storeId', 'assignedStoreIds',
+              'department', 'isActive', 'updatedAt'
             ]) &&
-            (
-              !isStoreManager() ||
-              !('storeId' in incoming()) ||
-              incoming().storeId == '' ||
-              incoming().storeId == existing().storeId ||
-              ('assignedStoreIds' in memberData() && incoming().storeId in memberData().assignedStoreIds)
-            )
+            effectiveAssignedStoreIds(incoming()).removeAll(actorEffectiveAssignedStoreIds()) ==
+              effectiveAssignedStoreIds(existing()).removeAll(actorEffectiveAssignedStoreIds())
           ) ||
           (
             isManagerOrAdmin() &&
@@ -1352,19 +1444,19 @@ service cloud.firestore {
 
     match /stores/{storeId} {
       allow get: if isVerified() && isValidId(storeId) && (
-        isChainOperator() ||
+        hasGlobalTakeawayAccess() ||
         isActiveMember()
       );
-      allow list: if isChainOperator() ||
+      allow list: if hasGlobalTakeawayAccess() ||
         isActiveMember() ||
         (isVerified() && request.auth.uid in existing().teamUids);
-      allow create: if isChainOperator() &&
+      allow create: if hasGlobalTakeawayAccess() &&
         isValidId(storeId) &&
         isValidStore(incoming(), storeId) &&
         incoming().createdByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if isChainOperator() &&
+      allow update: if isVerified() &&
         isValidId(storeId) &&
         isValidStore(incoming(), storeId) &&
         incoming().id == existing().id &&
@@ -1372,10 +1464,22 @@ service cloud.firestore {
         incoming().createdByUid == existing().createdByUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'code', 'name', 'unitType', 'address', 'notes', 'isActive', 'teamUids', 'updatedAt'
-        ]);
-      allow delete: if isChainOperator() && isValidId(storeId);
+        (
+          (
+            hasGlobalTakeawayAccess() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'code', 'name', 'unitType', 'address', 'notes', 'isActive', 'teamUids', 'updatedAt'
+            ])
+          ) ||
+          (
+            isChainManager() &&
+            storeId in actorEffectiveAssignedStoreIds() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'code', 'name', 'unitType', 'address', 'notes', 'isActive', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if hasGlobalTakeawayAccess() && isValidId(storeId);
     }
 
     match /takeawayKiosks/{kioskId} {
@@ -1383,20 +1487,34 @@ service cloud.firestore {
         isAdmin() ||
         (
           hasWorkspaceAccess('takeaway') && (
-            isChainOperator() ||
-            isStoreManagerForKiosk(kioskId) ||
-            (isActiveMember() && !isStoreManager() && request.auth.uid in existing().viewerUids)
+            hasGlobalTakeawayAccess() ||
+            isScopedTakeawayManagerForKiosk(kioskId) ||
+            (isActiveMember() && !isScopedTakeawayManager() && request.auth.uid in existing().viewerUids)
           )
         )
       );
       allow list: if isAdmin() || (
         hasWorkspaceAccess('takeaway') && (
-          isChainOperator() ||
+          hasGlobalTakeawayAccess() ||
           request.auth.uid in existing().managerUids ||
           request.auth.uid in existing().viewerUids
         )
       );
-      allow create: if (isAdmin() || (hasWorkspaceAccess('takeaway') && isChainOperator())) &&
+      allow create: if (
+          isAdmin() ||
+          (
+            hasWorkspaceAccess('takeaway') &&
+            (
+              hasGlobalTakeawayAccess() ||
+              (
+                isChainManager() &&
+                'storeId' in incoming() &&
+                incoming().storeId != '' &&
+                incoming().storeId in actorEffectiveAssignedStoreIds()
+              )
+            )
+          )
+        ) &&
         isValidId(kioskId) &&
         isValidTakeawayKiosk(incoming(), kioskId) &&
         incoming().createdByUid == request.auth.uid &&
@@ -1413,7 +1531,19 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (
-            isChainOperator() &&
+            hasGlobalTakeawayAccess() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'storeId', 'code', 'name', 'address', 'lat', 'lng', 'mapsUrl',
+              'radiusMeters', 'checkInNotice', 'shiftTemplates', 'isActive',
+              'managerUids', 'viewerUids', 'updatedAt'
+            ])
+          ) ||
+          (
+            isChainManager() &&
+            isScopedTakeawayManagerForKiosk(kioskId) &&
+            'storeId' in incoming() &&
+            incoming().storeId != '' &&
+            incoming().storeId in actorEffectiveAssignedStoreIds() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'storeId', 'code', 'name', 'address', 'lat', 'lng', 'mapsUrl',
               'radiusMeters', 'checkInNotice', 'shiftTemplates', 'isActive',
@@ -1428,7 +1558,7 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if (isAdmin() || (hasWorkspaceAccess('takeaway') && isChainOperator())) && isValidId(kioskId);
+      allow delete: if (isAdmin() || (hasWorkspaceAccess('takeaway') && hasGlobalTakeawayAccess())) && isValidId(kioskId);
     }
 
     match /kioskShifts/{shiftId} {
@@ -1436,8 +1566,8 @@ service cloud.firestore {
         isAdmin() ||
         (
           hasWorkspaceAccess('takeaway') && (
-            isChainOperator() ||
-            isStoreManagerForKiosk(existing().kioskId) ||
+            hasGlobalTakeawayAccess() ||
+            isScopedTakeawayManagerForKiosk(existing().kioskId) ||
             existing().assigneeUid == request.auth.uid ||
             existing().userId == memberStaffId()
           )
@@ -1445,7 +1575,7 @@ service cloud.firestore {
       );
       allow list: if isAdmin() || (
         hasWorkspaceAccess('takeaway') && (
-          isChainOperator() ||
+          hasGlobalTakeawayAccess() ||
           request.auth.uid in existing().managerUids ||
           existing().assigneeUid == request.auth.uid ||
           existing().userId == memberStaffId()
@@ -1494,8 +1624,8 @@ service cloud.firestore {
         isAdmin() ||
         (
           hasWorkspaceAccess('takeaway') && (
-            isChainOperator() ||
-            isStoreManagerForKiosk(existing().kioskId) ||
+            hasGlobalTakeawayAccess() ||
+            isScopedTakeawayManagerForKiosk(existing().kioskId) ||
             existing().userUid == request.auth.uid ||
             existing().userId == memberStaffId()
           )
@@ -1503,7 +1633,7 @@ service cloud.firestore {
       );
       allow list: if isAdmin() || (
         hasWorkspaceAccess('takeaway') && (
-          isChainOperator() ||
+          hasGlobalTakeawayAccess() ||
           request.auth.uid in existing().managerUids ||
           existing().userUid == request.auth.uid ||
           existing().userId == memberStaffId()
@@ -1558,8 +1688,8 @@ service cloud.firestore {
         isAdmin() ||
         (
           hasWorkspaceAccess('takeaway') && (
-            isChainOperator() ||
-            isStoreManagerForKiosk(existing().kioskId) ||
+            hasGlobalTakeawayAccess() ||
+            isScopedTakeawayManagerForKiosk(existing().kioskId) ||
             existing().authorUid == request.auth.uid ||
             existing().userId == memberStaffId()
           )
@@ -1567,7 +1697,7 @@ service cloud.firestore {
       );
       allow list: if isAdmin() || (
         hasWorkspaceAccess('takeaway') && (
-          isChainOperator() ||
+          hasGlobalTakeawayAccess() ||
           request.auth.uid in existing().managerUids ||
           existing().authorUid == request.auth.uid ||
           existing().userId == memberStaffId()
@@ -1596,7 +1726,7 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'status', 'resolutionNote', 'resolvedByUserId', 'managerUids', 'updatedAt'
         ]);
-      allow delete: if (isAdmin() || (hasWorkspaceAccess('takeaway') && isChainOperator())) && isValidId(feedbackId);
+      allow delete: if (isAdmin() || (hasWorkspaceAccess('takeaway') && hasGlobalTakeawayAccess())) && isValidId(feedbackId);
     }
 
     match /auditLogs/{logId} {
