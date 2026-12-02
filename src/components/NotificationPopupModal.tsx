@@ -16,7 +16,11 @@ import type {
   OpeningEvent,
   RespondAssignmentOptions,
 } from '../shared/types';
-import { formatDateRunsSummary, getOpeningEffectiveDates } from '../utils/scheduleUtils';
+import {
+  formatDateRunsSummary,
+  getOpeningEffectiveDates,
+  isUserPendingOpeningNoteConfirmation,
+} from '../utils/scheduleUtils';
 import { ClearableInput } from './ClearableFields';
 
 export interface NotificationPopupItem {
@@ -76,15 +80,38 @@ export const NotificationPopupModal: React.FC<NotificationPopupModalProps> = ({
     [linkedOpening, assignments]
   );
 
-  const existingBusyNote = useMemo(() => {
-    if (!linkedOpening) return '';
-    const mine = assignments.filter(
+  const myOpeningAssignments = useMemo(() => {
+    if (!linkedOpening) return [];
+    return assignments.filter(
       (a) =>
         a.openingId === linkedOpening.id &&
         (!currentUserId || a.userId === currentUserId)
     );
-    return mine.find((a) => a.busyNote)?.busyNote || '';
   }, [linkedOpening, assignments, currentUserId]);
+
+  const existingBusyNote = useMemo(
+    () => myOpeningAssignments.find((a) => a.busyNote)?.busyNote || '',
+    [myOpeningAssignments]
+  );
+
+  const needsNoteConfirmation = useMemo(
+    () =>
+      linkedOpening
+        ? isUserPendingOpeningNoteConfirmation(linkedOpening, myOpeningAssignments)
+        : false,
+    [linkedOpening, myOpeningAssignments]
+  );
+
+  const hasPendingShift = useMemo(
+    () => myOpeningAssignments.some((a) => a.confirmationStatus === 'pending'),
+    [myOpeningAssignments]
+  );
+
+  const isNoteOnlyConfirm = Boolean(
+    !hasPendingShift &&
+      needsNoteConfirmation &&
+      myOpeningAssignments.some((a) => a.confirmationStatus === 'confirmed')
+  );
 
   if (!current) return null;
 
@@ -99,6 +126,8 @@ export const NotificationPopupModal: React.FC<NotificationPopupModalProps> = ({
     ? 'Thông báo thử nghiệm'
     : isCancelled
     ? 'Lịch đã hủy'
+    : isNoteOnlyConfirm
+    ? 'Cần xác nhận lưu ý mới'
     : current.requiresConfirmation
     ? 'Cần xác nhận tham gia'
     : 'Thông báo mới';
@@ -133,7 +162,12 @@ export const NotificationPopupModal: React.FC<NotificationPopupModalProps> = ({
     if (!linkedOpening) return;
     setSubmitting(true);
     try {
-      await onRespond(linkedOpening.id, 'confirmed');
+      await onRespond(
+        linkedOpening.id,
+        'confirmed',
+        '',
+        isNoteOnlyConfirm ? { acknowledgeNoteOnly: true } : undefined
+      );
       setBusyOpen(false);
       setBusyNote('');
       onCloseCurrent();
@@ -222,6 +256,11 @@ export const NotificationPopupModal: React.FC<NotificationPopupModalProps> = ({
                 <Calendar className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0 mt-0.5" />
                 <span>{linkedDatesSummary}</span>
               </div>
+              {linkedOpening.notes && (
+                <div className="pt-1.5 mt-1 border-t border-zinc-200 dark:border-zinc-700 text-amber-900 dark:text-amber-200 whitespace-pre-line leading-relaxed">
+                  <span className="font-semibold">Lưu ý cho nhân sự:</span> {linkedOpening.notes}
+                </div>
+              )}
             </div>
           )}
 
@@ -235,8 +274,14 @@ export const NotificationPopupModal: React.FC<NotificationPopupModalProps> = ({
                   onClick={handleConfirm}
                   className="min-h-[44px] px-4 bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Xác nhận tham gia</span>
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>
+                    {isNoteOnlyConfirm
+                      ? 'Xác nhận đã nắm lưu ý'
+                      : needsNoteConfirmation
+                      ? 'Xác nhận tham gia & lưu ý'
+                      : 'Xác nhận tham gia'}
+                  </span>
                 </button>
                 <button
                   type="button"

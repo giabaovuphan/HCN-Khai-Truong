@@ -39,7 +39,13 @@ import type {
 import { APP_VERSION_DISPLAY_TAG } from '../shared/appVersion';
 import { APP_MODULES, resolveDefaultWorkspace } from '../lib/firestoreValidation';
 import { forceRefreshPwaApplication } from '../lib/pwaCacheReset';
-import { addDays, confirmationLabel, formatFullDisplayDate, formatYMD } from '../utils/scheduleUtils';
+import {
+  addDays,
+  confirmationLabel,
+  formatFullDisplayDate,
+  formatYMD,
+  isUserPendingOpeningNoteConfirmation,
+} from '../utils/scheduleUtils';
 import { unlockNotificationAudio, useDeviceNotificationPrefs } from '../utils/notificationSound';
 import { ClearableInput } from './ClearableFields';
 
@@ -165,7 +171,8 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
       if (!op || op.status !== 'active') return false;
       const myAsgs = myAssignmentsByOpeningId.get(op.id);
       if (!myAsgs || myAsgs.length === 0) return !n.isRead;
-      return myAsgs.some((a) => a.confirmationStatus === 'pending');
+      if (myAsgs.some((a) => a.confirmationStatus === 'pending')) return true;
+      return !n.isRead && isUserPendingOpeningNoteConfirmation(op, myAsgs);
     },
     [openingMap, myAssignmentsByOpeningId]
   );
@@ -819,6 +826,11 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
               ? 'confirmed'
               : 'pending';
             const existingBusyNote = myAsgsForOpening.find((a) => a.busyNote)?.busyNote || '';
+            const needsNoteAck = Boolean(
+              linkedOpening &&
+                isUserPendingOpeningNoteConfirmation(linkedOpening, myAsgsForOpening)
+            );
+            const isNoteAckOnlyAction = myStatus === 'confirmed' && needsNoteAck;
 
             const showActionButtons = Boolean(
               linkedOpening &&
@@ -912,6 +924,14 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                           {confirmationLabel(myStatus)}
                         </strong>
                       </span>
+                      {needsNoteAck && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-semibold text-amber-700 dark:text-amber-400">
+                            Chờ xác nhận lưu ý mới
+                          </span>
+                        </>
+                      )}
                       {myStatus === 'busy' && existingBusyNote && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -923,11 +943,26 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => onRespond(linkedOpening.id, 'confirmed')}
+                        onClick={() =>
+                          onRespond(
+                            linkedOpening.id,
+                            'confirmed',
+                            '',
+                            isNoteAckOnlyAction ? { acknowledgeNoteOnly: true } : undefined
+                          )
+                        }
                         className="min-h-[44px] px-4 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
                       >
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>{myStatus === 'confirmed' ? 'Đã xác nhận tham gia' : 'Xác nhận tham gia'}</span>
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>
+                          {isNoteAckOnlyAction
+                            ? 'Xác nhận đã nắm lưu ý'
+                            : needsNoteAck
+                            ? 'Xác nhận tham gia & lưu ý'
+                            : myStatus === 'confirmed'
+                            ? 'Đã xác nhận tham gia'
+                            : 'Xác nhận tham gia'}
+                        </span>
                       </button>
                       <button
                         type="button"

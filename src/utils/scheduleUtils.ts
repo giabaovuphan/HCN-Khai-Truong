@@ -1328,6 +1328,7 @@ export interface OpeningSnapshotComparable {
   lng: number | null;
   mapsUrl: string;
   notes: string;
+  notesRevision?: number;
   startDate: string;
   endDate: string;
 }
@@ -1339,6 +1340,7 @@ export interface ResolvedAssignmentPlan {
   session: WorkSession;
   confirmationStatus: ConfirmationStatus;
   busyNote: string;
+  noteConfirmedRevision: number;
 }
 
 export interface OpeningUpdateResolution {
@@ -1347,10 +1349,32 @@ export interface OpeningUpdateResolution {
   userUpdates: Array<{
     userId: string;
     dates: string[];
-    kind: 'assigned' | 'time_changed' | 'info_updated';
+    kind: 'assigned' | 'time_changed' | 'notes_updated' | 'info_updated';
     requiresConfirmation: boolean;
+    notesUpdated: boolean;
   }>;
   nonTimeContentChanged: boolean;
+  notesChanged: boolean;
+  nextNotesRevision: number;
+}
+
+export function formatOpeningNotesNotificationSnippet(notes: string, maxLen = 280): string {
+  const compact = String(notes || '').replace(/\s+/g, ' ').trim();
+  if (!compact) return '';
+  if (compact.length <= maxLen) return compact;
+  return `${compact.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+}
+
+export function isUserPendingOpeningNoteConfirmation(
+  opening: Pick<OpeningEvent, 'status' | 'notesRevision'>,
+  userAssignments: Assignment[]
+): boolean {
+  if (opening.status !== 'active') return false;
+  const rev = Number(opening.notesRevision || 0);
+  if (rev <= 0) return false;
+  const activeNonBusy = userAssignments.filter((a) => a.confirmationStatus !== 'busy');
+  if (activeNonBusy.length === 0) return false;
+  return activeNonBusy.some((a) => Number(a.noteConfirmedRevision || 0) < rev);
 }
 
 /**
@@ -1358,8 +1382,9 @@ export interface OpeningUpdateResolution {
  * - Preserves `confirmed` / `busy` / `pending` and `busyNote` whenever a staff member's
  *   specific (userId, workDate, session) slot is unchanged, even if customerName,
  *   locationName, address, coordinates, or notes changed.
- * - Only resets slots to `pending` and requires re-confirmation when a staff member's
- *   schedule dates/sessions actually change (new or moved shift).
+ * - Detects normalized `notes` changes (add, edit, or delete), increments `notesRevision`,
+ *   and requires assigned non-fully-busy staff to confirm the updated note without losing
+ *   their existing shift attendance status.
  */
 export function resolveOpeningUpdatePlan(
   existingOpening: OpeningSnapshotComparable,
@@ -1368,6 +1393,10 @@ export function resolveOpeningUpdatePlan(
   nextSchedule: Array<{ userId: string; workDate: string; session: WorkSession }>,
   generateAssignmentId: () => string
 ): OpeningUpdateResolution {
+  const notesChanged = existingOpening.notes.trim() !== nextOpening.notes.trim();
+  const prevNotesRevision = Number(existingOpening.notesRevision || 0);
+  const nextNotesRevision = notesChanged ? prevNotesRevision + 1 : prevNotesRevision;
+
   const nonTimeContentChanged =
     existingOpening.customerName !== nextOpening.customerName ||
     existingOpening.locationName !== nextOpening.locationName ||
@@ -1375,7 +1404,7 @@ export function resolveOpeningUpdatePlan(
     (existingOpening.lat ?? null) !== (nextOpening.lat ?? null) ||
     (existingOpening.lng ?? null) !== (nextOpening.lng ?? null) ||
     existingOpening.mapsUrl !== nextOpening.mapsUrl ||
-    existingOpening.notes !== nextOpening.notes;
+    notesChanged;
 
   const oldByKey = new Map<string, Assignment>();
   const oldUserIds = new Set<string>();
@@ -1390,15 +1419,20 @@ export function resolveOpeningUpdatePlan(
   const newUserDaysMap = new Map<string, string[]>();
   const newCountByUser = new Map<string, number>();
   const userHasNewOrMovedSlot = new Set<string>();
+  const userHasNonBusySlot = new Set<string>();
   const resolvedAssignments: ResolvedAssignmentPlan[] = [];
 
   for (const entry of nextSchedule) {
     const prev = oldByKey.get(`${entry.userId}|${entry.workDate}|${entry.session}`);
     const confirmationStatus: ConfirmationStatus = prev ? prev.confirmationStatus : 'pending';
     const busyNote = prev ? prev.busyNote : '';
+    const noteConfirmedRevision = prev ? Number(prev.noteConfirmedRevision || 0) : 0;
 
     if (!prev) {
       userHasNewOrMovedSlot.add(entry.userId);
+    }
+    if (confirmationStatus !== 'busy') {
+      userHasNonBusySlot.add(entry.userId);
     }
 
     resolvedAssignments.push({
@@ -1408,6 +1442,7 @@ export function resolveOpeningUpdatePlan(
       session: entry.session,
       confirmationStatus,
       busyNote,
+      noteConfirmedRevision,
     });
 
     const list = newUserDaysMap.get(entry.userId) || [];
@@ -1428,12 +1463,14 @@ export function resolveOpeningUpdatePlan(
 
   const userUpdates: OpeningUpdateResolution['userUpdates'] = [];
   for (const [uid, dates] of newUserDaysMap.entries()) {
+    const notifyNotesForUser = notesChanged && userHasNonBusySlot.has(uid);
     if (!oldUserIds.has(uid)) {
       userUpdates.push({
         userId: uid,
         dates,
         kind: 'assigned',
         requiresConfirmation: true,
+        notesUpdated: nextOpening.notes.trim().length > 0,
       });
     } else if (userHasNewOrMovedSlot.has(uid)) {
       userUpdates.push({
@@ -1441,6 +1478,7 @@ export function resolveOpeningUpdatePlan(
         dates,
         kind: 'time_changed',
         requiresConfirmation: true,
+        notesUpdated: notifyNotesForUser,
       });
     } else if (userRemovedSlots.has(uid)) {
       // Some shifts were removed, remaining shifts keep their confirmed/busy state
@@ -1448,7 +1486,16 @@ export function resolveOpeningUpdatePlan(
         userId: uid,
         dates,
         kind: 'time_changed',
-        requiresConfirmation: false,
+        requiresConfirmation: notifyNotesForUser,
+        notesUpdated: notifyNotesForUser,
+      });
+    } else if (notifyNotesForUser) {
+      userUpdates.push({
+        userId: uid,
+        dates,
+        kind: 'notes_updated',
+        requiresConfirmation: true,
+        notesUpdated: true,
       });
     } else if (nonTimeContentChanged) {
       userUpdates.push({
@@ -1456,6 +1503,7 @@ export function resolveOpeningUpdatePlan(
         dates,
         kind: 'info_updated',
         requiresConfirmation: false,
+        notesUpdated: false,
       });
     }
   }
@@ -1465,6 +1513,8 @@ export function resolveOpeningUpdatePlan(
     withdrawnUserIds,
     userUpdates,
     nonTimeContentChanged,
+    notesChanged,
+    nextNotesRevision,
   };
 }
 
@@ -1569,6 +1619,7 @@ export function resolveAssignmentsToRespond(
   const targets = myAsgs.filter((a) => {
     if (idSet) return idSet.has(a.id);
     if (dateSet) return dateSet.has(a.workDate);
+    if (options?.acknowledgeNoteOnly) return a.confirmationStatus !== 'busy';
     return true;
   });
 

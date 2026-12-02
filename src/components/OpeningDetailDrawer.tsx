@@ -33,6 +33,7 @@ import {
   getGoogleMapsDirectionsUrl,
   getGoogleMapsOpenUrl,
   getOpeningEffectiveDates,
+  isUserPendingOpeningNoteConfirmation,
   sessionLabel,
 } from '../utils/scheduleUtils';
 import { ClearableInput } from './ClearableFields';
@@ -181,6 +182,15 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
             (c) => c.userId === userId && (c.openingAId === opening.id || c.openingBId === opening.id)
           )
         : [];
+      const needsNoteConfirmation = opening
+        ? isUserPendingOpeningNoteConfirmation(opening, sorted)
+        : false;
+      const hasConfirmedNote = Boolean(
+        opening &&
+          Number(opening.notesRevision || 0) > 0 &&
+          sorted.some((s) => s.confirmationStatus !== 'busy') &&
+          !needsNoteConfirmation
+      );
       return {
         userId,
         user,
@@ -190,6 +200,8 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
         busyNote,
         distinctBusyNotes,
         userConflicts,
+        needsNoteConfirmation,
+        hasConfirmedNote,
       };
     });
   }, [openingAssignments, userMap, conflicts, opening]);
@@ -199,7 +211,9 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
   const canEditOpenings = canScheduleOpenings ?? canManageSchedule;
   const myGroup = staffGroups.find((g) => g.userId === currentUser.id);
   const totalUniqueDays = new Set(openingAssignments.map((a) => a.workDate)).size;
-  const hasPending = staffGroups.some((g) => g.status === 'pending');
+  const hasPending = staffGroups.some(
+    (g) => g.status === 'pending' || g.needsNoteConfirmation
+  );
 
   const isMultiDayMine = Boolean(myGroup && myGroup.dateEntries.length > 1);
   const activeTargetDates =
@@ -216,6 +230,10 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
     targetDateEntries.find((e) => e.busyNote)?.busyNote || myGroup?.busyNote || '';
   const targetAllConfirmed =
     targetDateEntries.length > 0 && targetDateEntries.every((e) => e.status === 'confirmed');
+  const myNeedsNoteConfirm = Boolean(myGroup?.needsNoteConfirmation);
+  const myNoteOnlyConfirm = Boolean(
+    targetAllConfirmed && myNeedsNoteConfirm && !activeTargetDates
+  );
 
   function handleToggleDate(workDate: string) {
     if (!myGroup) return;
@@ -256,9 +274,12 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
     if (!opening) return;
     setSubmitting(true);
     try {
-      const options: RespondAssignmentOptions | undefined = activeTargetDates
-        ? { workDates: activeTargetDates }
-        : undefined;
+      const options: RespondAssignmentOptions | undefined =
+        status === 'confirmed' && myNoteOnlyConfirm
+          ? { acknowledgeNoteOnly: true }
+          : activeTargetDates
+          ? { workDates: activeTargetDates }
+          : undefined;
       await onRespond(opening.id, status, status === 'busy' ? busyNoteInput : '', options);
       setShowBusyBox(false);
       setBusyNoteInput('');
@@ -364,9 +385,26 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
                   <div className="text-xs text-zinc-600 dark:text-zinc-300 mt-0.5 tabular-nums">
                     Bạn được xếp {myGroup.dayCount} ngày tại điểm này · Trạng thái chung:{' '}
                     <span className="font-semibold">{confirmationLabel(myGroup.status)}</span>
+                    {myNeedsNoteConfirm && (
+                      <>
+                        {' '}
+                        <span aria-hidden="true">·</span>{' '}
+                        <span className="font-semibold text-amber-700 dark:text-amber-400">
+                          Chờ xác nhận lưu ý mới
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
+
+              {myNeedsNoteConfirm && (
+                <div className="text-xs text-amber-900 dark:text-amber-200 bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-500/40 rounded-lg px-3 py-2 leading-relaxed">
+                  {opening.notes
+                    ? 'Ghi chú cho nhân sự vừa được cập nhật. Vui lòng đọc kỹ phần Ghi chú địa điểm ở trên và bấm xác nhận đã nắm lưu ý.'
+                    : 'Ghi chú cho nhân sự vừa được cập nhật/gỡ bỏ. Vui lòng bấm xác nhận đã nắm thông tin mới.'}
+                </div>
+              )}
 
               {isMultiDayMine && (
                 <div className="space-y-1.5">
@@ -426,12 +464,16 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
                   onClick={() => handleRespond('confirmed')}
                   className="min-h-[44px] px-4 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors bg-emerald-600 hover:bg-emerald-700 text-white touch-manipulation"
                 >
-                  <CheckCircle2 className="w-4 h-4" />
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
                   <span>
                     {activeTargetDates
                       ? `Xác nhận ${activeTargetDates.length} ngày đã chọn`
+                      : myNoteOnlyConfirm
+                      ? 'Xác nhận đã nắm lưu ý mới'
                       : targetAllConfirmed
                       ? 'Đã xác nhận tham gia'
+                      : myNeedsNoteConfirm
+                      ? 'Xác nhận tham gia & lưu ý'
                       : 'Xác nhận đi khai trương'}
                   </span>
                 </button>
@@ -509,8 +551,26 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
                       <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                         {group.user?.internalName || group.userId}
                       </div>
-                      <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 tabular-nums">
-                        {group.user?.department || 'Nhân sự'} · {group.dayCount} ngày tại điểm này
+                      <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        <span>{group.user?.department || 'Nhân sự'}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{group.dayCount} ngày tại điểm này</span>
+                        {group.needsNoteConfirmation && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-semibold text-amber-700 dark:text-amber-400">
+                              Chờ xác nhận lưu ý mới
+                            </span>
+                          </>
+                        )}
+                        {group.hasConfirmedNote && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                              Đã nắm lưu ý mới
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 text-xs font-medium shrink-0">

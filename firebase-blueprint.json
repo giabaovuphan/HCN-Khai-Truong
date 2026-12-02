@@ -349,6 +349,10 @@
           "type": "string",
           "maxLength": 2000
         },
+        "notesRevision": {
+          "type": "integer",
+          "description": "Monotonic revision counter incremented whenever staff notes change."
+        },
         "status": {
           "type": "string",
           "enum": ["active", "cancelled"]
@@ -439,6 +443,10 @@
         "busyNote": {
           "type": "string",
           "maxLength": 500
+        },
+        "noteConfirmedRevision": {
+          "type": "integer",
+          "description": "Latest OpeningEvent.notesRevision acknowledged by the assignee."
         },
         "teamUids": {
           "type": "array"

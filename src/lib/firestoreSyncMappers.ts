@@ -200,6 +200,10 @@ export function mapOpeningDoc(d: FirestoreDocLike): OpeningEvent {
     startDate: String(data.startDate || ''),
     endDate: String(data.endDate || ''),
     notes: String(data.notes || ''),
+    notesRevision:
+      typeof data.notesRevision === 'number' && Number.isFinite(data.notesRevision)
+        ? Math.max(0, Math.floor(data.notesRevision))
+        : 0,
     status: (data.status as OpeningStatus) || 'active',
     createdBy: String(data.createdBy || ''),
     createdAt: tsToIso(data.createdAt),
@@ -217,6 +221,10 @@ export function mapAssignmentDoc(d: FirestoreDocLike): Assignment {
     session: (data.session as WorkSession) || 'full_day',
     confirmationStatus: (data.confirmationStatus as ConfirmationStatus) || 'pending',
     busyNote: String(data.busyNote || ''),
+    noteConfirmedRevision:
+      typeof data.noteConfirmedRevision === 'number' && Number.isFinite(data.noteConfirmedRevision)
+        ? Math.max(0, Math.floor(data.noteConfirmedRevision))
+        : 0,
     updatedAt: tsToIso(data.updatedAt),
   };
 }

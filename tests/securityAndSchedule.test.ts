@@ -13,6 +13,7 @@ import {
   filterAvailableMapOpenings,
   filterScheduleForDisplayAndExport,
   formatDateRunsSummary,
+  formatOpeningNotesNotificationSnippet,
   formatUpcomingShiftsBrief,
   getGoogleMapsOpenUrl,
   getOpeningEffectiveDates,
@@ -23,6 +24,7 @@ import {
   groupContiguousDateRuns,
   isOpeningAvailableOnOrAfter,
   isOpeningUnfinishedOnOrAfter,
+  isUserPendingOpeningNoteConfirmation,
   partitionGanttPersonnelRows,
   planDayOffSingleUpdate,
   planDayOffUpsert,
@@ -413,8 +415,8 @@ test('Firestore validation helpers: boundTeamUids, clampCoord, sanitizeId, valid
   assert.equal(boundTeamUids(['u1', 'bad id!', 'u1', 'u2']).length, 2);
 });
 
-test('resolveOpeningUpdatePlan: preserves confirmed/busy statuses when only non-time details change', () => {
-  const existingOpening = makeOpening({ id: 'op1', customerName: 'Khách A', locationName: 'Điểm A', notes: 'Cũ' });
+test('resolveOpeningUpdatePlan: preserves confirmed/busy statuses when only non-time non-note details change', () => {
+  const existingOpening = makeOpening({ id: 'op1', customerName: 'Khách A', locationName: 'Điểm A', notes: 'Giữ nguyên lưu ý' });
   const nextOpening = makeOpening({
     id: 'op1',
     customerName: 'Khách A Mới',
@@ -423,7 +425,7 @@ test('resolveOpeningUpdatePlan: preserves confirmed/busy statuses when only non-
     lat: 10.78,
     lng: 106.7,
     mapsUrl: 'https://maps.google.com/?q=10.78,106.7',
-    notes: 'Ghi chú mới',
+    notes: 'Giữ nguyên lưu ý',
   });
 
   const oldAssignments: Assignment[] = [
@@ -459,6 +461,7 @@ test('resolveOpeningUpdatePlan: preserves confirmed/busy statuses when only non-
   );
 
   assert.equal(plan.nonTimeContentChanged, true);
+  assert.equal(plan.notesChanged, false);
   assert.equal(plan.withdrawnUserIds.length, 0);
   assert.equal(plan.assignments[0].id, 'asg_1');
   assert.equal(plan.assignments[0].confirmationStatus, 'confirmed');
@@ -470,6 +473,7 @@ test('resolveOpeningUpdatePlan: preserves confirmed/busy statuses when only non-
   for (const upd of plan.userUpdates) {
     assert.equal(upd.kind, 'info_updated');
     assert.equal(upd.requiresConfirmation, false);
+    assert.equal(upd.notesUpdated, false);
   }
 });
 
@@ -545,18 +549,21 @@ test('resolveOpeningUpdatePlan: requires re-confirmation only when schedule time
     dates: ['2026-11-21'],
     kind: 'time_changed',
     requiresConfirmation: true,
+    notesUpdated: false,
   });
   assert.deepEqual(u2Upd, {
     userId: 'u2',
     dates: ['2026-11-20'],
     kind: 'time_changed',
     requiresConfirmation: false,
+    notesUpdated: false,
   });
   assert.deepEqual(u4Upd, {
     userId: 'u4',
     dates: ['2026-11-23'],
     kind: 'assigned',
     requiresConfirmation: true,
+    notesUpdated: false,
   });
 });
 
@@ -4617,3 +4624,222 @@ test('Firebase Auth Hardening: ID token verification, error mapping, 401 refresh
   const loginViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/LoginView.tsx'), 'utf8');
   assert.equal(loginViewSrc.includes('mapFirebaseAuthErrorToVietnamese'), true);
 });
+
+test('Opening Notes Change Notification & Re-Confirmation: planner, mappers, rules, and UI wiring', () => {
+  // 1. formatOpeningNotesNotificationSnippet normalizes whitespace, truncates cleanly, and handles empty strings
+  assert.equal(formatOpeningNotesNotificationSnippet('   '), '');
+  assert.equal(
+    formatOpeningNotesNotificationSnippet('  Chuẩn bị   bàn  tư vấn\n  trước 7h30  '),
+    'Chuẩn bị bàn tư vấn trước 7h30'
+  );
+  const longNotes = 'A'.repeat(300);
+  const snippet = formatOpeningNotesNotificationSnippet(longNotes, 40);
+  assert.equal(snippet.length, 40);
+  assert.equal(snippet.endsWith('…'), true);
+
+  // 2. isUserPendingOpeningNoteConfirmation checks active status, positive notesRevision, non-busy slots, and revision lag
+  assert.equal(
+    isUserPendingOpeningNoteConfirmation(
+      { status: 'cancelled', notesRevision: 2 },
+      [makeAssignment({ id: 'a1', openingId: 'op1', userId: 'u1', confirmationStatus: 'confirmed', noteConfirmedRevision: 0 })]
+    ),
+    false
+  );
+  assert.equal(
+    isUserPendingOpeningNoteConfirmation(
+      { status: 'active', notesRevision: 0 },
+      [makeAssignment({ id: 'a1', openingId: 'op1', userId: 'u1', confirmationStatus: 'confirmed', noteConfirmedRevision: 0 })]
+    ),
+    false
+  );
+  // Fully busy staff do not owe note re-confirmation
+  assert.equal(
+    isUserPendingOpeningNoteConfirmation(
+      { status: 'active', notesRevision: 2 },
+      [makeAssignment({ id: 'a1', openingId: 'op1', userId: 'u1', confirmationStatus: 'busy', noteConfirmedRevision: 0 })]
+    ),
+    false
+  );
+  // Confirmed staff with stale noteConfirmedRevision owe note re-confirmation
+  assert.equal(
+    isUserPendingOpeningNoteConfirmation(
+      { status: 'active', notesRevision: 2 },
+      [
+        makeAssignment({ id: 'a1', openingId: 'op1', userId: 'u1', confirmationStatus: 'busy', noteConfirmedRevision: 0 }),
+        makeAssignment({ id: 'a2', openingId: 'op1', userId: 'u1', workDate: '2026-11-21', confirmationStatus: 'confirmed', noteConfirmedRevision: 1 }),
+      ]
+    ),
+    true
+  );
+  // Once non-busy slot matches notesRevision, pending note confirmation clears
+  assert.equal(
+    isUserPendingOpeningNoteConfirmation(
+      { status: 'active', notesRevision: 2 },
+      [
+        makeAssignment({ id: 'a1', openingId: 'op1', userId: 'u1', confirmationStatus: 'busy', noteConfirmedRevision: 0 }),
+        makeAssignment({ id: 'a2', openingId: 'op1', userId: 'u1', workDate: '2026-11-21', confirmationStatus: 'confirmed', noteConfirmedRevision: 2 }),
+      ]
+    ),
+    false
+  );
+
+  // 3. resolveOpeningUpdatePlan: adding, editing, and deleting notes increments notesRevision, preserves shift statuses, and requires note re-confirmation for non-busy staff
+  const baseOp = makeOpening({ id: 'op_notes', notes: '', notesRevision: 0 });
+  const addedNotesOp = makeOpening({ id: 'op_notes', notes: 'Mang thêm máy pos dự phòng', notesRevision: 0 });
+  const existingAsgs: Assignment[] = [
+    makeAssignment({ id: 'a_conf', openingId: 'op_notes', userId: 'u_conf', workDate: '2026-11-20', session: 'morning', confirmationStatus: 'confirmed', noteConfirmedRevision: 0 }),
+    makeAssignment({ id: 'a_pend', openingId: 'op_notes', userId: 'u_pend', workDate: '2026-11-20', session: 'afternoon', confirmationStatus: 'pending', noteConfirmedRevision: 0 }),
+    makeAssignment({ id: 'a_busy', openingId: 'op_notes', userId: 'u_busy', workDate: '2026-11-20', session: 'evening', confirmationStatus: 'busy', busyNote: 'Nghỉ phép', noteConfirmedRevision: 0 }),
+  ];
+  const scheduleEntries = [
+    { userId: 'u_conf', workDate: '2026-11-20', session: 'morning' as const },
+    { userId: 'u_pend', workDate: '2026-11-20', session: 'afternoon' as const },
+    { userId: 'u_busy', workDate: '2026-11-20', session: 'evening' as const },
+  ];
+
+  const addPlan = resolveOpeningUpdatePlan(baseOp, addedNotesOp, existingAsgs, scheduleEntries, () => 'new_1');
+  assert.equal(addPlan.notesChanged, true);
+  assert.equal(addPlan.nextNotesRevision, 1);
+  // Shift statuses stay intact!
+  assert.equal(addPlan.assignments.find((a) => a.userId === 'u_conf')?.confirmationStatus, 'confirmed');
+  assert.equal(addPlan.assignments.find((a) => a.userId === 'u_pend')?.confirmationStatus, 'pending');
+  assert.equal(addPlan.assignments.find((a) => a.userId === 'u_busy')?.confirmationStatus, 'busy');
+  assert.equal(addPlan.assignments.find((a) => a.userId === 'u_busy')?.busyNote, 'Nghỉ phép');
+  // Non-busy users get notes_updated + requiresConfirmation: true; fully-busy user does not get notes re-confirmation
+  assert.deepEqual(addPlan.userUpdates.find((u) => u.userId === 'u_conf'), {
+    userId: 'u_conf',
+    dates: ['2026-11-20'],
+    kind: 'notes_updated',
+    requiresConfirmation: true,
+    notesUpdated: true,
+  });
+  assert.deepEqual(addPlan.userUpdates.find((u) => u.userId === 'u_pend'), {
+    userId: 'u_pend',
+    dates: ['2026-11-20'],
+    kind: 'notes_updated',
+    requiresConfirmation: true,
+    notesUpdated: true,
+  });
+  assert.deepEqual(addPlan.userUpdates.find((u) => u.userId === 'u_busy'), {
+    userId: 'u_busy',
+    dates: ['2026-11-20'],
+    kind: 'info_updated',
+    requiresConfirmation: false,
+    notesUpdated: false,
+  });
+
+  // Trimmed whitespace change does NOT trigger notesChanged
+  const whitespaceOnlyPlan = resolveOpeningUpdatePlan(
+    makeOpening({ id: 'op_notes', notes: 'Mang thêm máy pos dự phòng', notesRevision: 1 }),
+    makeOpening({ id: 'op_notes', notes: '  Mang thêm máy pos dự phòng\n ', notesRevision: 1 }),
+    existingAsgs,
+    scheduleEntries,
+    () => 'new_2'
+  );
+  assert.equal(whitespaceOnlyPlan.notesChanged, false);
+  assert.equal(whitespaceOnlyPlan.nextNotesRevision, 1);
+  assert.equal(whitespaceOnlyPlan.userUpdates.length, 0);
+
+  // Deleting notes (text -> '') DOES trigger notesChanged & increments notesRevision
+  const deleteNotesPlan = resolveOpeningUpdatePlan(
+    makeOpening({ id: 'op_notes', notes: 'Lưu ý cũ', notesRevision: 1 }),
+    makeOpening({ id: 'op_notes', notes: '   ', notesRevision: 1 }),
+    existingAsgs,
+    scheduleEntries,
+    () => 'new_3'
+  );
+  assert.equal(deleteNotesPlan.notesChanged, true);
+  assert.equal(deleteNotesPlan.nextNotesRevision, 2);
+  assert.equal(deleteNotesPlan.userUpdates.find((u) => u.userId === 'u_conf')?.kind, 'notes_updated');
+  assert.equal(deleteNotesPlan.userUpdates.find((u) => u.userId === 'u_conf')?.requiresConfirmation, true);
+
+  // Combined time_changed / newly assigned + note edit sets notesUpdated: true alongside schedule kind
+  const combinedPlan = resolveOpeningUpdatePlan(
+    makeOpening({ id: 'op_notes', notes: 'Cũ', notesRevision: 2 }),
+    makeOpening({ id: 'op_notes', notes: 'Mới quan trọng', notesRevision: 2 }),
+    [
+      makeAssignment({ id: 'a_conf', openingId: 'op_notes', userId: 'u_conf', workDate: '2026-11-20', session: 'morning', confirmationStatus: 'confirmed', noteConfirmedRevision: 2 }),
+    ],
+    [
+      { userId: 'u_conf', workDate: '2026-11-21', session: 'morning' },
+      { userId: 'u_new', workDate: '2026-11-21', session: 'afternoon' },
+    ],
+    () => 'new_4'
+  );
+  assert.equal(combinedPlan.nextNotesRevision, 3);
+  assert.equal(combinedPlan.userUpdates.find((u) => u.userId === 'u_conf')?.kind, 'time_changed');
+  assert.equal(combinedPlan.userUpdates.find((u) => u.userId === 'u_conf')?.notesUpdated, true);
+  assert.equal(combinedPlan.userUpdates.find((u) => u.userId === 'u_new')?.kind, 'assigned');
+  assert.equal(combinedPlan.userUpdates.find((u) => u.userId === 'u_new')?.notesUpdated, true);
+
+  // 4. resolveAssignmentsToRespond with acknowledgeNoteOnly preserves 'busy' shifts and targets only non-busy shifts
+  const ackTargets = resolveAssignmentsToRespond(
+    [
+      makeAssignment({ id: 'a_1', openingId: 'op1', userId: 'u1', workDate: '2026-11-20', confirmationStatus: 'busy', busyNote: 'Bận' }),
+      makeAssignment({ id: 'a_2', openingId: 'op1', userId: 'u1', workDate: '2026-11-21', confirmationStatus: 'confirmed', noteConfirmedRevision: 1 }),
+    ],
+    'confirmed',
+    '',
+    { acknowledgeNoteOnly: true }
+  );
+  assert.deepEqual(ackTargets.targets.map((t) => t.id), ['a_2']);
+  assert.deepEqual(ackTargets.affectedDates, ['2026-11-21']);
+
+  // 5. Mapper mapping for notesRevision & noteConfirmedRevision
+  const mappedOp = mapOpeningDoc({
+    id: 'op_rev',
+    data: () => ({
+      customerName: 'K',
+      locationName: 'L',
+      startDate: '2026-11-20',
+      endDate: '2026-11-20',
+      notes: 'Cần mang đồng phục mới',
+      notesRevision: 3,
+      status: 'active',
+    }),
+  });
+  assert.equal(mappedOp.notesRevision, 3);
+
+  const mappedAsg = mapAssignmentDoc({
+    id: 'asg_rev',
+    data: () => ({
+      openingId: 'op_rev',
+      userId: 'u1',
+      workDate: '2026-11-20',
+      session: 'morning',
+      confirmationStatus: 'confirmed',
+      noteConfirmedRevision: 2,
+    }),
+  });
+  assert.equal(mappedAsg.noteConfirmedRevision, 2);
+
+  // 6. Schema, Firestore rules, sync, and UI wiring checks
+  const blueprintSrc = fs.readFileSync(path.resolve(process.cwd(), 'firebase-blueprint.json'), 'utf8');
+  assert.equal(blueprintSrc.includes('"notesRevision"'), true);
+  assert.equal(blueprintSrc.includes('"noteConfirmedRevision"'), true);
+
+  const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  assert.equal(rulesSrc.includes('notesRevision'), true);
+  assert.equal(rulesSrc.includes('noteConfirmedRevision'), true);
+
+  const syncSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useRealtimeSync.ts'), 'utf8');
+  assert.equal(syncSrc.includes('formatOpeningNotesNotificationSnippet'), true);
+  assert.equal(syncSrc.includes('notes_updated'), true);
+  assert.equal(syncSrc.includes('Cập nhật lưu ý mới'), true);
+  assert.equal(syncSrc.includes('acknowledgeNoteOnly'), true);
+
+  const popupSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/NotificationPopupModal.tsx'), 'utf8');
+  assert.equal(popupSrc.includes('isUserPendingOpeningNoteConfirmation'), true);
+  assert.equal(popupSrc.includes('acknowledgeNoteOnly: true'), true);
+  assert.equal(popupSrc.includes('Cần xác nhận lưu ý mới'), true);
+
+  const notifsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/NotificationsView.tsx'), 'utf8');
+  assert.equal(notifsSrc.includes('isUserPendingOpeningNoteConfirmation'), true);
+  assert.equal(notifsSrc.includes('Xác nhận đã nắm lưu ý'), true);
+
+  const drawerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/OpeningDetailDrawer.tsx'), 'utf8');
+  assert.equal(drawerSrc.includes('isUserPendingOpeningNoteConfirmation'), true);
+  assert.equal(drawerSrc.includes('Xác nhận đã nắm lưu ý mới'), true);
+  assert.equal(drawerSrc.includes('Chờ xác nhận lưu ý mới'), true);
+});
+

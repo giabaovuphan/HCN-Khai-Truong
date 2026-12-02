@@ -334,7 +334,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'customerName', 'locationName', 'address', 'lat', 'lng',
-          'mapsUrl', 'startDate', 'endDate', 'notes', 'status',
+          'mapsUrl', 'startDate', 'endDate', 'notes', 'notesRevision', 'status',
           'createdBy', 'createdByUid', 'teamUids', 'createdAt', 'updatedAt'
         ]) &&
         data.id == openingId &&
@@ -349,6 +349,7 @@ service cloud.firestore {
         isValidDateYMD(data.endDate) &&
         data.startDate <= data.endDate &&
         isStr(data.notes, 0, 2000) &&
+        (!('notesRevision' in data) || (data.notesRevision is int && data.notesRevision >= 0 && data.notesRevision <= 1000000)) &&
         data.status in ['active', 'cancelled'] &&
         isStr(data.createdBy, 1, 128) &&
         isValidId(data.createdByUid) &&
@@ -365,7 +366,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'openingId', 'userId', 'assigneeUid', 'workDate',
-          'session', 'confirmationStatus', 'busyNote', 'teamUids',
+          'session', 'confirmationStatus', 'busyNote', 'noteConfirmedRevision', 'teamUids',
           'createdAt', 'updatedAt'
         ]) &&
         data.id == assignmentId &&
@@ -377,6 +378,7 @@ service cloud.firestore {
         data.session in ['morning', 'afternoon', 'evening', 'full_day'] &&
         data.confirmationStatus in ['pending', 'confirmed', 'busy'] &&
         isStr(data.busyNote, 0, 500) &&
+        (!('noteConfirmedRevision' in data) || (data.noteConfirmedRevision is int && data.noteConfirmedRevision >= 0 && data.noteConfirmedRevision <= 1000000)) &&
         isBoundedStringList(data.teamUids, 100) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -1134,7 +1136,7 @@ service cloud.firestore {
             (isAdmin() || existing().status == 'active') &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'customerName', 'locationName', 'address', 'lat', 'lng',
-              'mapsUrl', 'startDate', 'endDate', 'notes', 'teamUids', 'updatedAt'
+              'mapsUrl', 'startDate', 'endDate', 'notes', 'notesRevision', 'teamUids', 'updatedAt'
             ])
           )
         );
@@ -1168,7 +1170,7 @@ service cloud.firestore {
           (
             canScheduleManagerOrAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'workDate', 'session', 'confirmationStatus', 'busyNote', 'assigneeUid', 'teamUids', 'updatedAt'
+              'workDate', 'session', 'confirmationStatus', 'busyNote', 'noteConfirmedRevision', 'assigneeUid', 'teamUids', 'updatedAt'
             ])
           ) ||
           (
@@ -1189,7 +1191,15 @@ service cloud.firestore {
             ) &&
             get(/databases/$(database)/documents/openings/$(existing().openingId)).data.status == 'active' &&
             incoming().confirmationStatus in ['confirmed', 'busy'] &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['confirmationStatus', 'busyNote', 'updatedAt'])
+            (
+              !('noteConfirmedRevision' in incoming()) ||
+              incoming().noteConfirmedRevision == 0 ||
+              (
+                'notesRevision' in get(/databases/$(database)/documents/openings/$(existing().openingId)).data &&
+                incoming().noteConfirmedRevision <= get(/databases/$(database)/documents/openings/$(existing().openingId)).data.notesRevision
+              )
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['confirmationStatus', 'busyNote', 'noteConfirmedRevision', 'updatedAt'])
           )
         );
       allow delete: if canScheduleManagerOrAdmin() && isValidId(assignmentId);

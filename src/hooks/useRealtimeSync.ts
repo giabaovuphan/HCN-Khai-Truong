@@ -144,8 +144,10 @@ import {
   enumerateDates,
   formatDateRunsSummary,
   formatDisplayDate,
+  formatOpeningNotesNotificationSnippet,
   formatUpcomingShiftsBrief,
   getOpeningEffectiveDates,
+  isUserPendingOpeningNoteConfirmation,
   planDayOffSingleUpdate,
   planDayOffUpsert,
   resolveAssignmentsToRespond,
@@ -3109,6 +3111,9 @@ export function useRealtimeSync() {
       const openingId = `op_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
       const staffLookup = new Map(staffProfilesRaw.map((u) => [u.id, u]));
 
+      const initialNotesRevision = notes.trim() ? 1 : 0;
+      const noteSnippet = formatOpeningNotesNotificationSnippet(notes, 260);
+
       try {
         const ops: Array<(batch: WriteBatch) => void> = [
           (batch) =>
@@ -3123,6 +3128,7 @@ export function useRealtimeSync() {
               startDate,
               endDate,
               notes,
+              notesRevision: initialNotesRevision,
               status: 'active',
               createdBy: currentUser.id,
               createdByUid: firebaseUser.uid,
@@ -3147,6 +3153,7 @@ export function useRealtimeSync() {
               session: entry.session,
               confirmationStatus: 'pending',
               busyNote: '',
+              noteConfirmedRevision: 0,
               teamUids: activeTeamUids,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
@@ -3162,7 +3169,9 @@ export function useRealtimeSync() {
           const staff = staffLookup.get(recipientId);
           const uniqueDates = Array.from(new Set(dates)).sort();
           const dateSummary = formatDateRunsSummary(uniqueDates, true);
-          const body = `Bạn được phân công đi ${locationName} (${uniqueDates.length} ngày: ${dateSummary}). Vui lòng xác nhận.`;
+          const body = noteSnippet
+            ? `Bạn được phân công đi ${locationName} (${uniqueDates.length} ngày: ${dateSummary}). Lưu ý: "${noteSnippet}". Vui lòng xác nhận.`
+            : `Bạn được phân công đi ${locationName} (${uniqueDates.length} ngày: ${dateSummary}). Vui lòng xác nhận.`;
           const notifId = `ntf_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
           ops.push((batch) =>
             batch.set(doc(db, 'notifications', notifId), {
@@ -3267,6 +3276,7 @@ export function useRealtimeSync() {
         () => `asg_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`
       );
 
+      const noteSnippet = formatOpeningNotesNotificationSnippet(notes, 280);
       const outboundPushes: Array<{
         uid: string;
         title: string;
@@ -3287,6 +3297,7 @@ export function useRealtimeSync() {
               startDate,
               endDate,
               notes,
+              notesRevision: plan.nextNotesRevision,
               teamUids: activeTeamUids,
               updatedAt: serverTimestamp(),
             }),
@@ -3312,6 +3323,7 @@ export function useRealtimeSync() {
                 session: asg.session,
                 confirmationStatus: asg.confirmationStatus,
                 busyNote: clampString(asg.busyNote, 500),
+                noteConfirmedRevision: asg.noteConfirmedRevision,
                 assigneeUid: staff.linkedUid || '',
                 teamUids: activeTeamUids,
                 updatedAt: serverTimestamp(),
@@ -3328,6 +3340,7 @@ export function useRealtimeSync() {
                 session: asg.session,
                 confirmationStatus: asg.confirmationStatus,
                 busyNote: clampString(asg.busyNote, 500),
+                noteConfirmedRevision: asg.noteConfirmedRevision,
                 teamUids: activeTeamUids,
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
@@ -3372,23 +3385,41 @@ export function useRealtimeSync() {
 
           let title: string;
           let message: string;
+          let notifType: 'assigned' | 'updated' | 'confirmation_requested' = 'updated';
           if (uUpdate.kind === 'assigned') {
+            notifType = 'assigned';
             title = clampString(`Lịch khai trương mới: ${customerName}`, 200);
             message = clampString(
-              `Bạn được phân công đi ${locationName} (${dateRangeText}). Vui lòng xác nhận.`,
+              noteSnippet
+                ? `Bạn được phân công đi ${locationName} (${dateRangeText}). Lưu ý: "${noteSnippet}". Vui lòng xác nhận.`
+                : `Bạn được phân công đi ${locationName} (${dateRangeText}). Vui lòng xác nhận.`,
               1000
             );
           } else if (uUpdate.kind === 'time_changed') {
+            const noteSuffix = uUpdate.notesUpdated
+              ? noteSnippet
+                ? ` Lưu ý mới: "${noteSnippet}".`
+                : ' Ghi chú cho nhân sự đã được cập nhật/gỡ bỏ.'
+              : '';
             title = clampString(
               uUpdate.requiresConfirmation
-                ? `Thay đổi thời gian: ${customerName}`
+                ? `Thay đổi lịch: ${customerName}`
                 : `Điều chỉnh lịch: ${customerName}`,
               200
             );
             message = clampString(
               uUpdate.requiresConfirmation
-                ? `Thời gian lịch đi ${locationName} (${dateRangeText}) đã thay đổi. Vui lòng xác nhận lại.`
+                ? `Thời gian lịch đi ${locationName} (${dateRangeText}) đã thay đổi.${noteSuffix} Vui lòng xác nhận lại.`
                 : `Lịch đi ${locationName} đã được rút gọn (${dateRangeText}). Các ca giữ nguyên vẫn bảo toàn trạng thái xác nhận.`,
+              1000
+            );
+          } else if (uUpdate.kind === 'notes_updated') {
+            notifType = 'confirmation_requested';
+            title = clampString(`Cập nhật lưu ý mới: ${customerName}`, 200);
+            message = clampString(
+              noteSnippet
+                ? `Ghi chú mới tại ${locationName} (${dateRangeText}): "${noteSnippet}". Vui lòng xem và xác nhận đã nắm lưu ý.`
+                : `Ghi chú cho nhân sự tại ${locationName} (${dateRangeText}) đã được gỡ bỏ/cập nhật. Vui lòng xem và xác nhận lại thông tin.`,
               1000
             );
           } else {
@@ -3407,7 +3438,7 @@ export function useRealtimeSync() {
               actorUserId: currentUser.id,
               actorUid: firebaseUser.uid,
               openingId: id,
-              type: uUpdate.kind === 'assigned' ? 'assigned' : 'updated',
+              type: notifType,
               title,
               message,
               requiresConfirmation: uUpdate.requiresConfirmation,
@@ -3670,6 +3701,12 @@ export function useRealtimeSync() {
         throw new Error('Không tìm thấy ngày hoặc ca phù hợp để cập nhật phản hồi.');
       }
 
+      const openingNotesRevision = Number(opening.notesRevision || 0);
+      const isAckNoteOnly = Boolean(options?.acknowledgeNoteOnly);
+      const hadPendingNoteUpdate = isUserPendingOpeningNoteConfirmation(opening, myAsgs);
+      const wasAlreadyConfirmed =
+        isAckNoteOnly && targets.every((a) => a.confirmationStatus === 'confirmed');
+
       const cleanedBusyNote = status === 'busy' ? clampString(nextBusyNote, 500) : '';
       const allMyDatesCount = new Set(myAsgs.map((a) => a.workDate)).size;
       const isPartialDateUpdate =
@@ -3687,6 +3724,10 @@ export function useRealtimeSync() {
             batch.update(doc(db, 'assignments', a.id), {
               confirmationStatus: status,
               busyNote: cleanedBusyNote,
+              noteConfirmedRevision:
+                status === 'confirmed'
+                  ? openingNotesRevision
+                  : Number(a.noteConfirmedRevision || 0),
               updatedAt: serverTimestamp(),
             })
           );
@@ -3711,7 +3752,11 @@ export function useRealtimeSync() {
         );
         const statusLabel =
           status === 'confirmed'
-            ? `Đã xác nhận tham gia${scopeSuffix}`
+            ? wasAlreadyConfirmed
+              ? `Đã xác nhận nắm lưu ý mới${scopeSuffix}`
+              : hadPendingNoteUpdate
+              ? `Đã xác nhận tham gia & lưu ý mới${scopeSuffix}`
+              : `Đã xác nhận tham gia${scopeSuffix}`
             : `Báo bận${scopeSuffix}${cleanedBusyNote ? `: ${cleanedBusyNote}` : ''}`;
 
         for (const m of managers) {
@@ -3743,8 +3788,15 @@ export function useRealtimeSync() {
           openingId
         );
         pushToast({
-          title: status === 'confirmed' ? 'Đã xác nhận tham gia' : 'Đã gửi báo bận',
-          message: isPartialDateUpdate
+          title:
+            status === 'confirmed'
+              ? wasAlreadyConfirmed
+                ? 'Đã xác nhận nắm lưu ý mới'
+                : 'Đã xác nhận tham gia'
+              : 'Đã gửi báo bận',
+          message: wasAlreadyConfirmed
+            ? 'Xác nhận đã nắm ghi chú mới của bạn đã được gửi cho Quản lý.'
+            : isPartialDateUpdate
             ? `Đã cập nhật riêng cho ngày ${formatDateRunsSummary(affectedDates, true)}.`
             : 'Trạng thái của bạn đã được cập nhật cho Quản lý.',
           tone: status === 'confirmed' ? 'success' : 'warning',
@@ -3766,34 +3818,59 @@ export function useRealtimeSync() {
       const opening = openings.find((o) => o.id === openingId);
       if (!opening) throw new Error('Không tìm thấy lịch khai trương.');
 
-      const pendingUserIds = Array.from(
-        new Set(
-          assignments
-            .filter((a) => a.openingId === openingId && a.confirmationStatus === 'pending')
-            .map((a) => a.userId)
-        )
-      );
+      const openingAsgs = assignments.filter((a) => a.openingId === openingId);
+      const asgsByUser = new Map<string, Assignment[]>();
+      for (const a of openingAsgs) {
+        const list = asgsByUser.get(a.userId) || [];
+        list.push(a);
+        asgsByUser.set(a.userId, list);
+      }
+      const reminderTargets: Array<{ uid: string; shiftPending: boolean; notePending: boolean }> = [];
+      for (const [uid, userAsgs] of asgsByUser.entries()) {
+        const shiftPending = userAsgs.some((a) => a.confirmationStatus === 'pending');
+        const notePending = isUserPendingOpeningNoteConfirmation(opening, userAsgs);
+        if (shiftPending || notePending) {
+          reminderTargets.push({ uid, shiftPending, notePending });
+        }
+      }
       const staffLookup = new Map(staffProfilesRaw.map((u) => [u.id, u]));
+      const noteSnippet = formatOpeningNotesNotificationSnippet(opening.notes, 240);
 
       try {
-        if (pendingUserIds.length > 0) {
-          const ops: Array<(batch: WriteBatch) => void> = pendingUserIds.map((uid) => {
-            const staff = staffLookup.get(uid);
+        if (reminderTargets.length > 0) {
+          const pushBatchTargets: Array<{ uid: string; title: string; message: string }> = [];
+          const ops: Array<(batch: WriteBatch) => void> = reminderTargets.map((target) => {
+            const staff = staffLookup.get(target.uid);
             const notifId = `ntf_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+            const isNoteOnlyReminder = !target.shiftPending && target.notePending;
+            const title = clampString(
+              isNoteOnlyReminder
+                ? `Nhắc xác nhận lưu ý mới: ${opening.customerName}`
+                : `Yêu cầu xác nhận lịch: ${opening.customerName}`,
+              200
+            );
+            const message = clampString(
+              isNoteOnlyReminder
+                ? noteSnippet
+                  ? `${currentUser.internalName} nhắc bạn xem & xác nhận lưu ý mới tại ${opening.locationName}: "${noteSnippet}".`
+                  : `${currentUser.internalName} nhắc bạn xác nhận đã nắm cập nhật ghi chú mới tại ${opening.locationName}.`
+                : target.notePending && noteSnippet
+                ? `${currentUser.internalName} nhắc bạn xác nhận tham gia tại ${opening.locationName}. Lưu ý: "${noteSnippet}".`
+                : `${currentUser.internalName} nhắc bạn xác nhận tham gia tại ${opening.locationName}.`,
+              1000
+            );
+            pushBatchTargets.push({ uid: target.uid, title, message });
             return (batch) =>
               batch.set(doc(db, 'notifications', notifId), {
                 id: notifId,
-                recipientUserId: uid,
+                recipientUserId: target.uid,
                 recipientUid: staff?.linkedUid || '',
                 actorUserId: currentUser.id,
                 actorUid: firebaseUser.uid,
                 openingId,
                 type: 'confirmation_requested',
-                title: clampString(`Yêu cầu xác nhận lịch: ${opening.customerName}`, 200),
-                message: clampString(
-                  `${currentUser.internalName} nhắc bạn xác nhận tham gia tại ${opening.locationName}.`,
-                  1000
-                ),
+                title,
+                message,
                 requiresConfirmation: true,
                 isRead: false,
                 createdAt: serverTimestamp(),
@@ -3801,19 +3878,15 @@ export function useRealtimeSync() {
               });
           });
           await commitInChunks(ops);
-          dispatchPush(
-            pendingUserIds,
-            `Yêu cầu xác nhận lịch: ${opening.customerName}`,
-            `${currentUser.internalName} nhắc bạn xác nhận tham gia tại ${opening.locationName}.`,
-            openingId,
-            true
-          );
+          for (const p of pushBatchTargets) {
+            dispatchPush([p.uid], p.title, p.message, openingId, true);
+          }
         }
         pushToast({
           title: 'Đã gửi nhắc xác nhận',
           message:
-            pendingUserIds.length > 0
-              ? `Đã gửi thông báo đến ${pendingUserIds.length} nhân sự chưa phản hồi.`
+            reminderTargets.length > 0
+              ? `Đã gửi thông báo đến ${reminderTargets.length} nhân sự chưa phản hồi.`
               : 'Tất cả nhân sự đã phản hồi.',
           tone: 'info',
         });

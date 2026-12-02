@@ -63,6 +63,7 @@ export type NotificationType =
 export interface RespondAssignmentOptions {
   workDates?: string[];
   assignmentIds?: string[];
+  acknowledgeNoteOnly?: boolean;
 }
 
 export interface UserProfile {
@@ -127,6 +128,7 @@ export interface OpeningEvent {
   startDate: string; // YYYY-MM-DD
   endDate: string; // YYYY-MM-DD
   notes: string;
+  notesRevision?: number;
   status: OpeningStatus;
   createdBy: string;
   createdAt: string;
@@ -141,6 +143,7 @@ export interface Assignment {
   session: WorkSession;
   confirmationStatus: ConfirmationStatus;
   busyNote: string;
+  noteConfirmedRevision?: number;
   updatedAt: string;
 }
 
