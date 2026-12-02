@@ -1,7 +1,7 @@
 # Quy chuẩn Tự động Đánh giá & Cập nhật Phiên bản — HCN Khai Trương
 
 ## 1. Chuẩn đánh số & Nguồn dữ liệu duy nhất
-- Ứng dụng sử dụng **Semantic Versioning (`MAJOR.MINOR.PATCH`)**, mốc chuẩn hiện tại là **`3.2.0`** (`v3.2.0 Beta`).
+- Ứng dụng sử dụng **Semantic Versioning (`MAJOR.MINOR.PATCH`)**, mốc chuẩn hiện tại là **`3.3.0`** (`v3.3.0 Beta`).
 - **Nguồn dữ liệu duy nhất (Single Source of Truth)**: trường `"version"` trong `package.json`.
 - Khi đóng gói/chạy phát triển (`vite.config.ts`), giá trị này tự động truyền qua `__APP_VERSION__` để hiển thị bên dưới tiêu đề **HCN Khai Trương** và cập nhật gói PWA/Service Worker.
 
@@ -15,12 +15,15 @@ Trước khi hoàn tất bất kỳ đợt cập nhật mã nguồn nào cho ứ
 | **`patch`** | `+0.0.1` | `2.3.1` | Sửa lỗi, tinh chỉnh logic hiện có, tối ưu hiệu năng, vá bảo mật cục bộ hoặc điều chỉnh giao diện/tài sản nhỏ. |
 | **`none`** | Giữ nguyên | `2.3.0` | Chỉ kiểm tra, đọc dữ liệu, cập nhật tài liệu nội bộ hoặc hỏi đáp không làm thay đổi hành vi ứng dụng. |
 
-## 3. Quy trình bắt buộc sau mỗi đợt thay đổi ứng dụng
-1. Đánh giá tổng thể cả đợt thay đổi (không tăng trùng nhiều lần cho cùng một lượt yêu cầu; chọn mức cao nhất phù hợp theo `classifyReleaseImpact`).
-2. Tính số phiên bản kế tiếp bằng `bumpSemVer` / `resolveNextAppVersion`.
-3. Cập nhật `"version"` trong `package.json` khớp số vừa tính.
-4. Chạy biên dịch, kiểm tra kiểu dữ liệu và `npm test`.
-5. Trong phần tổng kết trả lời người dùng, ghi rõ phiên bản trước → phiên bản mới (ví dụ: `v2.3.0 → v2.3.1` hoặc `v2.3.0 → v2.4.0`) kèm lý do xếp loại.
+## 3. Quy trình tự động sau mỗi đợt thay đổi ứng dụng
+1. Chạy `npm run version:check` để xem trước mức tăng SemVer (`major` / `minor` / `patch` / `none`) được script tự động phân tích từ các tệp thay đổi.
+2. Chạy `npm run version:auto` (hoặc `npm run release` để tự build luôn gói PWA) — script sẽ tự động:
+   - Tính số phiên bản kế tiếp qua `classifyReleaseImpact` và `resolveNextAppVersion`.
+   - Cập nhật `"version"` trong `package.json`, đồng bộ `FALLBACK_APP_VERSION` trong `src/shared/appVersion.ts` và cập nhật snapshot `.version-state.json`.
+   - Ghi nhận mốc mới cùng ngày và tóm tắt thay đổi vào mục **4. Lịch sử các mốc lớn** trong `VERSIONING.md`.
+   - Khi truyền `--build` (`npm run release`), Vite tự động nhúng `__APP_VERSION__` mới và xuất lại `dist/version.json` + `dist/sw.js` để PWA di động nhận bản mới tức thì; các tuyến `/api/health` và `/version.json` trên máy chủ đọc trực tiếp từ `package.json`.
+3. Chạy kiểm tra kiểu dữ liệu (`npm run lint`) và bộ kiểm thử (`npm test`) — bộ kiểm thử đối chiếu động trực tiếp với `package.json`.
+4. Trong phần tổng kết trả lời người dùng, ghi rõ phiên bản trước → phiên bản mới (ví dụ: `v3.2.0 Beta → v3.3.0 Beta`) kèm lý do xếp loại.
 
 ## 4. Lịch sử các mốc lớn
 - **`v1.0.0`**: Khởi tạo MVP (Gantt, Bản đồ, Xuất Excel/PDF).
@@ -55,3 +58,4 @@ Trước khi hoàn tất bất kỳ đợt cập nhật mã nguồn nào cho ứ
 - **`v3.0.0`**: Bổ sung phân hệ **Quầy Takeaway** tích hợp chuyển đổi 2 không gian (**Khai Trương** ↔ **Quầy Takeaway**) dùng chung dữ liệu nhân sự, thông báo thời gian thực và giao diện đồng nhất: mở rộng hệ thống phân quyền 5 cấp (`Quản trị viên` → `Owner` → `Quản lý chuỗi` → `Quản lý cửa hàng` theo quầy được gán → `Nhân viên`), thêm công tắc **"Có thể đi khai trương" (`canGoOpening`)** trong hồ sơ nhân sự để lọc danh sách ứng viên khi tạo/sửa lịch khai trương, định vị GPS điểm bán kèm bán kính chấm công, cấu hình khung ca riêng theo từng quầy, xếp ca nhân viên có kiểm tra trùng lịch, chấm công Check-in/Check-out với **pop-up Lưu ý điểm bán bắt buộc** + đối chiếu khoảng cách GPS, bản đồ điểm bán Takeaway và kênh **Phản hồi điểm bán** có quy trình tiếp nhận/xử lý theo phạm vi quyền.
 - **`v3.1.0`**: Nâng cấp hệ thống phân quyền lên **6 vai trò** với vai trò **`Quản lý quán` (`shop_manager`)** ngang cấp `Quản lý cửa hàng` nhưng quản lý nhân sự theo Bộ phận/người tạo mà không gán quầy (phục vụ khai trương); bổ sung **danh mục Cửa hàng (`stores`)** phân cấp Cửa hàng → Quầy Takeaway, khóa phạm vi quản lý nhân sự (`Quản lý cửa hàng` theo Cửa hàng, `Quản lý quán` theo Bộ phận/người tạo, chỉ Admin duyệt liên kết Google), mặc định tắt quyền tạo & xếp lịch khai trương đối với cấp dưới `Quản lý chuỗi`, đồng thời chỉ cho phép `Quản trị viên` và `Quản lý chuỗi` bật/tắt công tắc **"Có thể đi khai trương" (`canGoOpening`)**.
 - **`v3.2.0`**: Đưa mục **Cấu hình** lên thanh phân hệ trên cùng bên phải **Khai Trương** và **Quầy Takeaway** (gỡ tab Tài khoản trùng lặp trong hai phân hệ tác nghiệp), hiển thị đúng phần được phép cho `Quản trị viên` và các cấp `Quản lý`; bổ sung cơ chế **phân quyền truy cập đa phân hệ (`allowedWorkspaces`)** và **phân hệ mặc định (`defaultWorkspace`)** do Admin cấu hình (tài khoản cũ mặc định chỉ bật **Khai Trương**, phân hệ chưa cấp quyền bị ẩn hoàn toàn ở UI và chặn trên máy chủ/Firestore Rules); hợp nhất danh mục **Đơn vị (`Cửa hàng / Quán / Bộ phận`)**, gom **Duyệt liên kết Google** kèm **Nhật ký thao tác bất biến (`auditLogs`)**, **Sao lưu/Đồng bộ**, và tùy chỉnh thông báo đẩy, chuông báo, giao diện Sáng/Tối.
+- **`v3.3.0`** (2026-12-01): Bổ sung Cẩm nang chi tiết 6 vai trò (Quản trị viên, Owner, Quản lý chuỗi, Quản lý cửa hàng, Quản lý quán, Nhân viên) kèm Tips hướng dẫn tương tác đa phân hệ (Khai Trương, Quầy Takeaway, Cấu hình) có lọc theo quyền và tìm kiếm từ khóa; đồng thời tự động hóa quy trình đánh giá, nâng số và đồng bộ phiên bản cho các đợt cập nhật tiếp theo.

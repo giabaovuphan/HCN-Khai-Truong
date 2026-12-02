@@ -22,6 +22,7 @@ import {
 } from './src/lib/securityUtils.ts';
 import { normalizeVapidSubject } from './src/server/pushConfig.ts';
 import { verifyCronSecret } from './src/server/cronAuth.ts';
+import { FALLBACK_APP_VERSION } from './src/shared/appVersion.ts';
 import {
   canAccessConfigTabRole,
   canApproveGoogleLinkRole,
@@ -57,13 +58,13 @@ function readServerAppVersion(): string {
   try {
     const pkgRaw = fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8');
     const parsed = JSON.parse(pkgRaw) as { version?: string };
-    return typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '3.2.0';
+    return typeof parsed.version === 'string' && parsed.version.trim()
+      ? parsed.version.trim()
+      : FALLBACK_APP_VERSION;
   } catch {
-    return '3.2.0';
+    return FALLBACK_APP_VERSION;
   }
 }
-
-const SERVER_APP_VERSION = readServerAppVersion();
 
 const BOOTSTRAP_ADMIN_EMAIL = (
   process.env.BOOTSTRAP_ADMIN_EMAIL || 'giabao.vuphan@gmail.com'
@@ -1755,14 +1756,14 @@ async function startServer(): Promise<void> {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
-    res.json({ ok: true, status: 'ok', version: SERVER_APP_VERSION });
+    res.json({ ok: true, status: 'ok', version: readServerAppVersion() });
   });
 
   app.get('/version.json', (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
-    res.json({ version: SERVER_APP_VERSION });
+    res.json({ version: readServerAppVersion() });
   });
 
   // --- SERVER-AUTHORITATIVE SESSION CAPABILITIES (NO SECRETS OR EMAILS EXPOSED) ---

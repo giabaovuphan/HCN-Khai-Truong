@@ -12,9 +12,9 @@ function readPackageVersion(): string {
   try {
     const pkgRaw = fs.readFileSync(path.resolve(ROOT_DIR, 'package.json'), 'utf8');
     const parsed = JSON.parse(pkgRaw) as {version?: string};
-    return typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '2.2.0';
+    return typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '3.3.0';
   } catch {
-    return '2.2.0';
+    return '3.3.0';
   }
 }
 
@@ -42,15 +42,14 @@ function applyNoStoreHeaders(res: ServerResponse): void {
 }
 
 function attachNoStoreMiddleware(
-  middlewares: {use: (fn: (req: IncomingMessage, res: ServerResponse, next: () => void) => void) => void},
-  appVersion: string
+  middlewares: {use: (fn: (req: IncomingMessage, res: ServerResponse, next: () => void) => void) => void}
 ): void {
   middlewares.use((req, res, next) => {
     const cleanPath = (req.url || '').split('?')[0] || '';
     if (cleanPath === '/version.json') {
       applyNoStoreHeaders(res);
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.end(JSON.stringify({version: appVersion}));
+      res.end(JSON.stringify({version: readPackageVersion()}));
       return;
     }
     if (shouldDisableHttpCache(req)) {
@@ -75,10 +74,10 @@ export default defineConfig(() => {
       {
         name: 'pwa-no-store-headers',
         configureServer(server) {
-          attachNoStoreMiddleware(server.middlewares, appVersion);
+          attachNoStoreMiddleware(server.middlewares);
         },
         configurePreviewServer(server) {
-          attachNoStoreMiddleware(server.middlewares, appVersion);
+          attachNoStoreMiddleware(server.middlewares);
         },
       },
       react(),

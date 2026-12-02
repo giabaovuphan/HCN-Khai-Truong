@@ -21,13 +21,14 @@ export interface SemVerParts {
 }
 
 export const APP_RELEASE_STAGE = 'Beta';
+export const FALLBACK_APP_VERSION = '3.3.0';
 
 export function formatAppVersionTag(rawVersion?: string): string {
   const clean = String(rawVersion ?? '').trim().replace(/^v/i, '');
   if (SEMVER_REGEX.test(clean)) {
     return `v${clean}`;
   }
-  return 'v3.2.0';
+  return `v${FALLBACK_APP_VERSION}`;
 }
 
 export function formatAppVersionDisplayTag(
@@ -130,7 +131,8 @@ export function resolveNextAppVersion(
   };
 }
 
-const RAW_BUILD_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '3.2.0';
+const RAW_BUILD_VERSION =
+  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : FALLBACK_APP_VERSION;
 
 export const APP_VERSION_TAG = formatAppVersionTag(RAW_BUILD_VERSION);
 

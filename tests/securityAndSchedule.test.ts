@@ -93,6 +93,7 @@ import {
   APP_VERSION_TAG,
   bumpSemVer,
   classifyReleaseImpact,
+  FALLBACK_APP_VERSION,
   formatAppVersionDisplayTag,
   formatAppVersionTag,
   isRemoteVersionNewer,
@@ -102,6 +103,14 @@ import {
   serializeAutoReloadAttempt,
   shouldAutoReloadForVersion,
 } from '../src/shared/appVersion.ts';
+import {
+  assessWorkspaceDeltaReleaseImpact,
+  buildAutoReleaseSummary,
+  diffWorkspaceSnapshots,
+  isRuntimeAffectingPath,
+  syncChangelogMarkdown,
+  syncFallbackVersionSource,
+} from '../src/shared/releaseAutomation.ts';
 import {
   getNextThemePreference,
   normalizeThemePreference,
@@ -1014,18 +1023,20 @@ test('Background Push Notification Assets & SW Config: valid HCN logo, transpare
   assert.equal(/if\s*\(\s*!event\.data\s*\)\s*return\s*;/.test(swSource), false, 'src/sw.ts must always call showNotification even when event.data is empty');
 });
 
-test('App Semantic Versioning: package.json uses valid SemVer 3.2.0, Vite injects __APP_VERSION__, and bump helpers work', () => {
+test('App Semantic Versioning: package.json uses valid SemVer, Vite injects __APP_VERSION__, and bump helpers stay synced', () => {
   const pkgRaw = fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8');
   const pkg = JSON.parse(pkgRaw) as { version?: string };
   assert.equal(typeof pkg.version, 'string');
-  assert.equal(SEMVER_REGEX.test(pkg.version || ''), true, 'package.json version must be valid SemVer');
-  assert.equal(pkg.version, '3.2.0');
+  const pkgVersion = String(pkg.version || '').trim();
+  assert.equal(SEMVER_REGEX.test(pkgVersion), true, 'package.json version must be valid SemVer');
+  assert.equal(FALLBACK_APP_VERSION, pkgVersion, 'FALLBACK_APP_VERSION must match package.json version');
 
-  assert.equal(formatAppVersionTag('3.2.0'), 'v3.2.0');
-  assert.equal(formatAppVersionTag('v3.2.0'), 'v3.2.0');
-  assert.equal(formatAppVersionTag('invalid'), 'v3.2.0');
+  assert.equal(formatAppVersionTag(pkgVersion), `v${pkgVersion}`);
+  assert.equal(formatAppVersionTag(`v${pkgVersion}`), `v${pkgVersion}`);
+  assert.equal(formatAppVersionTag('invalid'), `v${pkgVersion}`);
 
-  assert.deepEqual(parseSemVerParts('v3.2.0'), { major: 3, minor: 2, patch: 0 });
+  const parsedParts = parseSemVerParts(`v${pkgVersion}`);
+  assert.ok(parsedParts !== null);
   assert.equal(parseSemVerParts('not-semver'), null);
 
   assert.equal(classifyReleaseImpact({}), 'none');
@@ -1059,7 +1070,7 @@ test('App Semantic Versioning: package.json uses valid SemVer 3.2.0, Vite inject
   const policyPath = path.resolve(process.cwd(), 'VERSIONING.md');
   assert.equal(fs.existsSync(policyPath), true, 'VERSIONING.md policy must exist');
   const policyText = fs.readFileSync(policyPath, 'utf8');
-  assert.equal(policyText.includes('3.2.0'), true, 'VERSIONING.md must record current baseline 3.2.0');
+  assert.equal(policyText.includes(pkgVersion), true, `VERSIONING.md must record current baseline ${pkgVersion}`);
 });
 
 test('collectDayOffConflicts: detects session-aware day-off overlaps and preserves reason', () => {
@@ -2460,9 +2471,10 @@ test('v2.8.6 Continuous PWA Update & Server Version Handshake: compares versions
 
   const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
   assert.equal(
-    serverSrc.includes('version: SERVER_APP_VERSION'),
+    serverSrc.includes('version: readServerAppVersion()') ||
+      serverSrc.includes('version: SERVER_APP_VERSION'),
     true,
-    'server.ts /api/health must expose SERVER_APP_VERSION'
+    'server.ts /api/health must expose live version from package.json'
   );
 
   const hookSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useAppVersionSync.ts'), 'utf8');
@@ -2565,10 +2577,17 @@ test('v2.8.8 Vite & SW Selective No-Store Headers: vite plugin, SW no-store fetc
 });
 
 test('v2.8.9 Static Hosting Version Sync: emits dist/version.json, routes via NetworkOnly, and falls back from /api/health HTML', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as {
+    version?: string;
+  };
   const versionJsonPath = path.resolve(process.cwd(), 'dist/version.json');
   assert.equal(fs.existsSync(versionJsonPath), true, 'dist/version.json must be emitted by vite build');
   const versionPayload = JSON.parse(fs.readFileSync(versionJsonPath, 'utf8')) as { version?: string };
-  assert.equal(versionPayload.version, '3.2.0', 'dist/version.json must match current package.json version');
+  assert.equal(
+    versionPayload.version,
+    pkg.version,
+    'dist/version.json must match current package.json version'
+  );
 
   const swSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/sw.ts'), 'utf8');
   assert.equal(swSrc.includes('NetworkOnly'), true, 'src/sw.ts must use NetworkOnly for version probes');
@@ -2969,13 +2988,17 @@ test('v2.10.1 Beta Notice: renders "Ứng dụng đang trong quá trình thử n
 });
 
 test('v2.10.2 Beta Version Display: formats "vX.Y.Z Beta" across all UI version views while keeping strict SemVer internals', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as {
+    version?: string;
+  };
+  const pkgVersion = String(pkg.version || '').trim();
   assert.equal(APP_RELEASE_STAGE, 'Beta');
-  assert.equal(APP_VERSION_TAG, 'v3.2.0');
-  assert.equal(APP_VERSION_DISPLAY_TAG, 'v3.2.0 Beta');
-  assert.equal(formatAppVersionDisplayTag('3.2.0'), 'v3.2.0 Beta');
-  assert.equal(formatAppVersionDisplayTag('v3.2.0'), 'v3.2.0 Beta');
-  assert.equal(formatAppVersionDisplayTag('3.2.0', ''), 'v3.2.0');
-  assert.equal(isRemoteVersionNewer('3.0.0', '3.2.0'), true);
+  assert.equal(APP_VERSION_TAG, `v${pkgVersion}`);
+  assert.equal(APP_VERSION_DISPLAY_TAG, `v${pkgVersion} Beta`);
+  assert.equal(formatAppVersionDisplayTag(pkgVersion), `v${pkgVersion} Beta`);
+  assert.equal(formatAppVersionDisplayTag(`v${pkgVersion}`), `v${pkgVersion} Beta`);
+  assert.equal(formatAppVersionDisplayTag(pkgVersion, ''), `v${pkgVersion}`);
+  assert.equal(isRemoteVersionNewer('3.0.0', pkgVersion), true);
 
   const uiFilesUsingDisplayTag = [
     'src/components/LoginView.tsx',
@@ -4145,6 +4168,95 @@ test('Role-Based User Guide & 6-Role Multi-Workspace Tour: covers all 6 roles, 3
   assert.equal(configSrc.includes('Cẩm nang 6 vai trò'), true);
   assert.equal(tourOverlaySrc.includes('onOpenUserGuide'), true);
 });
+
+test('Automated Version Assessment, Changelog/Fallback Sync & Live Server Version Probe (v3.3.0+)', () => {
+  // 1. Runtime path classifier excludes docs & tests so non-runtime edits yield "none"
+  assert.equal(isRuntimeAffectingPath('VERSIONING.md'), false);
+  assert.equal(isRuntimeAffectingPath('tests/securityAndSchedule.test.ts'), false);
+  assert.equal(isRuntimeAffectingPath('src/App.tsx'), true);
+  assert.equal(isRuntimeAffectingPath('src/components/RoleUserGuideModal.tsx'), true);
+  assert.equal(isRuntimeAffectingPath('server.ts'), true);
+
+  // 2. Snapshot delta diffing & impact assessment across none / patch / minor / major
+  const deltaNone = diffWorkspaceSnapshots(
+    { 'src/App.tsx': 'hash1' },
+    { 'src/App.tsx': 'hash1' }
+  );
+  assert.equal(assessWorkspaceDeltaReleaseImpact(deltaNone).level, 'none');
+
+  const deltaDocsOnly = diffWorkspaceSnapshots(
+    { 'VERSIONING.md': 'h1' },
+    { 'VERSIONING.md': 'h2' }
+  );
+  assert.equal(assessWorkspaceDeltaReleaseImpact(deltaDocsOnly).level, 'none');
+
+  const deltaPatch = diffWorkspaceSnapshots(
+    { 'src/App.tsx': 'h1', 'server.ts': 's1' },
+    { 'src/App.tsx': 'h2', 'server.ts': 's1' }
+  );
+  assert.equal(assessWorkspaceDeltaReleaseImpact(deltaPatch).level, 'patch');
+
+  const deltaMinor = diffWorkspaceSnapshots(
+    { 'src/App.tsx': 'h1' },
+    { 'src/App.tsx': 'h2', 'src/components/NewPanel.tsx': 'n1' }
+  );
+  assert.equal(assessWorkspaceDeltaReleaseImpact(deltaMinor).level, 'minor');
+
+  const deltaMajorBySummary = assessWorkspaceDeltaReleaseImpact(deltaPatch, {
+    summary: '[major] Di chuyển kiến trúc đăng nhập mới',
+  });
+  assert.equal(deltaMajorBySummary.level, 'major');
+
+  assert.equal(
+    buildAutoReleaseSummary(deltaMinor, 'minor').includes('src/components/NewPanel.tsx'),
+    true
+  );
+
+  // 3. Fallback source & changelog markdown idempotent synchronization
+  const patchedFallback = syncFallbackVersionSource(
+    "export const APP_RELEASE_STAGE = 'Beta';\nexport const FALLBACK_APP_VERSION = '3.2.0';\n",
+    '3.3.0'
+  );
+  assert.equal(patchedFallback.includes("FALLBACK_APP_VERSION = '3.3.0'"), true);
+
+  const sampleDoc = [
+    '- mốc chuẩn hiện tại là **`3.2.0`** (`v3.2.0 Beta`).',
+    '',
+    '## 4. Lịch sử các mốc lớn',
+    '- **`v3.2.0`**: Cấu hình đa phân hệ.',
+  ].join('\n');
+  const firstSync = syncChangelogMarkdown(sampleDoc, {
+    version: '3.3.0',
+    summary: 'Cẩm nang 6 vai trò & tự động hóa phiên bản.',
+    dateIso: '2026-12-01',
+  });
+  assert.equal(firstSync.includes('`3.3.0`** (`v3.3.0 Beta`)'), true);
+  assert.equal(firstSync.includes('- **`v3.3.0`** (2026-12-01): Cẩm nang 6 vai trò & tự động hóa phiên bản.'), true);
+  // Idempotent update on same version should not duplicate line
+  const secondSync = syncChangelogMarkdown(firstSync, {
+    version: '3.3.0',
+    summary: 'Cẩm nang 6 vai trò & tự động hóa phiên bản.',
+    dateIso: '2026-12-01',
+  });
+  assert.equal(secondSync.split('`v3.3.0`').length - 1, 1);
+
+  // 4. Wiring checks for automation script, package.json commands, server live probe, and >= 3.3.0 release
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as {
+    version?: string;
+    scripts?: Record<string, string>;
+  };
+  assert.equal(isRemoteVersionNewer('3.2.0', String(pkg.version || '')), true);
+  assert.equal(Boolean(pkg.scripts?.['version:check']), true);
+  assert.equal(Boolean(pkg.scripts?.['version:auto']), true);
+  assert.equal(Boolean(pkg.scripts?.['version:bump']), true);
+  assert.equal(Boolean(pkg.scripts?.['release']), true);
+
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'scripts/version-sync.ts')), true);
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.equal(serverSrc.includes("version: readServerAppVersion()"), true);
+  assert.equal(serverSrc.includes('FALLBACK_APP_VERSION'), true);
+});
+
 
 
 
