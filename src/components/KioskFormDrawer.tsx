@@ -13,14 +13,18 @@ import type {
   TakeawayKiosk,
   TakeawayKioskPayloadInput,
   TakeawayShiftTemplate,
+  TakeawayStore,
 } from '../shared/types';
 import { DEFAULT_TAKEAWAY_SHIFT_TEMPLATES } from '../utils/takeawayUtils';
+import { unitTypeLabel } from '../lib/firestoreValidation';
 import { ClearableInput, ClearableTextarea } from './ClearableFields';
 import { LocationPicker } from './LocationPicker';
 
 interface KioskFormDrawerProps {
   isOpen: boolean;
   editingKiosk: TakeawayKiosk | null;
+  stores?: TakeawayStore[];
+  canEditStore?: boolean;
   apiFetch: <T = unknown>(url: string, options?: RequestInit) => Promise<T>;
   onClose: () => void;
   onSubmit: (payload: TakeawayKioskPayloadInput, editingId?: string) => Promise<void>;
@@ -31,10 +35,13 @@ const RADIUS_PRESETS = [50, 100, 150, 300, 500];
 export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
   isOpen,
   editingKiosk,
+  stores = [],
+  canEditStore = true,
   apiFetch,
   onClose,
   onSubmit,
 }) => {
+  const [storeId, setStoreId] = useState('');
   const [code, setCode] = useState('');
   const [name, setName] = useState('');
   const [address, setAddress] = useState('');
@@ -53,6 +60,7 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     if (editingKiosk) {
+      setStoreId(editingKiosk.storeId || '');
       setCode(editingKiosk.code);
       setName(editingKiosk.name);
       setAddress(editingKiosk.address);
@@ -68,6 +76,7 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
       );
       setIsActive(editingKiosk.isActive !== false);
     } else {
+      setStoreId('');
       setCode('');
       setName('');
       setAddress('');
@@ -149,6 +158,7 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
     try {
       await onSubmit(
         {
+          storeId: storeId.trim(),
           code: cleanCode,
           name: cleanName,
           address: cleanAddress,
@@ -214,6 +224,34 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
             <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/40 rounded-xl text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{error}</span>
+            </div>
+          )}
+
+          {/* Store Assignment */}
+          {(stores.length > 0 || Boolean(storeId)) && (
+            <div>
+              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                Thuộc Cửa hàng
+              </label>
+              <select
+                value={storeId}
+                disabled={!canEditStore}
+                onChange={(e) => setStoreId(e.target.value)}
+                className="w-full h-10 px-3 text-sm bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-600 disabled:opacity-60 disabled:bg-zinc-100 dark:disabled:bg-zinc-900"
+              >
+                <option value="">— Chưa gắn Đơn vị —</option>
+                {stores.map((st) => (
+                  <option key={st.id} value={st.id}>
+                    {st.code ? `${st.code} · ${st.name}` : st.name} ({unitTypeLabel(st.unitType)})
+                    {!st.isActive ? ' (Tạm ngưng)' : ''}
+                  </option>
+                ))}
+              </select>
+              {!canEditStore && (
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
+                  Chỉ Quản trị viên hoặc Quản lý chuỗi mới thay đổi được Cửa hàng của quầy.
+                </p>
+              )}
             </div>
           )}
 

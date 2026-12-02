@@ -4,6 +4,7 @@ import {
   BellRing,
   CalendarRange,
   ClipboardCheck,
+  HelpCircle,
   LogOut,
   Map as MapIcon,
   MessageSquare,
@@ -11,22 +12,28 @@ import {
   Moon,
   Plus,
   RefreshCw,
+  Settings,
   Store,
   Sun,
-  Users,
   X,
 } from 'lucide-react';
 import type {
-  AppWorkspace,
   ConfirmationStatus,
   OpeningEvent,
   OpeningPayloadInput,
   RespondAssignmentOptions,
+  TopWorkspace,
 } from './shared/types';
 import { APP_VERSION_DISPLAY_TAG } from './shared/appVersion';
 import { useRealtimeSync } from './hooks/useRealtimeSync';
 import { usePushNotifications } from './hooks/usePushNotifications';
 import { computeConflicts } from './utils/scheduleUtils';
+import {
+  APP_MODULES,
+  canAccessConfigTabRole,
+  resolveAllowedWorkspaces,
+  resolveDefaultWorkspace,
+} from './lib/firestoreValidation';
 import {
   getNextThemePreference,
   themePreferenceLabel,
@@ -42,7 +49,7 @@ import { GanttTimelineView } from './components/GanttTimelineView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import {
-  AdminTabSkeleton,
+  ConfigTabSkeleton,
   DrawerSkeleton,
   MapTabSkeleton,
   NotificationsTabSkeleton,
@@ -55,8 +62,8 @@ const LocationMapView = lazy(() =>
 const NotificationsView = lazy(() =>
   import('./components/NotificationsView').then((m) => ({ default: m.NotificationsView }))
 );
-const AdminUsersView = lazy(() =>
-  import('./components/AdminUsersView').then((m) => ({ default: m.AdminUsersView }))
+const ConfigWorkspaceView = lazy(() =>
+  import('./components/ConfigWorkspaceView').then((m) => ({ default: m.ConfigWorkspaceView }))
 );
 const OpeningFormDrawer = lazy(() =>
   import('./components/OpeningFormDrawer').then((m) => ({ default: m.OpeningFormDrawer }))
@@ -73,6 +80,9 @@ const NotificationPopupModal = lazy(() =>
 const OnboardingTourOverlay = lazy(() =>
   import('./components/OnboardingTourOverlay').then((m) => ({ default: m.OnboardingTourOverlay }))
 );
+const RoleUserGuideModal = lazy(() =>
+  import('./components/RoleUserGuideModal').then((m) => ({ default: m.RoleUserGuideModal }))
+);
 const TakeawayAttendanceView = lazy(() =>
   import('./components/TakeawayAttendanceView').then((m) => ({
     default: m.TakeawayAttendanceView,
@@ -88,25 +98,23 @@ const TakeawayFeedbackView = lazy(() =>
   import('./components/TakeawayFeedbackView').then((m) => ({ default: m.TakeawayFeedbackView }))
 );
 import {
-  buildOnboardingStepsForRole,
+  buildInteractiveTourSteps,
   getOnboardingTipsSeenAt,
   hasSeenOnboardingTips,
   markOnboardingTipsSeen,
-  onboardingRoleLabel,
+  onboardingExactRoleTitle,
   resolveOnboardingRoleGroup,
 } from './utils/onboardingTips';
 
 const PUSH_BANNER_DISMISSED_KEY = 'hcn_push_banner_dismissed_v1';
-const WORKSPACE_STORAGE_KEY = 'hcn_workspace_v1';
 
-type AppTab = 'schedule' | 'map' | 'notifications' | 'admin';
+type AppTab = 'schedule' | 'map' | 'notifications';
 type TakeawayTab =
   | 'tk_attendance'
   | 'tk_kiosks'
   | 'tk_map'
   | 'tk_feedback'
-  | 'notifications'
-  | 'admin';
+  | 'notifications';
 
 export default function App() {
   const {
@@ -118,8 +126,10 @@ export default function App() {
     adminUsers,
     joinRequestStatus,
     joinRequests,
+    auditLogs,
     currentUser,
     snapshot,
+    stores,
     takeawayKiosks,
     kioskShifts,
     kioskAttendances,
@@ -136,6 +146,7 @@ export default function App() {
     submitJoinRequest,
     logout,
     fetchSnapshot,
+    updateSelfDefaultWorkspace,
     createOpening,
     updateOpening,
     cancelOpening,
@@ -156,6 +167,10 @@ export default function App() {
     dismissJoinRequest,
     syncTeamUidsEverywhere,
     deleteUser,
+    createStore,
+    updateStore,
+    toggleStoreActive,
+    deleteStore,
     createKiosk,
     updateKiosk,
     toggleKioskActive,
@@ -169,21 +184,24 @@ export default function App() {
     importBackupJson,
   } = useRealtimeSync();
 
+  const allowedWorkspaces = useMemo(
+    () => resolveAllowedWorkspaces(sessionCapabilities.allowedWorkspaces),
+    [sessionCapabilities.allowedWorkspaces]
+  );
+  const canAccessOpening = allowedWorkspaces.includes('opening');
+  const canAccessTakeaway = allowedWorkspaces.includes('takeaway');
+  const canAccessConfigTab = Boolean(
+    sessionCapabilities.isActive &&
+      (sessionCapabilities.canAccessConfigTab ?? canAccessConfigTabRole(sessionCapabilities.role))
+  );
+
   const {
     preference: themePreference,
     effectiveTheme,
     setPreference: setThemePreference,
   } = useThemePreference();
 
-  const [activeWorkspace, setActiveWorkspace] = useState<AppWorkspace>(() => {
-    if (typeof window === 'undefined') return 'opening';
-    try {
-      const saved = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
-      return saved === 'takeaway' ? 'takeaway' : 'opening';
-    } catch {
-      return 'opening';
-    }
-  });
+  const [activeWorkspace, setActiveWorkspace] = useState<TopWorkspace>('opening');
   const [activeTab, setActiveTab] = useState<AppTab>('schedule');
   const [takeawayTab, setTakeawayTab] = useState<TakeawayTab>('tk_attendance');
   const [formOpen, setFormOpen] = useState(false);
@@ -192,6 +210,7 @@ export default function App() {
   const [tipsOpen, setTipsOpen] = useState(false);
   const [onboardingSeenAt, setOnboardingSeenAt] = useState<string | null>(null);
   const tipsAutoTriggeredUidRef = useRef<string | null>(null);
+  const workspaceInitializedAccountRef = useRef<string | null>(null);
   const [pushBannerDismissed, setPushBannerDismissed] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     try {
@@ -206,6 +225,8 @@ export default function App() {
     return params.get('openingId') || null;
   });
 
+  const [userGuideOpen, setUserGuideOpen] = useState(false);
+
   const pushState = usePushNotifications({
     uid: firebaseUser?.uid || null,
     staffId: currentUser?.id || null,
@@ -218,9 +239,9 @@ export default function App() {
     () => resolveOnboardingRoleGroup(sessionCapabilities),
     [sessionCapabilities]
   );
-  const onboardingSteps = useMemo(
-    () => buildOnboardingStepsForRole(onboardingRoleGroup, sessionCapabilities.canScheduleOpenings),
-    [onboardingRoleGroup, sessionCapabilities.canScheduleOpenings]
+  const exactRoleLabel = useMemo(
+    () => onboardingExactRoleTitle(sessionCapabilities.role),
+    [sessionCapabilities.role]
   );
 
   useEffect(() => {
@@ -267,23 +288,31 @@ export default function App() {
     [onboardingAccountKey]
   );
 
-  const handleSelectWorkspace = useCallback((nextWorkspace: AppWorkspace) => {
-    setActiveWorkspace(nextWorkspace);
-    try {
-      window.localStorage.setItem(WORKSPACE_STORAGE_KEY, nextWorkspace);
-    } catch {
-      // Ignore storage limits
-    }
-  }, []);
+  const handleSelectWorkspace = useCallback(
+    (nextWorkspace: TopWorkspace) => {
+      if (nextWorkspace === 'opening' && !canAccessOpening) return;
+      if (nextWorkspace === 'takeaway' && !canAccessTakeaway) return;
+      if (nextWorkspace === 'config' && !canAccessConfigTab) return;
+      setActiveWorkspace(nextWorkspace);
+    },
+    [canAccessOpening, canAccessTakeaway, canAccessConfigTab]
+  );
 
   const handleReplayOnboardingTips = useCallback(() => {
     if (onboardingAccountKey) {
       tipsAutoTriggeredUidRef.current = onboardingAccountKey;
     }
-    handleSelectWorkspace('opening');
-    setActiveTab('schedule');
+    if (canAccessOpening) {
+      handleSelectWorkspace('opening');
+      setActiveTab('schedule');
+    } else if (canAccessTakeaway) {
+      handleSelectWorkspace('takeaway');
+      setTakeawayTab('tk_attendance');
+    } else if (canAccessConfigTab) {
+      handleSelectWorkspace('config');
+    }
     setTipsOpen(true);
-  }, [onboardingAccountKey, handleSelectWorkspace]);
+  }, [canAccessOpening, canAccessTakeaway, canAccessConfigTab, onboardingAccountKey, handleSelectWorkspace]);
 
   const handleTestSoundAndPopup = useCallback(async () => {
     await unlockNotificationAudio();
@@ -331,27 +360,62 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const isAdminTabOpen =
-      (activeWorkspace === 'opening' && activeTab === 'admin') ||
-      (activeWorkspace === 'takeaway' && takeawayTab === 'admin');
-    setAdminDirectoryActive(isAdminTabOpen && sessionCapabilities.canManageUsers);
-  }, [activeWorkspace, activeTab, takeawayTab, sessionCapabilities.canManageUsers, setAdminDirectoryActive]);
+    if (isBooting || !currentUser || !onboardingAccountKey) {
+      if (!currentUser) {
+        workspaceInitializedAccountRef.current = null;
+      }
+      return;
+    }
+
+    if (workspaceInitializedAccountRef.current !== onboardingAccountKey) {
+      workspaceInitializedAccountRef.current = onboardingAccountKey;
+      const initialWorkspace: TopWorkspace =
+        allowedWorkspaces.length > 0
+          ? resolveDefaultWorkspace(sessionCapabilities.defaultWorkspace, allowedWorkspaces)
+          : canAccessConfigTab
+          ? 'config'
+          : 'opening';
+      setActiveWorkspace(initialWorkspace);
+      return;
+    }
+
+    if (activeWorkspace === 'opening' && !canAccessOpening) {
+      setActiveWorkspace(
+        canAccessTakeaway ? 'takeaway' : canAccessConfigTab ? 'config' : 'opening'
+      );
+    } else if (activeWorkspace === 'takeaway' && !canAccessTakeaway) {
+      setActiveWorkspace(
+        canAccessOpening ? 'opening' : canAccessConfigTab ? 'config' : 'takeaway'
+      );
+    } else if (activeWorkspace === 'config' && !canAccessConfigTab) {
+      setActiveWorkspace(
+        allowedWorkspaces.length > 0
+          ? resolveDefaultWorkspace(sessionCapabilities.defaultWorkspace, allowedWorkspaces)
+          : 'opening'
+      );
+    }
+  }, [
+    isBooting,
+    currentUser,
+    onboardingAccountKey,
+    allowedWorkspaces,
+    sessionCapabilities.defaultWorkspace,
+    canAccessOpening,
+    canAccessTakeaway,
+    canAccessConfigTab,
+    activeWorkspace,
+  ]);
 
   useEffect(() => {
-    if (activeTab === 'admin' && !sessionCapabilities.canManageUsers) {
-      setActiveTab('schedule');
-    }
-    if (takeawayTab === 'admin' && !sessionCapabilities.canManageUsers) {
-      setTakeawayTab('tk_attendance');
-    }
-  }, [activeTab, takeawayTab, sessionCapabilities.canManageUsers]);
+    setAdminDirectoryActive(activeWorkspace === 'config' && canAccessConfigTab);
+  }, [activeWorkspace, canAccessConfigTab, setAdminDirectoryActive]);
 
   useEffect(() => {
-    if (formOpen && !sessionCapabilities.canScheduleOpenings) {
+    if (formOpen && (!canAccessOpening || !sessionCapabilities.canScheduleOpenings)) {
       setFormOpen(false);
       setEditingOpening(null);
     }
-  }, [formOpen, sessionCapabilities.canScheduleOpenings]);
+  }, [formOpen, canAccessOpening, sessionCapabilities.canScheduleOpenings]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -440,8 +504,34 @@ export default function App() {
     );
   }
 
+  if (allowedWorkspaces.length === 0 && !canAccessConfigTab) {
+    return (
+      <div className="min-h-[100dvh] pt-safe pb-safe bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-6 text-center space-y-3">
+          <div className="w-11 h-11 rounded-xl bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-900/60 text-orange-600 dark:text-orange-400 flex items-center justify-center mx-auto">
+            <Settings className="w-5 h-5" />
+          </div>
+          <h1 className="text-base font-bold text-zinc-900 dark:text-zinc-100">
+            Chưa có phân hệ được cấp quyền
+          </h1>
+          <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
+            Tài khoản <strong>{currentUser.internalName}</strong> hiện chưa được Quản trị viên cấp quyền sử dụng phân hệ Khai Trương hoặc Quầy Takeaway. Vui lòng liên hệ Quản trị viên để kích hoạt phân hệ phù hợp.
+          </p>
+          <button
+            type="button"
+            onClick={logout}
+            className="min-h-[44px] px-4 bg-zinc-950 dark:bg-zinc-800 hover:bg-zinc-800 dark:hover:bg-zinc-700 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Đăng xuất</span>
+          </button>
+        </div>
+        <OfflineIndicator />
+      </div>
+    );
+  }
+
   const canScheduleOpenings = sessionCapabilities.canScheduleOpenings;
-  const isAdmin = sessionCapabilities.canManageUsers;
 
   const openingNavItems: Array<{
     id: AppTab;
@@ -453,9 +543,6 @@ export default function App() {
     { id: 'map', label: 'Bản đồ', icon: MapIcon },
     { id: 'notifications', label: 'Thông báo', icon: Bell, badge: unreadCount },
   ];
-  if (isAdmin) {
-    openingNavItems.push({ id: 'admin', label: 'Tài khoản', icon: Users });
-  }
 
   const takeawayNavItems: Array<{
     id: TakeawayTab;
@@ -469,19 +556,50 @@ export default function App() {
     { id: 'tk_feedback', label: 'Phản hồi', icon: MessageSquare },
     { id: 'notifications', label: 'Thông báo', icon: Bell, badge: unreadCount },
   ];
-  if (isAdmin) {
-    takeawayNavItems.push({ id: 'admin', label: 'Tài khoản', icon: Users });
-  }
+
+  const workspaceTabs = [
+    ...APP_MODULES.filter((mod) => allowedWorkspaces.includes(mod.id)).map((mod) => ({
+      id: mod.id as TopWorkspace,
+      label: mod.id === 'opening' ? 'Khai Trương' : 'Takeaway',
+      mobileLabel: mod.id === 'opening' ? 'Khai Trương' : 'Quầy Takeaway',
+      Icon: mod.id === 'opening' ? CalendarRange : Store,
+      dataTour:
+        mod.id === 'opening' ? 'workspace-opening-tab' : 'workspace-takeaway-tab',
+      badge: undefined as number | undefined,
+    })),
+    ...(canAccessConfigTab
+      ? [
+          {
+            id: 'config' as TopWorkspace,
+            label: 'Cấu hình',
+            mobileLabel: 'Cấu hình',
+            Icon: Settings,
+            dataTour: 'workspace-config-tab',
+            badge:
+              sessionCapabilities.canApproveGoogleLink && joinRequests.length > 0
+                ? joinRequests.length
+                : undefined,
+          },
+        ]
+      : []),
+  ];
+
+  const workspaceGridClass =
+    workspaceTabs.length >= 3
+      ? 'grid-cols-3'
+      : workspaceTabs.length === 2
+      ? 'grid-cols-2'
+      : 'grid-cols-1';
 
   const pageTitle =
-    activeWorkspace === 'opening'
+    activeWorkspace === 'config'
+      ? 'Cấu hình & Quản trị hệ thống'
+      : activeWorkspace === 'opening'
       ? activeTab === 'schedule'
         ? 'Điều phối khai trương'
         : activeTab === 'map'
         ? 'Bản đồ điểm khai trương'
-        : activeTab === 'notifications'
-        ? 'Thông báo & Xác nhận'
-        : 'Quản trị nhân sự & Tài khoản'
+        : 'Thông báo & Xác nhận'
       : takeawayTab === 'tk_attendance'
       ? 'Chấm công Quầy Takeaway'
       : takeawayTab === 'tk_kiosks'
@@ -490,9 +608,14 @@ export default function App() {
       ? 'Bản đồ Quầy Takeaway'
       : takeawayTab === 'tk_feedback'
       ? 'Phản hồi điểm bán'
-      : takeawayTab === 'notifications'
-      ? 'Thông báo & Xác nhận'
-      : 'Quản trị nhân sự & Tài khoản';
+      : 'Thông báo & Xác nhận';
+
+  const brandTitle =
+    activeWorkspace === 'config'
+      ? 'Cấu hình hệ thống'
+      : activeWorkspace === 'opening'
+      ? 'HCN Khai Trương'
+      : 'Quầy Takeaway';
 
   return (
     <div className="min-h-[100dvh] bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 flex">
@@ -501,7 +624,9 @@ export default function App() {
         <div>
           <div className="h-14 px-5 border-b border-zinc-800 flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-orange-600 text-white flex items-center justify-center shrink-0">
-              {activeWorkspace === 'opening' ? (
+              {activeWorkspace === 'config' ? (
+                <Settings className="w-4 h-4" />
+              ) : activeWorkspace === 'opening' ? (
                 <CalendarRange className="w-4 h-4" />
               ) : (
                 <Store className="w-4 h-4" />
@@ -509,7 +634,7 @@ export default function App() {
             </div>
             <span className="inline-flex flex-col leading-tight min-w-0">
               <span className="text-base font-bold tracking-tight text-white dark:text-zinc-100 whitespace-nowrap">
-                {activeWorkspace === 'opening' ? 'HCN Khai Trương' : 'Quầy Takeaway'}
+                {brandTitle}
               </span>
               <span className="self-end text-[10px] font-mono font-normal text-zinc-400/85 tabular-nums leading-none mt-0.5 select-none whitespace-nowrap">
                 {APP_VERSION_DISPLAY_TAG}
@@ -517,82 +642,81 @@ export default function App() {
             </span>
           </div>
 
-          {/* Dual Workspace Switcher (Desktop Sidebar) */}
-          <div className="px-3 pt-3 pb-1">
+          {/* Top Workspace Switcher (Desktop Sidebar) */}
+          <div className="px-2.5 pt-3 pb-1">
             <div
               role="group"
               aria-label="Chuyển không gian làm việc"
-              className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-zinc-900 border border-zinc-800"
+              className={`grid ${workspaceGridClass} gap-1 p-1 rounded-xl bg-zinc-900 border border-zinc-800`}
             >
-              <button
-                type="button"
-                onClick={() => handleSelectWorkspace('opening')}
-                className={`h-8 px-2 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
-                  activeWorkspace === 'opening'
-                    ? 'bg-orange-600 text-white'
-                    : 'text-zinc-400 hover:text-white hover:bg-zinc-800/70'
-                }`}
-              >
-                <CalendarRange className="w-3.5 h-3.5 shrink-0" />
-                <span>Khai Trương</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSelectWorkspace('takeaway')}
-                className={`h-8 px-2 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
-                  activeWorkspace === 'takeaway'
-                    ? 'bg-orange-600 text-white'
-                    : 'text-zinc-400 hover:text-white hover:bg-zinc-800/70'
-                }`}
-              >
-                <Store className="w-3.5 h-3.5 shrink-0" />
-                <span>Takeaway</span>
-              </button>
-            </div>
-          </div>
-
-          <nav className="p-3 space-y-1">
-            {(activeWorkspace === 'opening' ? openingNavItems : takeawayNavItems).map((item) => {
-              const Icon = item.icon;
-              const isActive =
-                activeWorkspace === 'opening'
-                  ? activeTab === item.id
-                  : takeawayTab === item.id;
-              return (
+              {workspaceTabs.map(({ id, label, Icon, dataTour, badge }) => (
                 <button
-                  key={item.id}
+                  key={id}
                   type="button"
-                  data-tour={`nav-${item.id}`}
-                  onClick={() => {
-                    if (activeWorkspace === 'opening') {
-                      setActiveTab(item.id as AppTab);
-                    } else {
-                      setTakeawayTab(item.id as TakeawayTab);
-                    }
-                  }}
-                  className={`w-full h-10 px-3 rounded-xl flex items-center justify-between text-sm font-medium transition-colors cursor-pointer ${
-                    isActive
-                      ? 'bg-orange-600 text-white font-semibold'
-                      : 'text-zinc-300 hover:bg-zinc-900 hover:text-white'
+                  data-tour={dataTour}
+                  onClick={() => handleSelectWorkspace(id)}
+                  className={`h-8 px-1.5 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap relative ${
+                    activeWorkspace === id
+                      ? 'bg-orange-600 text-white'
+                      : 'text-zinc-400 hover:text-white hover:bg-zinc-800/70'
                   }`}
                 >
-                  <span className="flex items-center gap-2.5">
-                    <Icon className="w-4 h-4" />
-                    <span>{item.label}</span>
-                  </span>
-                  {item.badge !== undefined && item.badge > 0 && (
-                    <span
-                      className={`text-xs font-mono font-semibold tabular-nums px-1.5 py-0.5 rounded-md ${
-                        isActive ? 'bg-white text-orange-700' : 'bg-orange-600 text-white'
-                      }`}
-                    >
-                      {item.badge}
+                  <Icon className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{label}</span>
+                  {badge !== undefined && badge > 0 && (
+                    <span className="text-[10px] font-mono font-bold tabular-nums opacity-90">
+                      ({badge})
                     </span>
                   )}
                 </button>
-              );
-            })}
-          </nav>
+              ))}
+            </div>
+          </div>
+
+          {activeWorkspace !== 'config' && (
+            <nav className="p-3 space-y-1">
+              {(activeWorkspace === 'opening' ? openingNavItems : takeawayNavItems).map((item) => {
+                const Icon = item.icon;
+                const isActive =
+                  activeWorkspace === 'opening'
+                    ? activeTab === item.id
+                    : takeawayTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-tour={`nav-${item.id}`}
+                    onClick={() => {
+                      if (activeWorkspace === 'opening') {
+                        setActiveTab(item.id as AppTab);
+                      } else {
+                        setTakeawayTab(item.id as TakeawayTab);
+                      }
+                    }}
+                    className={`w-full h-10 px-3 rounded-xl flex items-center justify-between text-sm font-medium transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-orange-600 text-white font-semibold'
+                        : 'text-zinc-300 hover:bg-zinc-900 hover:text-white'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon className="w-4 h-4" />
+                      <span>{item.label}</span>
+                    </span>
+                    {item.badge !== undefined && item.badge > 0 && (
+                      <span
+                        className={`text-xs font-mono font-semibold tabular-nums px-1.5 py-0.5 rounded-md ${
+                          isActive ? 'bg-white text-orange-700' : 'bg-orange-600 text-white'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+          )}
         </div>
 
         {/* User profile & real-time status */}
@@ -681,7 +805,9 @@ export default function App() {
           <div className="h-14 px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2 sm:gap-4">
             <div className="flex items-center gap-2 min-w-0">
               <div className="lg:hidden w-7 h-7 rounded-lg bg-orange-600 text-white flex items-center justify-center shrink-0">
-                {activeWorkspace === 'opening' ? (
+                {activeWorkspace === 'config' ? (
+                  <Settings className="w-3.5 h-3.5" />
+                ) : activeWorkspace === 'opening' ? (
                   <CalendarRange className="w-3.5 h-3.5" />
                 ) : (
                   <Store className="w-3.5 h-3.5" />
@@ -690,7 +816,7 @@ export default function App() {
               <div className="min-w-0">
                 <h1 className="text-sm lg:text-base font-bold text-white dark:text-zinc-100 truncate">
                   <span className="lg:hidden inline-flex flex-col leading-tight">
-                    <span>{activeWorkspace === 'opening' ? 'HCN Khai Trương' : 'Quầy Takeaway'}</span>
+                    <span>{brandTitle}</span>
                     <span className="self-end text-[10px] font-mono font-normal text-zinc-400/85 tabular-nums leading-none mt-0.5 select-none whitespace-nowrap">
                       {APP_VERSION_DISPLAY_TAG}
                     </span>
@@ -707,7 +833,7 @@ export default function App() {
 
               <PWAInstallButton variant="mobile-header" />
 
-              {activeWorkspace === 'opening' && canScheduleOpenings && (
+              {activeWorkspace === 'opening' && canAccessOpening && canScheduleOpenings && (
                 <button
                   type="button"
                   data-tour="create-opening-btn"
@@ -722,6 +848,18 @@ export default function App() {
                   <span className="hidden sm:inline">Tạo lịch khai trương</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                data-tour="help-guide-btn"
+                onClick={() => setUserGuideOpen(true)}
+                aria-label="Mở Cẩm nang hướng dẫn sử dụng"
+                title="Cẩm nang hướng dẫn sử dụng theo vai trò"
+                className="min-w-[44px] min-h-[44px] w-11 h-11 lg:w-auto lg:min-w-0 lg:min-h-0 lg:h-9 lg:px-3 rounded-xl border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 flex items-center justify-center gap-1.5 text-zinc-200 hover:text-white text-xs font-semibold cursor-pointer touch-manipulation shrink-0 whitespace-nowrap"
+              >
+                <HelpCircle className="w-4 h-4 text-orange-400 shrink-0" />
+                <span className="hidden lg:inline">Hướng dẫn</span>
+              </button>
 
               {(() => {
                 const nextTheme = getNextThemePreference(themePreference);
@@ -756,43 +894,40 @@ export default function App() {
             </div>
           </div>
 
-          {/* Mobile Compact Dual Workspace Switcher */}
+          {/* Mobile Compact Top Workspace Switcher */}
           <div className="lg:hidden px-3 pb-2">
             <div
               role="group"
               aria-label="Chuyển phân hệ làm việc"
-              className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-zinc-900 border border-zinc-800"
+              className={`grid ${workspaceGridClass} gap-1 p-1 rounded-xl bg-zinc-900 border border-zinc-800`}
             >
-              <button
-                type="button"
-                onClick={() => handleSelectWorkspace('opening')}
-                className={`min-h-[36px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap touch-manipulation ${
-                  activeWorkspace === 'opening'
-                    ? 'bg-orange-600 text-white'
-                    : 'text-zinc-400 hover:text-white'
-                }`}
-              >
-                <CalendarRange className="w-3.5 h-3.5 shrink-0" />
-                <span>Khai Trương</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSelectWorkspace('takeaway')}
-                className={`min-h-[36px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap touch-manipulation ${
-                  activeWorkspace === 'takeaway'
-                    ? 'bg-orange-600 text-white'
-                    : 'text-zinc-400 hover:text-white'
-                }`}
-              >
-                <Store className="w-3.5 h-3.5 shrink-0" />
-                <span>Quầy Takeaway</span>
-              </button>
+              {workspaceTabs.map(({ id, mobileLabel, Icon, dataTour, badge }) => (
+                <button
+                  key={`mob_${id}`}
+                  type="button"
+                  data-tour={dataTour}
+                  onClick={() => handleSelectWorkspace(id)}
+                  className={`min-h-[36px] px-1.5 rounded-lg text-[11px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap touch-manipulation ${
+                    activeWorkspace === id
+                      ? 'bg-orange-600 text-white'
+                      : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{mobileLabel}</span>
+                  {badge !== undefined && badge > 0 && (
+                    <span className="text-[10px] font-mono font-bold tabular-nums opacity-90">
+                      ({badge})
+                    </span>
+                  )}
+                </button>
+              ))}
             </div>
           </div>
         </header>
 
         {/* Viewport Content */}
-        <main className="flex-1 p-4 lg:p-6 pb-24 lg:pb-8 max-w-[1600px] w-full mx-auto space-y-4">
+        <main className={`flex-1 p-4 lg:p-6 ${activeWorkspace === 'config' ? 'pb-8' : 'pb-24'} lg:pb-8 max-w-[1600px] w-full mx-auto space-y-4`}>
           {!pushBannerDismissed &&
             !pushState.isSubscribed &&
             (pushState.isSupported || pushState.isIOSNeedsInstall) && (
@@ -820,8 +955,13 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => {
-                        if (activeWorkspace === 'opening') setActiveTab('notifications');
-                        else setTakeawayTab('notifications');
+                        if (activeWorkspace === 'opening' && canAccessOpening) {
+                          setActiveTab('notifications');
+                        } else if (activeWorkspace === 'takeaway' && canAccessTakeaway) {
+                          setTakeawayTab('notifications');
+                        } else if (canAccessConfigTab) {
+                          setActiveWorkspace('config');
+                        }
                       }}
                       className="min-h-[44px] px-3.5 bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold rounded-xl cursor-pointer"
                     >
@@ -859,7 +999,7 @@ export default function App() {
               </div>
             )}
 
-          {activeWorkspace === 'opening' && activeTab === 'schedule' && (
+          {activeWorkspace === 'opening' && canAccessOpening && activeTab === 'schedule' && (
             <GanttTimelineView
               currentUser={currentUser}
               canManageSchedule={sessionCapabilities.canManageSchedule}
@@ -878,7 +1018,7 @@ export default function App() {
             />
           )}
 
-          {activeWorkspace === 'opening' && activeTab === 'map' && (
+          {activeWorkspace === 'opening' && canAccessOpening && activeTab === 'map' && (
             <Suspense fallback={<MapTabSkeleton />}>
               <LocationMapView
                 openings={snapshot.openings}
@@ -888,13 +1028,14 @@ export default function App() {
             </Suspense>
           )}
 
-          {activeWorkspace === 'takeaway' && takeawayTab === 'tk_attendance' && (
+          {activeWorkspace === 'takeaway' && canAccessTakeaway && takeawayTab === 'tk_attendance' && (
             <Suspense fallback={<TakeawayTabSkeleton />}>
               <TakeawayAttendanceView
                 currentUser={currentUser}
                 canManageAssignedKiosks={sessionCapabilities.canManageAssignedKiosks}
                 sessionRole={sessionCapabilities.role}
                 assignedKioskIds={sessionCapabilities.assignedKioskIds}
+                assignedStoreIds={sessionCapabilities.assignedStoreIds || []}
                 kiosks={takeawayKiosks}
                 shifts={kioskShifts}
                 attendances={kioskAttendances}
@@ -906,10 +1047,11 @@ export default function App() {
             </Suspense>
           )}
 
-          {activeWorkspace === 'takeaway' && takeawayTab === 'tk_kiosks' && (
+          {activeWorkspace === 'takeaway' && canAccessTakeaway && takeawayTab === 'tk_kiosks' && (
             <Suspense fallback={<TakeawayTabSkeleton />}>
               <TakeawayKiosksView
                 sessionCapabilities={sessionCapabilities}
+                stores={stores}
                 kiosks={takeawayKiosks}
                 shifts={kioskShifts}
                 users={snapshot.users}
@@ -922,11 +1064,15 @@ export default function App() {
                 onToggleKioskActive={toggleKioskActive}
                 onCreateShifts={createKioskShifts}
                 onDeleteShift={deleteKioskShift}
+                onCreateStore={createStore}
+                onUpdateStore={updateStore}
+                onToggleStoreActive={toggleStoreActive}
+                onDeleteStore={deleteStore}
               />
             </Suspense>
           )}
 
-          {activeWorkspace === 'takeaway' && takeawayTab === 'tk_map' && (
+          {activeWorkspace === 'takeaway' && canAccessTakeaway && takeawayTab === 'tk_map' && (
             <Suspense fallback={<MapTabSkeleton />}>
               <TakeawayMapView
                 kiosks={takeawayKiosks}
@@ -938,7 +1084,7 @@ export default function App() {
             </Suspense>
           )}
 
-          {activeWorkspace === 'takeaway' && takeawayTab === 'tk_feedback' && (
+          {activeWorkspace === 'takeaway' && canAccessTakeaway && takeawayTab === 'tk_feedback' && (
             <Suspense fallback={<TakeawayTabSkeleton />}>
               <TakeawayFeedbackView
                 sessionCapabilities={sessionCapabilities}
@@ -951,8 +1097,8 @@ export default function App() {
             </Suspense>
           )}
 
-          {((activeWorkspace === 'opening' && activeTab === 'notifications') ||
-            (activeWorkspace === 'takeaway' && takeawayTab === 'notifications')) && (
+          {((activeWorkspace === 'opening' && canAccessOpening && activeTab === 'notifications') ||
+            (activeWorkspace === 'takeaway' && canAccessTakeaway && takeawayTab === 'notifications')) && (
             <Suspense fallback={<NotificationsTabSkeleton />}>
               <NotificationsView
                 currentUser={currentUser}
@@ -965,47 +1111,74 @@ export default function App() {
                 effectiveTheme={effectiveTheme}
                 onChangeTheme={setThemePreference}
                 onboardingSeenAt={onboardingSeenAt}
-                onboardingRoleLabel={onboardingRoleLabel(onboardingRoleGroup)}
+                onboardingRoleLabel={exactRoleLabel}
                 onReplayOnboardingTips={handleReplayOnboardingTips}
+                onOpenUserGuide={() => setUserGuideOpen(true)}
                 onMarkAllRead={markAllNotificationsRead}
                 onMarkRead={markNotificationRead}
                 onRespond={handleQuickRespond}
-                onOpenOpening={(op) => {
-                  handleSelectWorkspace('opening');
-                  handleSelectOpening(op);
-                }}
-                onOpenTakeaway={(tab) => {
-                  handleSelectWorkspace('takeaway');
-                  setTakeawayTab(tab || 'tk_attendance');
-                }}
+                onOpenOpening={
+                  canAccessOpening
+                    ? (op) => {
+                        handleSelectWorkspace('opening');
+                        handleSelectOpening(op);
+                      }
+                    : undefined
+                }
+                onOpenTakeaway={
+                  canAccessTakeaway
+                    ? (tab) => {
+                        handleSelectWorkspace('takeaway');
+                        setTakeawayTab(tab || 'tk_attendance');
+                      }
+                    : undefined
+                }
                 onTestSoundAndPopup={handleTestSoundAndPopup}
+                allowedWorkspaces={allowedWorkspaces}
+                defaultWorkspace={sessionCapabilities.defaultWorkspace}
+                onUpdateSelfDefaultWorkspace={updateSelfDefaultWorkspace}
               />
             </Suspense>
           )}
 
-          {((activeWorkspace === 'opening' && activeTab === 'admin') ||
-            (activeWorkspace === 'takeaway' && takeawayTab === 'admin')) &&
-            isAdmin && (
-              <Suspense fallback={<AdminTabSkeleton />}>
-                <AdminUsersView
-                  currentUser={currentUser}
-                  users={adminUsers}
-                  openings={snapshot.openings}
-                  assignments={snapshot.assignments}
-                  kiosks={takeawayKiosks}
-                  joinRequests={joinRequests}
-                  onCreateUser={createUser}
-                  onUpdateUser={updateUser}
-                  onLinkGoogleAccount={linkGoogleAccountToStaff}
-                  onApproveAndCreateUser={approveAndCreateUserFromRequest}
-                  onDismissJoinRequest={dismissJoinRequest}
-                  onSyncTeamAccess={() => syncTeamUidsEverywhere()}
-                  onDeleteUser={deleteUser}
-                  onExportBackup={exportBackupJson}
-                  onImportBackup={importBackupJson}
-                />
-              </Suspense>
-            )}
+          {activeWorkspace === 'config' && canAccessConfigTab && (
+            <Suspense fallback={<ConfigTabSkeleton />}>
+              <ConfigWorkspaceView
+                currentUser={currentUser}
+                sessionCapabilities={sessionCapabilities}
+                users={adminUsers}
+                openings={snapshot.openings}
+                assignments={snapshot.assignments}
+                stores={stores}
+                kiosks={takeawayKiosks}
+                joinRequests={joinRequests}
+                auditLogs={auditLogs}
+                pushState={pushState}
+                themePreference={themePreference}
+                effectiveTheme={effectiveTheme}
+                onChangeTheme={setThemePreference}
+                onboardingSeenAt={onboardingSeenAt}
+                onboardingRoleLabel={exactRoleLabel}
+                onReplayOnboardingTips={handleReplayOnboardingTips}
+                onOpenUserGuide={() => setUserGuideOpen(true)}
+                onTestSoundAndPopup={handleTestSoundAndPopup}
+                onUpdateSelfDefaultWorkspace={updateSelfDefaultWorkspace}
+                onCreateUser={createUser}
+                onUpdateUser={updateUser}
+                onLinkGoogleAccount={linkGoogleAccountToStaff}
+                onApproveAndCreateUser={approveAndCreateUserFromRequest}
+                onDismissJoinRequest={dismissJoinRequest}
+                onSyncTeamAccess={() => syncTeamUidsEverywhere()}
+                onDeleteUser={deleteUser}
+                onCreateStore={createStore}
+                onUpdateStore={updateStore}
+                onToggleStoreActive={toggleStoreActive}
+                onDeleteStore={deleteStore}
+                onExportBackup={exportBackupJson}
+                onImportBackup={importBackupJson}
+              />
+            </Suspense>
+          )}
 
           <footer className="lg:hidden pt-1 text-center text-[11px] text-zinc-500 dark:text-zinc-400">
             Ứng dụng đang trong quá trình thử nghiệm.
@@ -1013,57 +1186,53 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Bottom Tab Navigation (Black Chrome in Light, Elevated Charcoal in Dark) */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-zinc-950/95 dark:bg-zinc-900/95 backdrop-blur-md border-t border-zinc-800 dark:border-zinc-700/80 pb-safe">
-        <div
-          className={`grid ${
-            activeWorkspace === 'opening'
-              ? isAdmin
-                ? 'grid-cols-4'
-                : 'grid-cols-3'
-              : isAdmin
-              ? 'grid-cols-6'
-              : 'grid-cols-5'
-          } items-center h-15`}
-        >
-          {(activeWorkspace === 'opening' ? openingNavItems : takeawayNavItems).map((item) => {
-            const Icon = item.icon;
-            const isActive =
-              activeWorkspace === 'opening'
-                ? activeTab === item.id
-                : takeawayTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                data-tour={`nav-${item.id}`}
-                onClick={() => {
-                  if (activeWorkspace === 'opening') {
-                    setActiveTab(item.id as AppTab);
-                  } else {
-                    setTakeawayTab(item.id as TakeawayTab);
-                  }
-                }}
-                className={`min-h-[44px] px-0.5 flex flex-col items-center justify-center relative cursor-pointer transition-colors ${
-                  isActive ? 'text-orange-500' : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                <div className="relative">
-                  <Icon className="w-5 h-5" />
-                  {item.badge !== undefined && item.badge > 0 && (
-                    <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-orange-600 text-white text-[10px] font-mono font-bold flex items-center justify-center tabular-nums">
-                      {item.badge}
-                    </span>
-                  )}
-                </div>
-                <span className="text-[10px] font-medium mt-0.5 tracking-tight whitespace-nowrap truncate max-w-full">
-                  {item.label}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </nav>
+      {/* Mobile Bottom Tab Navigation (Only shown inside Khai Trương / Takeaway operational workspaces) */}
+      {activeWorkspace !== 'config' && (
+        <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-zinc-950/95 dark:bg-zinc-900/95 backdrop-blur-md border-t border-zinc-800 dark:border-zinc-700/80 pb-safe">
+          <div
+            className={`grid ${
+              activeWorkspace === 'opening' ? 'grid-cols-3' : 'grid-cols-5'
+            } items-center h-15`}
+          >
+            {(activeWorkspace === 'opening' ? openingNavItems : takeawayNavItems).map((item) => {
+              const Icon = item.icon;
+              const isActive =
+                activeWorkspace === 'opening'
+                  ? activeTab === item.id
+                  : takeawayTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-tour={`nav-${item.id}`}
+                  onClick={() => {
+                    if (activeWorkspace === 'opening') {
+                      setActiveTab(item.id as AppTab);
+                    } else {
+                      setTakeawayTab(item.id as TakeawayTab);
+                    }
+                  }}
+                  className={`min-h-[44px] px-0.5 flex flex-col items-center justify-center relative cursor-pointer transition-colors ${
+                    isActive ? 'text-orange-500' : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <div className="relative">
+                    <Icon className="w-5 h-5" />
+                    {item.badge !== undefined && item.badge > 0 && (
+                      <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-orange-600 text-white text-[10px] font-mono font-bold flex items-center justify-center tabular-nums">
+                        {item.badge}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[10px] font-medium mt-0.5 tracking-tight whitespace-nowrap truncate max-w-full">
+                    {item.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
 
       {/* Real-time Toast Alerts */}
       {toasts.length > 0 && (
@@ -1106,7 +1275,7 @@ export default function App() {
       )}
 
       {/* Drawers (lazily loaded & conditionally mounted when open) */}
-      {formOpen && canScheduleOpenings && (
+      {formOpen && canScheduleOpenings && canAccessOpening && (
         <Suspense fallback={<DrawerSkeleton />}>
           <OpeningFormDrawer
             isOpen={formOpen}
@@ -1141,7 +1310,7 @@ export default function App() {
         </Suspense>
       )}
 
-      {selectedOpening && (
+      {selectedOpening && canAccessOpening && (
         <Suspense fallback={<DrawerSkeleton />}>
           <OpeningDetailDrawer
             opening={selectedOpening}
@@ -1178,19 +1347,53 @@ export default function App() {
             onCloseCurrent={dismissTopPopup}
             onMarkRead={markNotificationRead}
             onRespond={handleQuickRespond}
-            onOpenOpening={handleSelectOpening}
+            onOpenOpening={(op) => {
+              if (!canAccessOpening) return;
+              handleSelectWorkspace('opening');
+              handleSelectOpening(op);
+            }}
           />
         </Suspense>
       )}
 
-      {tipsOpen && activeWorkspace === 'opening' && (
+      {userGuideOpen && (
+        <Suspense fallback={null}>
+          <RoleUserGuideModal
+            isOpen={userGuideOpen}
+            currentUserRole={sessionCapabilities.role}
+            allowedWorkspaces={allowedWorkspaces}
+            canAccessConfigTab={canAccessConfigTab}
+            activeWorkspace={activeWorkspace}
+            onClose={() => setUserGuideOpen(false)}
+            onStartInteractiveTour={handleReplayOnboardingTips}
+          />
+        </Suspense>
+      )}
+
+      {tipsOpen && (allowedWorkspaces.length > 0 || canAccessConfigTab) && (
         <Suspense fallback={null}>
           <OnboardingTourOverlay
-            isOpen={tipsOpen && activeWorkspace === 'opening'}
-            steps={onboardingSteps}
+            isOpen={tipsOpen}
+            steps={buildInteractiveTourSteps({
+              role: sessionCapabilities.role,
+              canScheduleOpenings: sessionCapabilities.canScheduleOpenings,
+              allowedWorkspaces,
+              canAccessConfigTab,
+            })}
             roleGroup={onboardingRoleGroup}
+            tourRoleTitle={exactRoleLabel}
+            activeWorkspace={activeWorkspace}
             activeTab={activeTab}
-            onRequestTab={setActiveTab}
+            onRequestWorkspace={handleSelectWorkspace}
+            onRequestTab={(tab) => {
+              if (tab === 'admin') {
+                if (canAccessConfigTab) handleSelectWorkspace('config');
+              } else {
+                setActiveTab(tab);
+              }
+            }}
+            onRequestTakeawayTab={(tab) => setTakeawayTab(tab)}
+            onOpenUserGuide={() => setUserGuideOpen(true)}
             onSkip={() => handleDismissOnboardingTips(false)}
             onComplete={() => handleDismissOnboardingTips(true)}
           />

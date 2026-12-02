@@ -3,6 +3,7 @@ import {
   Bell,
   BellOff,
   BellRing,
+  BookOpen,
   CalendarClock,
   Check,
   CheckCheck,
@@ -10,6 +11,7 @@ import {
   Compass,
   Copy,
   ExternalLink,
+  LayoutGrid,
   MessageSquareMore,
   Monitor,
   Moon,
@@ -24,6 +26,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type {
+  AppModuleId,
   AppNotification,
   Assignment,
   ConfirmationStatus,
@@ -34,6 +37,7 @@ import type {
   UserProfile,
 } from '../shared/types';
 import { APP_VERSION_DISPLAY_TAG } from '../shared/appVersion';
+import { APP_MODULES, resolveDefaultWorkspace } from '../lib/firestoreValidation';
 import { forceRefreshPwaApplication } from '../lib/pwaCacheReset';
 import { addDays, confirmationLabel, formatFullDisplayDate, formatYMD } from '../utils/scheduleUtils';
 import { unlockNotificationAudio, useDeviceNotificationPrefs } from '../utils/notificationSound';
@@ -74,6 +78,7 @@ interface NotificationsViewProps {
   onboardingSeenAt: string | null;
   onboardingRoleLabel: string;
   onReplayOnboardingTips: () => void;
+  onOpenUserGuide?: () => void;
   onMarkAllRead: () => Promise<void>;
   onMarkRead: (id: string) => Promise<void>;
   onRespond: (
@@ -82,9 +87,12 @@ interface NotificationsViewProps {
     busyNote?: string,
     options?: RespondAssignmentOptions
   ) => Promise<void>;
-  onOpenOpening: (opening: OpeningEvent) => void;
+  onOpenOpening?: (opening: OpeningEvent) => void;
   onOpenTakeaway?: (tab?: 'tk_attendance' | 'tk_kiosks' | 'tk_feedback') => void;
   onTestSoundAndPopup: () => Promise<void> | void;
+  allowedWorkspaces?: AppModuleId[];
+  defaultWorkspace?: AppModuleId;
+  onUpdateSelfDefaultWorkspace?: (workspace: AppModuleId) => Promise<void>;
 }
 
 export const NotificationsView: React.FC<NotificationsViewProps> = ({
@@ -100,18 +108,23 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   onboardingSeenAt,
   onboardingRoleLabel,
   onReplayOnboardingTips,
+  onOpenUserGuide,
   onMarkAllRead,
   onMarkRead,
   onRespond,
   onOpenOpening,
   onOpenTakeaway,
   onTestSoundAndPopup,
+  allowedWorkspaces = [],
+  defaultWorkspace = 'opening',
+  onUpdateSelfDefaultWorkspace,
 }) => {
   const [filter, setFilter] = useState<'all' | 'unread' | 'action'>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [busyNote, setBusyNote] = useState('');
   const [copiedSafariUrl, setCopiedSafariUrl] = useState(false);
   const [refreshingCache, setRefreshingCache] = useState(false);
+  const [savingDefaultWs, setSavingDefaultWs] = useState(false);
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const { prefs: devicePrefs, updatePrefs: updateDevicePrefs } = useDeviceNotificationPrefs();
 
@@ -191,6 +204,59 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         </button>
       </div>
 
+      {/* Personal Default Workspace Selector when > 1 module is granted */}
+      {allowedWorkspaces.length > 1 && onUpdateSelfDefaultWorkspace && (
+        <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-orange-50 dark:bg-orange-950/50 border border-orange-200/80 dark:border-orange-500/30 text-orange-600 dark:text-orange-400 flex items-center justify-center shrink-0 mt-0.5">
+              <LayoutGrid className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                Phân hệ mặc định khi mở ứng dụng
+              </h3>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                Chọn phân hệ tự động hiển thị đầu tiên mỗi khi bạn đăng nhập.
+              </p>
+            </div>
+          </div>
+
+          <div
+            role="group"
+            aria-label="Chọn phân hệ mặc định cá nhân"
+            className="inline-flex items-center p-1 bg-zinc-100 dark:bg-zinc-800 rounded-xl shrink-0"
+          >
+            {APP_MODULES.filter((m) => allowedWorkspaces.includes(m.id)).map((mod) => {
+              const resolvedDefault = resolveDefaultWorkspace(defaultWorkspace, allowedWorkspaces);
+              const active = resolvedDefault === mod.id;
+              return (
+                <button
+                  key={mod.id}
+                  type="button"
+                  disabled={savingDefaultWs}
+                  onClick={async () => {
+                    if (active || savingDefaultWs) return;
+                    setSavingDefaultWs(true);
+                    try {
+                      await onUpdateSelfDefaultWorkspace(mod.id);
+                    } finally {
+                      setSavingDefaultWs(false);
+                    }
+                  }}
+                  className={`min-h-[44px] sm:min-h-0 sm:h-8 px-3.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+                    active
+                      ? 'bg-orange-600 text-white shadow-sm'
+                      : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
+                  }`}
+                >
+                  {mod.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Theme Appearance Card */}
       <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -250,7 +316,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
               Hướng dẫn sử dụng (Tips)
             </h3>
             <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-              Hướng dẫn từng bước theo đúng vai trò <strong className="text-zinc-700 dark:text-zinc-200 font-medium">{onboardingRoleLabel}</strong> cho các tính năng lịch trình, bản đồ, báo lịch off và thông báo.
+              Hướng dẫn từng bước và cẩm nang chi tiết cho vai trò <strong className="text-zinc-700 dark:text-zinc-200 font-medium">{onboardingRoleLabel}</strong> trên cả Khai Trương, Quầy Takeaway &amp; Cấu hình.
             </p>
             <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span>
@@ -271,14 +337,26 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onReplayOnboardingTips}
-          className="min-h-[44px] px-4 bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer touch-manipulation whitespace-nowrap"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-          <span>Xem lại hướng dẫn (Tips)</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenUserGuide && (
+            <button
+              type="button"
+              onClick={onOpenUserGuide}
+              className="min-h-[44px] px-3.5 border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-100 text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
+              <span>Cẩm nang 6 vai trò</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onReplayOnboardingTips}
+            className="min-h-[44px] px-4 bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Xem lại hướng dẫn (Tips)</span>
+          </button>
+        </div>
       </div>
 
       {/* Background Web Push & 18:00 Reminder Card */}
@@ -433,19 +511,30 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
               Lịch ngày mai ({formatFullDisplayDate(tomorrowYMD)}) sẽ được nhắc lúc 18:00 hôm nay:
             </div>
             <div className="space-y-1">
-              {tomorrowOpenings.map((op) => (
-                <button
-                  key={op.id}
-                  type="button"
-                  onClick={() => onOpenOpening(op)}
-                  className="w-full text-left text-xs text-orange-950 dark:text-orange-100 hover:underline flex items-center justify-between gap-2 cursor-pointer"
-                >
-                  <span className="truncate">
-                    • <strong>{op.customerName}</strong> — {op.locationName}
-                  </span>
-                  <span className="text-[11px] text-orange-700 dark:text-orange-300 shrink-0">Xem chi tiết</span>
-                </button>
-              ))}
+              {tomorrowOpenings.map((op) =>
+                onOpenOpening ? (
+                  <button
+                    key={op.id}
+                    type="button"
+                    onClick={() => onOpenOpening(op)}
+                    className="w-full text-left text-xs text-orange-950 dark:text-orange-100 hover:underline flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <span className="truncate">
+                      • <strong>{op.customerName}</strong> — {op.locationName}
+                    </span>
+                    <span className="text-[11px] text-orange-700 dark:text-orange-300 shrink-0">Xem chi tiết</span>
+                  </button>
+                ) : (
+                  <div
+                    key={op.id}
+                    className="w-full text-left text-xs text-orange-950 dark:text-orange-100 flex items-center justify-between gap-2"
+                  >
+                    <span className="truncate">
+                      • <strong>{op.customerName}</strong> — {op.locationName}
+                    </span>
+                  </div>
+                )
+              )}
             </div>
           </div>
         )}
@@ -779,7 +868,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                         <span>Đánh dấu đã đọc</span>
                       </button>
                     )}
-                    {linkedOpening && (
+                    {linkedOpening && onOpenOpening && (
                       <button
                         type="button"
                         onClick={() => onOpenOpening(linkedOpening)}

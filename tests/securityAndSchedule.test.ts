@@ -28,6 +28,7 @@ import {
   planDayOffUpsert,
   resolveAssignmentsToRespond,
   resolveOpeningUpdatePlan,
+  roleLabel,
   scopeSnapshotForRole,
   sessionsOverlap,
   sortUniqueDates,
@@ -42,19 +43,35 @@ import {
   sanitizeSafeHttpUrl,
 } from '../src/lib/securityUtils.ts';
 import {
+  APP_MODULES,
   boundTeamUids,
+  canAccessConfigTabRole,
+  canAccessUsersTabRole,
+  canApproveGoogleLinkRole,
+  canCreateStaffRole,
+  canEditGoOpeningRole,
+  canEditSchedulePermissionRole,
   canManageAnyTakeawayRole,
+  canManagerManageStaff,
   clampCoord,
   clampRadiusMeters,
   clampString,
+  defaultCanScheduleOpeningsForRole,
   isChainOperatorRole,
+  normalizeUnitType,
   normalizeUserRole,
+  resolveAllowedWorkspaces,
   resolveCanGoOpening,
   resolveCanScheduleOpenings,
   resolveDayOffTeamUids,
+  resolveDefaultWorkspace,
+  resolveEffectiveAssignedKioskIds,
   resolveUserAccessSyncPlan,
+  sanitizeAllowedWorkspaces,
   sanitizeId,
   sanitizeKioskIds,
+  sanitizeStoreIds,
+  unitTypeLabel,
   validateUsername,
 } from '../src/lib/firestoreValidation.ts';
 import {
@@ -92,6 +109,7 @@ import {
   themePreferenceLabel,
 } from '../src/utils/themePreference.ts';
 import {
+  buildInteractiveTourSteps,
   buildOnboardingStepsForRole,
   clearOnboardingTipsSeen,
   getOnboardingStorageKey,
@@ -99,9 +117,21 @@ import {
   hasSeenOnboardingTips,
   markOnboardingTipsSeen,
   ONBOARDING_TIPS_STORAGE_PREFIX,
+  onboardingExactRoleTitle,
   onboardingRoleLabel,
   resolveOnboardingRoleGroup,
 } from '../src/utils/onboardingTips.ts';
+import {
+  defaultGuideFilterForWorkspace,
+  getModuleDisplayName,
+  getRoleGuideDefinition,
+  GUIDE_WORKSPACE_FILTERS,
+  isWorkspaceModuleVisibleInGuide,
+  ROLE_GUIDE_ORDER,
+  ROLE_USER_GUIDES,
+  searchAndFilterRoleGuide,
+  summarizeRoleCapabilitiesMatrix,
+} from '../src/utils/roleUserGuide.ts';
 import { extractCronSecretFromHeaders, verifyCronSecret } from '../src/server/cronAuth.ts';
 import {
   clusterMapPoints,
@@ -111,14 +141,18 @@ import {
 } from '../src/utils/mapClustering.ts';
 import {
   mapAssignmentDoc,
+  mapAuditLogDoc,
   mapKioskAttendanceDoc,
   mapKioskFeedbackDoc,
   mapKioskShiftDoc,
   mapOpeningDoc,
   mapStaffProfileDoc,
+  mapStoreDoc,
   mapTakeawayKioskDoc,
   normalizeStaffScheduleEntries,
+  sortAuditLogsList,
   sortOpeningsList,
+  sortStoresList,
 } from '../src/lib/firestoreSyncMappers.ts';
 import {
   calculateDistanceMeters,
@@ -130,6 +164,7 @@ import {
   filterOpeningEligibleUsers,
   filterScopedKiosks,
   formatWorkedDuration,
+  groupKiosksByStore,
 } from '../src/utils/takeawayUtils.ts';
 import type {
   Assignment,
@@ -137,6 +172,7 @@ import type {
   OpeningEvent,
   StaffDayOff,
   TakeawayKiosk,
+  TakeawayStore,
   UserProfile,
 } from '../src/shared/types.ts';
 
@@ -978,18 +1014,18 @@ test('Background Push Notification Assets & SW Config: valid HCN logo, transpare
   assert.equal(/if\s*\(\s*!event\.data\s*\)\s*return\s*;/.test(swSource), false, 'src/sw.ts must always call showNotification even when event.data is empty');
 });
 
-test('App Semantic Versioning: package.json uses valid SemVer 3.0.0, Vite injects __APP_VERSION__, and bump helpers work', () => {
+test('App Semantic Versioning: package.json uses valid SemVer 3.2.0, Vite injects __APP_VERSION__, and bump helpers work', () => {
   const pkgRaw = fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8');
   const pkg = JSON.parse(pkgRaw) as { version?: string };
   assert.equal(typeof pkg.version, 'string');
   assert.equal(SEMVER_REGEX.test(pkg.version || ''), true, 'package.json version must be valid SemVer');
-  assert.equal(pkg.version, '3.0.0');
+  assert.equal(pkg.version, '3.2.0');
 
-  assert.equal(formatAppVersionTag('3.0.0'), 'v3.0.0');
-  assert.equal(formatAppVersionTag('v3.0.0'), 'v3.0.0');
-  assert.equal(formatAppVersionTag('invalid'), 'v3.0.0');
+  assert.equal(formatAppVersionTag('3.2.0'), 'v3.2.0');
+  assert.equal(formatAppVersionTag('v3.2.0'), 'v3.2.0');
+  assert.equal(formatAppVersionTag('invalid'), 'v3.2.0');
 
-  assert.deepEqual(parseSemVerParts('v3.0.0'), { major: 3, minor: 0, patch: 0 });
+  assert.deepEqual(parseSemVerParts('v3.2.0'), { major: 3, minor: 2, patch: 0 });
   assert.equal(parseSemVerParts('not-semver'), null);
 
   assert.equal(classifyReleaseImpact({}), 'none');
@@ -1023,7 +1059,7 @@ test('App Semantic Versioning: package.json uses valid SemVer 3.0.0, Vite inject
   const policyPath = path.resolve(process.cwd(), 'VERSIONING.md');
   assert.equal(fs.existsSync(policyPath), true, 'VERSIONING.md policy must exist');
   const policyText = fs.readFileSync(policyPath, 'utf8');
-  assert.equal(policyText.includes('3.0.0'), true, 'VERSIONING.md must record current baseline 3.0.0');
+  assert.equal(policyText.includes('3.2.0'), true, 'VERSIONING.md must record current baseline 3.2.0');
 });
 
 test('collectDayOffConflicts: detects session-aware day-off overlaps and preserves reason', () => {
@@ -2268,7 +2304,11 @@ test('v2.8.2 Optimization: lazy loading, dynamic export imports, and Vite chunk 
   assert.equal(appSrc.includes('React.lazy(') || appSrc.includes('lazy('), true, 'App.tsx must use React.lazy for non-initial views/drawers');
   assert.equal(appSrc.includes('<Suspense'), true, 'App.tsx must wrap lazy views in Suspense');
   assert.equal(appSrc.includes('MapTabSkeleton'), true, 'App.tsx must use MapTabSkeleton fallback');
-  assert.equal(appSrc.includes('AdminTabSkeleton'), true, 'App.tsx must use AdminTabSkeleton fallback');
+  assert.equal(
+    appSrc.includes('AdminTabSkeleton') || appSrc.includes('ConfigTabSkeleton'),
+    true,
+    'App.tsx must use AdminTabSkeleton or ConfigTabSkeleton fallback'
+  );
 
   const fallbackPath = path.resolve(process.cwd(), 'src/components/LazyLoadFallbacks.tsx');
   assert.equal(fs.existsSync(fallbackPath), true, 'LazyLoadFallbacks.tsx must exist');
@@ -2528,7 +2568,7 @@ test('v2.8.9 Static Hosting Version Sync: emits dist/version.json, routes via Ne
   const versionJsonPath = path.resolve(process.cwd(), 'dist/version.json');
   assert.equal(fs.existsSync(versionJsonPath), true, 'dist/version.json must be emitted by vite build');
   const versionPayload = JSON.parse(fs.readFileSync(versionJsonPath, 'utf8')) as { version?: string };
-  assert.equal(versionPayload.version, '3.0.0', 'dist/version.json must match current package.json version');
+  assert.equal(versionPayload.version, '3.2.0', 'dist/version.json must match current package.json version');
 
   const swSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/sw.ts'), 'utf8');
   assert.equal(swSrc.includes('NetworkOnly'), true, 'src/sw.ts must use NetworkOnly for version probes');
@@ -2651,13 +2691,13 @@ test('v2.8.12 Warm Ivory Light Mode & Brand Accent Sync: aligns light surfaces, 
   }
 });
 test('v2.9.0 Manager Scheduling Toggle: enforces canScheduleOpenings defaults, sync plan, onboarding, UI, API, and Firestore rules', () => {
-  // 1. Role & legacy default resolution
-  assert.equal(resolveCanScheduleOpenings('admin', false), true);
+  // 1. Role defaults & explicit Admin overrides
   assert.equal(resolveCanScheduleOpenings('admin', undefined), true);
+  assert.equal(resolveCanScheduleOpenings('admin', false), false, 'Admin explicit boolean override respected when passed');
   assert.equal(resolveCanScheduleOpenings('manager', undefined), true, 'Legacy manager without field must default to true');
   assert.equal(resolveCanScheduleOpenings('manager', true), true);
   assert.equal(resolveCanScheduleOpenings('manager', false), false);
-  assert.equal(resolveCanScheduleOpenings('staff', true), false);
+  assert.equal(resolveCanScheduleOpenings('staff', true), true, 'Admin can explicitly enable scheduling on subordinate');
   assert.equal(resolveCanScheduleOpenings('staff', undefined), false);
 
   // 2. Sync plan triggers members/{uid} update when canScheduleOpenings toggles
@@ -2727,7 +2767,7 @@ test('v2.9.0 Manager Scheduling Toggle: enforces canScheduleOpenings defaults, s
   const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
   assert.equal(rulesSrc.includes('function canScheduleManagerOrAdmin()'), true);
   assert.equal(
-    rulesSrc.includes("!('canScheduleOpenings' in get(/databases/$(database)/documents/members/$(request.auth.uid)).data)"),
+    rulesSrc.includes("!('canScheduleOpenings' in memberData())"),
     true
   );
   assert.equal(rulesSrc.includes('allow create: if canScheduleManagerOrAdmin()'), true);
@@ -2740,8 +2780,8 @@ test('v2.9.0 Manager Scheduling Toggle: enforces canScheduleOpenings defaults, s
 
   const adminViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AdminUsersView.tsx'), 'utf8');
   assert.equal(adminViewSrc.includes('role="switch"'), true);
-  assert.equal(adminViewSrc.includes('handleToggleManagerSchedule'), true);
-  assert.equal(adminViewSrc.includes('Cho phép tạo & xếp lịch khai trương'), true);
+  assert.equal(adminViewSrc.includes('resolveCanScheduleOpenings'), true);
+  assert.equal(adminViewSrc.includes('Cho phép tạo &amp; xếp lịch khai trương'), true);
 
   const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
   assert.equal(appSrc.includes('canScheduleOpenings={sessionCapabilities.canScheduleOpenings}'), true);
@@ -2930,16 +2970,18 @@ test('v2.10.1 Beta Notice: renders "Ứng dụng đang trong quá trình thử n
 
 test('v2.10.2 Beta Version Display: formats "vX.Y.Z Beta" across all UI version views while keeping strict SemVer internals', () => {
   assert.equal(APP_RELEASE_STAGE, 'Beta');
-  assert.equal(APP_VERSION_TAG, 'v3.0.0');
-  assert.equal(APP_VERSION_DISPLAY_TAG, 'v3.0.0 Beta');
-  assert.equal(formatAppVersionDisplayTag('3.0.0'), 'v3.0.0 Beta');
-  assert.equal(formatAppVersionDisplayTag('v3.0.0'), 'v3.0.0 Beta');
-  assert.equal(formatAppVersionDisplayTag('3.0.0', ''), 'v3.0.0');
+  assert.equal(APP_VERSION_TAG, 'v3.2.0');
+  assert.equal(APP_VERSION_DISPLAY_TAG, 'v3.2.0 Beta');
+  assert.equal(formatAppVersionDisplayTag('3.2.0'), 'v3.2.0 Beta');
+  assert.equal(formatAppVersionDisplayTag('v3.2.0'), 'v3.2.0 Beta');
+  assert.equal(formatAppVersionDisplayTag('3.2.0', ''), 'v3.2.0');
+  assert.equal(isRemoteVersionNewer('3.0.0', '3.2.0'), true);
 
   const uiFilesUsingDisplayTag = [
     'src/components/LoginView.tsx',
     'src/App.tsx',
     'src/components/NotificationsView.tsx',
+    'src/components/ConfigWorkspaceView.tsx',
   ];
   for (const relPath of uiFilesUsingDisplayTag) {
     const src = fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
@@ -3148,8 +3190,11 @@ test('v3.0.0 5-Tier RBAC Hierarchy & Opening Eligibility (canGoOpening): enforce
   assert.equal(canManageAnyTakeawayRole('store_manager'), true);
   assert.equal(canManageAnyTakeawayRole('staff'), false);
 
-  assert.equal(resolveCanScheduleOpenings('owner', false), true);
-  assert.equal(resolveCanScheduleOpenings('store_manager', true), false);
+  assert.equal(defaultCanScheduleOpeningsForRole('owner'), true);
+  assert.equal(defaultCanScheduleOpeningsForRole('store_manager'), false);
+  assert.equal(resolveCanScheduleOpenings('owner', undefined), true);
+  assert.equal(resolveCanScheduleOpenings('store_manager', undefined), false);
+  assert.equal(resolveCanScheduleOpenings('store_manager', true), true);
   assert.equal(resolveCanGoOpening(undefined), true, 'Existing staff profiles default canGoOpening to true');
   assert.equal(resolveCanGoOpening(true), true);
   assert.equal(resolveCanGoOpening(false), false);
@@ -3503,5 +3548,604 @@ test('v3.0.0 Firestore Mappers, Rules & Dual-Workspace UI/Server Wiring', () => 
   assert.equal(appSrc.includes('TakeawayFeedbackView'), true);
   assert.equal(appSrc.includes('Quầy Takeaway'), true);
 });
+
+test('v3.1.0 6-Role Hierarchy (shop_manager), Store Hierarchy, Scoped Staff Management & Dual Opening Switches', () => {
+  // 1. shop_manager 6th role semantics
+  assert.equal(normalizeUserRole('shop_manager'), 'shop_manager');
+  assert.equal(roleLabel('shop_manager'), 'Quản lý quán');
+  assert.equal(isChainOperatorRole('shop_manager'), false);
+  assert.equal(canManageAnyTakeawayRole('shop_manager'), false, 'shop_manager is not assigned Takeaway kiosks');
+  assert.equal(defaultCanScheduleOpeningsForRole('shop_manager'), false);
+  assert.equal(defaultCanScheduleOpeningsForRole('chain_manager'), true);
+  assert.equal(defaultCanScheduleOpeningsForRole('owner'), true);
+  assert.equal(defaultCanScheduleOpeningsForRole('admin'), true);
+  assert.equal(defaultCanScheduleOpeningsForRole('store_manager'), false);
+  assert.equal(defaultCanScheduleOpeningsForRole('staff'), false);
+  assert.equal(canUserManageKiosk('shop_manager', ['ksk_1'], 'ksk_1', ['str_1'], 'str_1'), false);
+
+  // 2. Scoped staff creation & Google approval gates
+  assert.equal(canCreateStaffRole('admin'), true);
+  assert.equal(canCreateStaffRole('chain_manager'), true);
+  assert.equal(canCreateStaffRole('store_manager'), true);
+  assert.equal(canCreateStaffRole('shop_manager'), true);
+  assert.equal(canCreateStaffRole('owner'), false, 'Owner cannot create staff profiles');
+  assert.equal(canCreateStaffRole('staff'), false);
+
+  assert.equal(canAccessUsersTabRole('shop_manager'), true);
+  assert.equal(canAccessUsersTabRole('owner'), false);
+
+  assert.equal(canApproveGoogleLinkRole('admin'), true);
+  assert.equal(canApproveGoogleLinkRole('chain_manager'), false);
+  assert.equal(canApproveGoogleLinkRole('store_manager'), false);
+  assert.equal(canApproveGoogleLinkRole('shop_manager'), false);
+
+  assert.equal(canEditGoOpeningRole('admin'), true);
+  assert.equal(canEditGoOpeningRole('chain_manager'), true);
+  assert.equal(canEditGoOpeningRole('store_manager'), false);
+  assert.equal(canEditGoOpeningRole('shop_manager'), false);
+  assert.equal(canEditSchedulePermissionRole('admin'), true);
+  assert.equal(canEditSchedulePermissionRole('chain_manager'), false);
+
+  // 3. Manager-scoped staff management (store_manager by assignedStoreIds/createdByUid; shop_manager by store/department/createdByUid)
+  assert.equal(
+    canManagerManageStaff({
+      actorRole: 'store_manager',
+      actorUid: 'uid_sm_1',
+      actorAssignedStoreIds: ['str_q1'],
+      target: { role: 'staff', storeId: 'str_q1', createdByUid: 'uid_admin' },
+    }),
+    true
+  );
+  assert.equal(
+    canManagerManageStaff({
+      actorRole: 'store_manager',
+      actorUid: 'uid_sm_1',
+      actorAssignedStoreIds: ['str_q1'],
+      target: { role: 'staff', storeId: 'str_q3', createdByUid: 'uid_admin' },
+    }),
+    false
+  );
+  assert.equal(
+    canManagerManageStaff({
+      actorRole: 'store_manager',
+      actorUid: 'uid_sm_1',
+      actorAssignedStoreIds: ['str_q1'],
+      target: { role: 'shop_manager', storeId: 'str_q1', createdByUid: 'uid_sm_1' },
+    }),
+    false,
+    'Scoped managers can only manage staff accounts'
+  );
+
+  assert.equal(
+    canManagerManageStaff({
+      actorRole: 'shop_manager',
+      actorUid: 'uid_qm_1',
+      actorDepartment: 'Quán   Tân Phú ',
+      target: { role: 'staff', department: 'quán tân phú', createdByUid: 'uid_admin' },
+    }),
+    true
+  );
+  assert.equal(
+    canManagerManageStaff({
+      actorRole: 'shop_manager',
+      actorUid: 'uid_qm_1',
+      actorDepartment: 'Quán Tân Phú',
+      target: { role: 'staff', department: 'Quán Khác', createdByUid: 'uid_qm_1' },
+    }),
+    true,
+    'Manager can always manage staff profiles they created'
+  );
+  assert.equal(
+    canManagerManageStaff({
+      actorRole: 'shop_manager',
+      actorUid: 'uid_qm_1',
+      actorDepartment: 'Quán Tân Phú',
+      target: { role: 'staff', department: 'Quán Khác', createdByUid: 'uid_other' },
+    }),
+    false
+  );
+
+  // 4. Store hierarchy, cascade resolution & grouping
+  assert.deepEqual(sanitizeStoreIds(['str_1', 'str_1', 'bad id', 'str_2']), ['str_1', 'str_2']);
+
+  const stores: TakeawayStore[] = sortStoresList([
+    mapStoreDoc({
+      id: 'str_2',
+      data: () => ({ code: 'CH02', name: 'Chi nhánh Quận 3', isActive: true }),
+    }),
+    mapStoreDoc({
+      id: 'str_1',
+      data: () => ({ code: 'CH01', name: 'Chi nhánh Quận 1', isActive: true }),
+    }),
+  ]);
+  assert.equal(stores[0].id, 'str_1');
+
+  const hierarchyKiosks: TakeawayKiosk[] = [
+    mapTakeawayKioskDoc({
+      id: 'ksk_q1_a',
+      data: () => ({ storeId: 'str_1', code: 'TK-1A', name: 'Quầy Q1A', address: 'Q1' }),
+    }),
+    mapTakeawayKioskDoc({
+      id: 'ksk_q3_a',
+      data: () => ({ storeId: 'str_2', code: 'TK-3A', name: 'Quầy Q3A', address: 'Q3' }),
+    }),
+    mapTakeawayKioskDoc({
+      id: 'ksk_orphan',
+      data: () => ({ code: 'TK-00', name: 'Quầy lẻ', address: 'HCM' }),
+    }),
+  ];
+
+  assert.deepEqual(
+    resolveEffectiveAssignedKioskIds({
+      assignedStoreIds: ['str_1'],
+      assignedKioskIds: ['ksk_q3_a'],
+      kiosks: hierarchyKiosks,
+    }),
+    ['ksk_q1_a']
+  );
+
+  assert.equal(
+    canUserManageKiosk('store_manager', [], 'ksk_q1_a', ['str_1'], 'str_1'),
+    true
+  );
+  assert.equal(
+    canUserManageKiosk('store_manager', [], 'ksk_q3_a', ['str_1'], 'str_2'),
+    false
+  );
+
+  const grouped = groupKiosksByStore(hierarchyKiosks, stores);
+  assert.equal(grouped.length, 3);
+  assert.equal(grouped[0].storeId, 'str_1');
+  assert.equal(grouped[2].storeId, '');
+
+  // 5. Structural wiring checks across AdminUsersView, TakeawayKiosksView, KioskFormDrawer & firestore.rules
+  const adminSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AdminUsersView.tsx'), 'utf8');
+  assert.equal(adminSrc.includes('StoreConfigModal'), true);
+  assert.equal(adminSrc.includes('canManagerManageStaff'), true);
+  assert.equal(adminSrc.includes('handleDeleteInModal'), true);
+  assert.equal(adminSrc.includes('shop_manager'), true);
+  // Verify outer list has no role <select> switcher
+  assert.equal(adminSrc.includes('aria-label={`Vai trò của'), false);
+
+  const kiosksSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TakeawayKiosksView.tsx'), 'utf8');
+  assert.equal(kiosksSrc.includes('StoreConfigModal'), true);
+  assert.equal(kiosksSrc.includes('groupKiosksByStore'), true);
+
+  const drawerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/KioskFormDrawer.tsx'), 'utf8');
+  assert.equal(drawerSrc.includes('Thuộc Cửa hàng'), true);
+
+  const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  assert.equal(rulesSrc.includes('match /stores/{storeId}'), true);
+  assert.equal(rulesSrc.includes('function isShopManager()'), true);
+  assert.equal(rulesSrc.includes('function canScopedManagerManageStaffData(staffData)'), true);
+});
+
+test('v3.2.0 Top-Level Cấu hình Workspace, Multi-Module Access Control, Unified Units & Audit Logs', () => {
+  // 1. Extensible app module registry & backward-compatible defaults
+  assert.deepEqual(
+    APP_MODULES.map((m) => m.id),
+    ['opening', 'takeaway']
+  );
+
+  // Legacy profile without allowedWorkspaces -> defaults to ['opening'] ONLY
+  assert.deepEqual(resolveAllowedWorkspaces(undefined), ['opening']);
+  assert.deepEqual(resolveAllowedWorkspaces(null), ['opening']);
+  // Explicit empty array (no module access) stays empty
+  assert.deepEqual(resolveAllowedWorkspaces([]), []);
+  // Deduplicates, ignores unknown module IDs, preserves canonical registry order
+  assert.deepEqual(sanitizeAllowedWorkspaces(['takeaway', 'unknown_mod', 'opening', 'takeaway']), [
+    'opening',
+    'takeaway',
+  ]);
+  assert.deepEqual(resolveAllowedWorkspaces(['takeaway']), ['takeaway']);
+
+  // 2. Default workspace fallback inside allowed modules
+  assert.equal(resolveDefaultWorkspace('takeaway', ['opening', 'takeaway']), 'takeaway');
+  assert.equal(resolveDefaultWorkspace('takeaway', ['opening']), 'opening');
+  assert.equal(resolveDefaultWorkspace('opening', ['takeaway']), 'takeaway');
+  assert.equal(resolveDefaultWorkspace('invalid', ['opening', 'takeaway']), 'opening');
+  assert.equal(resolveDefaultWorkspace('takeaway', []), 'opening');
+
+  // 3. Config tab visibility by role
+  assert.equal(canAccessConfigTabRole('admin'), true);
+  assert.equal(canAccessConfigTabRole('chain_manager'), true);
+  assert.equal(canAccessConfigTabRole('store_manager'), true);
+  assert.equal(canAccessConfigTabRole('shop_manager'), true);
+  assert.equal(canAccessConfigTabRole('owner'), false);
+  assert.equal(canAccessConfigTabRole('staff'), false);
+
+  // 4. Unified catalog unitType normalization & labels
+  assert.equal(normalizeUnitType(undefined), 'store');
+  assert.equal(normalizeUnitType('invalid'), 'store');
+  assert.equal(normalizeUnitType('store'), 'store');
+  assert.equal(normalizeUnitType('shop'), 'shop');
+  assert.equal(normalizeUnitType('department'), 'department');
+
+  assert.equal(unitTypeLabel('store'), 'Cửa hàng');
+  assert.equal(unitTypeLabel('shop'), 'Quán');
+  assert.equal(unitTypeLabel('department'), 'Bộ phận');
+
+  // 5. Sync plan detects allowedWorkspaces & defaultWorkspace changes
+  const syncPlanUnchanged = resolveUserAccessSyncPlan({
+    linkedUid: 'uid_staff_1',
+    actorUid: 'uid_admin_1',
+    previousRole: 'staff',
+    nextRole: 'staff',
+    previousIsActive: true,
+    nextIsActive: true,
+    previousAllowedWorkspaces: ['opening'],
+    nextAllowedWorkspaces: ['opening'],
+    previousDefaultWorkspace: 'opening',
+    nextDefaultWorkspace: 'opening',
+    previousCanScheduleOpenings: false,
+    nextCanScheduleOpenings: false,
+    previousAssignedKioskIds: [],
+    nextAssignedKioskIds: [],
+    previousAssignedStoreIds: [],
+    nextAssignedStoreIds: [],
+  });
+  assert.equal(syncPlanUnchanged.syncMemberDoc, false);
+  assert.equal(syncPlanUnchanged.adminGrantAction, 'none');
+
+  const syncPlanWorkspaceChanged = resolveUserAccessSyncPlan({
+    linkedUid: 'uid_staff_1',
+    actorUid: 'uid_admin_1',
+    previousRole: 'staff',
+    nextRole: 'staff',
+    previousIsActive: true,
+    nextIsActive: true,
+    previousAllowedWorkspaces: ['opening'],
+    nextAllowedWorkspaces: ['opening', 'takeaway'],
+    previousDefaultWorkspace: 'opening',
+    nextDefaultWorkspace: 'takeaway',
+    previousCanScheduleOpenings: false,
+    nextCanScheduleOpenings: false,
+    previousAssignedKioskIds: [],
+    nextAssignedKioskIds: [],
+    previousAssignedStoreIds: [],
+    nextAssignedStoreIds: [],
+  });
+  assert.equal(syncPlanWorkspaceChanged.syncMemberDoc, true);
+  assert.equal(syncPlanWorkspaceChanged.adminGrantAction, 'none');
+
+  // 6. Firestore mappers: StaffProfile, Store (unitType), and AuditLog
+  const mappedLegacyStaff = mapStaffProfileDoc({
+    id: 'usr_legacy',
+    data: () => ({
+      internalName: 'Nhân viên cũ',
+      username: 'nv_cu',
+      role: 'staff',
+      isActive: true,
+    }),
+  });
+  assert.deepEqual(mappedLegacyStaff.allowedWorkspaces, ['opening']);
+  assert.equal(mappedLegacyStaff.defaultWorkspace, 'opening');
+
+  const mappedTakeawayOnlyStaff = mapStaffProfileDoc({
+    id: 'usr_tk',
+    data: () => ({
+      internalName: 'Nhân viên quầy',
+      username: 'nv_quay',
+      role: 'staff',
+      isActive: true,
+      allowedWorkspaces: ['takeaway'],
+      defaultWorkspace: 'opening',
+    }),
+  });
+  assert.deepEqual(mappedTakeawayOnlyStaff.allowedWorkspaces, ['takeaway']);
+  assert.equal(mappedTakeawayOnlyStaff.defaultWorkspace, 'takeaway');
+
+  const mappedShop = mapStoreDoc({
+    id: 'str_quan_1',
+    data: () => ({
+      code: 'Q01',
+      name: 'Quán Trà Sữa Q1',
+      unitType: 'shop',
+      isActive: true,
+    }),
+  });
+  assert.equal(mappedShop.unitType, 'shop');
+
+  const mappedDept = mapStoreDoc({
+    id: 'str_bp_kt',
+    data: () => ({
+      code: 'BP-KT',
+      name: 'Phòng Khai Trương',
+      unitType: 'department',
+      isActive: true,
+    }),
+  });
+  assert.equal(mappedDept.unitType, 'department');
+
+  const sortedLogs = sortAuditLogsList([
+    mapAuditLogDoc({
+      id: 'log_old',
+      data: () => ({
+        actionType: 'unit_create',
+        actorUid: 'uid_admin',
+        actorUserId: 'usr_admin',
+        actorName: 'Admin',
+        actorRole: 'admin',
+        targetType: 'unit',
+        targetId: 'str_1',
+        targetLabel: 'CH 01',
+        summary: 'Tạo cửa hàng CH 01',
+        createdAt: '2026-12-01T08:00:00Z',
+      }),
+    }),
+    mapAuditLogDoc({
+      id: 'log_new',
+      data: () => ({
+        actionType: 'google_approve',
+        actorUid: 'uid_admin',
+        actorUserId: 'usr_admin',
+        actorName: 'Admin',
+        actorRole: 'admin',
+        targetType: 'google_request',
+        targetId: 'req_1',
+        targetLabel: 'Nguyễn A',
+        summary: 'Duyệt liên kết Google cho Nguyễn A',
+        createdAt: '2026-12-01T09:00:00Z',
+      }),
+    }),
+  ]);
+  assert.equal(sortedLogs[0].id, 'log_new');
+  assert.equal(sortedLogs[1].id, 'log_old');
+
+  // 7. Structural integration checks across rules, server, App.tsx, ConfigWorkspaceView, UnitsManagerPanel & AdminUsersView
+  const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  assert.equal(rulesSrc.includes('function hasWorkspaceAccess(moduleId)'), true);
+  assert.equal(rulesSrc.includes("data.unitType in ['store', 'shop', 'department']"), true);
+  assert.equal(rulesSrc.includes('match /auditLogs/{logId}'), true);
+
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.equal(serverSrc.includes('allowedWorkspaces'), true);
+  assert.equal(serverSrc.includes('defaultWorkspace'), true);
+  assert.equal(serverSrc.includes('canAccessConfigTab'), true);
+
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.equal(appSrc.includes('ConfigWorkspaceView'), true);
+  assert.equal(appSrc.includes('workspace-config-tab'), true);
+  assert.equal(appSrc.includes("type AppTab = 'schedule' | 'map' | 'notifications'"), true);
+  assert.equal(appSrc.includes("'tk_feedback'") && !appSrc.includes("TakeawayTab =\n  | 'tk_attendance'\n  | 'tk_kiosks'\n  | 'tk_map'\n  | 'tk_feedback'\n  | 'admin'"), true);
+
+  const configSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ConfigWorkspaceView.tsx'), 'utf8');
+  assert.equal(configSrc.includes('UnitsManagerPanel'), true);
+  assert.equal(configSrc.includes('auditLogs'), true);
+  assert.equal(configSrc.includes('onUpdateSelfDefaultWorkspace'), true);
+
+  const unitsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/UnitsManagerPanel.tsx'), 'utf8');
+  assert.equal(unitsSrc.includes('unitTypeLabel'), true);
+
+  const adminSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AdminUsersView.tsx'), 'utf8');
+  assert.equal(adminSrc.includes('renderWorkspaceAccessSelector'), true);
+  assert.equal(adminSrc.includes('configSectionMode'), true);
+});
+
+test('Role-Based User Guide & 6-Role Multi-Workspace Tour: covers all 6 roles, 3 workspaces, search filtering, and UI anchors', () => {
+  // 1. All 6 roles must exist in deterministic order with overview, opening, takeaway, config coverage
+  assert.deepEqual(ROLE_GUIDE_ORDER, [
+    'staff',
+    'shop_manager',
+    'store_manager',
+    'chain_manager',
+    'owner',
+    'admin',
+  ]);
+  assert.equal(GUIDE_WORKSPACE_FILTERS.length, 5);
+
+  for (const role of ROLE_GUIDE_ORDER) {
+    const def = getRoleGuideDefinition(role);
+    assert.equal(def.role, role);
+    assert.equal(ROLE_USER_GUIDES[role], def);
+    assert.ok(def.title.length > 0);
+    assert.ok(def.canDo.length >= 3, `${role} missing canDo items`);
+    assert.ok(def.restrictions.length >= 1, `${role} missing restrictions items`);
+    const workspacesCovered = new Set(def.workflows.map((w) => w.workspace));
+    assert.equal(workspacesCovered.has('overview'), true, `${role} missing overview workflow`);
+    assert.equal(workspacesCovered.has('opening'), true, `${role} missing opening workflow`);
+    assert.equal(workspacesCovered.has('takeaway'), true, `${role} missing takeaway workflow`);
+    assert.equal(workspacesCovered.has('config'), true, `${role} missing config workflow`);
+    for (const wf of def.workflows) {
+      assert.ok(wf.steps.length >= 1, `${role}/${wf.id} has no steps`);
+    }
+  }
+
+  // Fallback for unknown/empty role defaults cleanly to staff
+  assert.equal(getRoleGuideDefinition(undefined).role, 'staff');
+
+  // 2. Capability matrix verification across all 6 roles
+  const staffCap = summarizeRoleCapabilitiesMatrix('staff');
+  assert.equal(staffCap.canCreateStaff, false);
+  assert.equal(staffCap.canApproveGoogleLink, false);
+  assert.equal(staffCap.canEditGoOpening, false);
+  assert.equal(staffCap.defaultCanScheduleOpenings, false);
+  assert.equal(staffCap.canAccessConfigTab, false);
+
+  const shopCap = summarizeRoleCapabilitiesMatrix('shop_manager');
+  assert.equal(shopCap.canCreateStaff, true);
+  assert.equal(shopCap.canApproveGoogleLink, false);
+  assert.equal(shopCap.canEditGoOpening, false);
+  assert.equal(shopCap.defaultCanScheduleOpenings, false);
+  assert.equal(shopCap.canAccessConfigTab, true);
+
+  const storeCap = summarizeRoleCapabilitiesMatrix('store_manager');
+  assert.equal(storeCap.canCreateStaff, true);
+  assert.equal(storeCap.canApproveGoogleLink, false);
+  assert.equal(storeCap.canEditGoOpening, false);
+  assert.equal(storeCap.defaultCanScheduleOpenings, false);
+  assert.equal(storeCap.canAccessConfigTab, true);
+
+  const chainCap = summarizeRoleCapabilitiesMatrix('chain_manager');
+  assert.equal(chainCap.canCreateStaff, true);
+  assert.equal(chainCap.canApproveGoogleLink, false);
+  assert.equal(chainCap.canEditGoOpening, true);
+  assert.equal(chainCap.canEditSchedulePermission, false);
+  assert.equal(chainCap.defaultCanScheduleOpenings, true);
+  assert.equal(chainCap.canAccessConfigTab, true);
+
+  const ownerCap = summarizeRoleCapabilitiesMatrix('owner');
+  assert.equal(ownerCap.canCreateStaff, false);
+  assert.equal(ownerCap.canApproveGoogleLink, false);
+  assert.equal(ownerCap.canEditGoOpening, false);
+  assert.equal(ownerCap.defaultCanScheduleOpenings, true);
+  assert.equal(ownerCap.canAccessConfigTab, false);
+
+  const adminCap = summarizeRoleCapabilitiesMatrix('admin');
+  assert.equal(adminCap.canCreateStaff, true);
+  assert.equal(adminCap.canApproveGoogleLink, true);
+  assert.equal(adminCap.canEditGoOpening, true);
+  assert.equal(adminCap.canEditSchedulePermission, true);
+  assert.equal(adminCap.defaultCanScheduleOpenings, true);
+  assert.equal(adminCap.canAccessConfigTab, true);
+
+  // 3. Search, workspace filtering & module visibility helpers
+  const takeawayAdmin = searchAndFilterRoleGuide({
+    role: 'admin',
+    workspaceFilter: 'takeaway',
+    query: 'GPS',
+  });
+  assert.ok(takeawayAdmin.workflows.length >= 1);
+  assert.equal(takeawayAdmin.workflows.every((w) => w.workspace === 'takeaway'), true);
+
+  const storeSearch = searchAndFilterRoleGuide({
+    role: 'store_manager',
+    workspaceFilter: 'all',
+    query: 'Cửa hàng',
+  });
+  assert.ok(storeSearch.workflows.length >= 1);
+  assert.ok(storeSearch.filteredCanDo.length >= 1);
+
+  const googleApproveSearch = searchAndFilterRoleGuide({
+    role: 'admin',
+    workspaceFilter: 'config',
+    query: 'duyệt Google',
+  });
+  assert.ok(googleApproveSearch.workflows.length >= 1 || googleApproveSearch.filteredCanDo.length >= 1);
+
+  assert.equal(defaultGuideFilterForWorkspace('opening'), 'opening');
+  assert.equal(defaultGuideFilterForWorkspace('takeaway'), 'takeaway');
+  assert.equal(defaultGuideFilterForWorkspace('config'), 'config');
+  assert.equal(getModuleDisplayName('config'), 'Cấu hình');
+  assert.equal(getModuleDisplayName('opening'), 'Khai Trương');
+  assert.equal(getModuleDisplayName('takeaway'), 'Quầy Takeaway');
+  assert.equal(isWorkspaceModuleVisibleInGuide('config', ['opening'], false), false);
+  assert.equal(isWorkspaceModuleVisibleInGuide('config', ['opening'], true), true);
+  assert.equal(isWorkspaceModuleVisibleInGuide('takeaway', ['opening'], true), false);
+  assert.equal(isWorkspaceModuleVisibleInGuide('takeaway', ['opening', 'takeaway'], true), true);
+
+  // 4. Interactive 6-role multi-workspace tour filtering
+  assert.equal(onboardingExactRoleTitle('shop_manager'), 'Quản lý quán');
+  assert.equal(onboardingExactRoleTitle('store_manager'), 'Quản lý cửa hàng');
+  assert.equal(onboardingExactRoleTitle('chain_manager'), 'Quản lý chuỗi');
+  assert.equal(onboardingExactRoleTitle('owner'), 'Owner');
+  assert.equal(onboardingExactRoleTitle('admin'), 'Quản trị viên');
+  assert.equal(onboardingExactRoleTitle('staff'), 'Nhân viên');
+
+  const takeawayOnlyStaffSteps = buildInteractiveTourSteps({
+    role: 'staff',
+    canScheduleOpenings: false,
+    allowedWorkspaces: ['takeaway'],
+    canAccessConfigTab: false,
+  });
+  assert.equal(takeawayOnlyStaffSteps.some((s) => s.id.startsWith('opening-')), false);
+  assert.equal(takeawayOnlyStaffSteps.some((s) => s.id === 'config-workspace'), false);
+  assert.equal(takeawayOnlyStaffSteps.some((s) => s.id === 'takeaway-workspace'), true);
+  assert.equal(takeawayOnlyStaffSteps.some((s) => s.id === 'help-guide-btn-step'), true);
+
+  const ownerAllWorkspacesSteps = buildInteractiveTourSteps({
+    role: 'owner',
+    canScheduleOpenings: true,
+    allowedWorkspaces: ['opening', 'takeaway'],
+    canAccessConfigTab: false,
+  });
+  assert.equal(ownerAllWorkspacesSteps.some((s) => s.id === 'welcome-owner'), true);
+  assert.equal(ownerAllWorkspacesSteps.some((s) => s.id === 'opening-create'), true);
+  assert.equal(ownerAllWorkspacesSteps.some((s) => s.id === 'takeaway-workspace'), true);
+  assert.equal(ownerAllWorkspacesSteps.some((s) => s.id === 'config-workspace'), false);
+
+  const shopRestrictedSteps = buildInteractiveTourSteps({
+    role: 'shop_manager',
+    canScheduleOpenings: false,
+    allowedWorkspaces: ['opening'],
+    canAccessConfigTab: true,
+  });
+  assert.equal(shopRestrictedSteps.some((s) => s.id === 'welcome-shop_manager'), true);
+  assert.equal(shopRestrictedSteps.some((s) => s.id === 'opening-create'), false);
+  assert.equal(shopRestrictedSteps.some((s) => s.id === 'opening-remind-24h'), false);
+  assert.equal(shopRestrictedSteps.some((s) => s.id === 'config-workspace'), true);
+
+  const shopDelegatedSteps = buildInteractiveTourSteps({
+    role: 'shop_manager',
+    canScheduleOpenings: true,
+    allowedWorkspaces: ['opening'],
+    canAccessConfigTab: true,
+  });
+  assert.equal(shopDelegatedSteps.some((s) => s.id === 'opening-create'), true);
+  assert.equal(shopDelegatedSteps.some((s) => s.id === 'opening-remind-24h'), true);
+
+  // 5. Verify every interactive tour step targetId exists in rendered UI sources
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  const ganttSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/GanttTimelineView.tsx'), 'utf8');
+  const notifSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/NotificationsView.tsx'), 'utf8');
+  const configSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ConfigWorkspaceView.tsx'), 'utf8');
+  const guideModalSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/RoleUserGuideModal.tsx'), 'utf8');
+  const tourOverlaySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/OnboardingTourOverlay.tsx'), 'utf8');
+
+  const combinedUiSrc = `${appSrc}\n${ganttSrc}\n${notifSrc}\n${configSrc}`;
+  for (const role of ROLE_GUIDE_ORDER) {
+    const fullSteps = buildInteractiveTourSteps({
+      role,
+      canScheduleOpenings: true,
+      allowedWorkspaces: ['opening', 'takeaway'],
+      canAccessConfigTab: canAccessConfigTabRole(role),
+    });
+    for (const step of fullSteps) {
+      const hasStaticAttr = combinedUiSrc.includes(`data-tour="${step.targetId}"`);
+      const hasDynamicNavAttr =
+        step.targetId.startsWith('nav-') &&
+        appSrc.includes('data-tour={`nav-${item.id}`}') &&
+        appSrc.includes(`'${step.targetId.slice(4)}'`);
+      const hasWorkspaceTabAttr =
+        step.targetId.startsWith('workspace-') &&
+        appSrc.includes('data-tour={dataTour}') &&
+        appSrc.includes(`'${step.targetId}'`);
+      assert.equal(
+        hasStaticAttr || hasDynamicNavAttr || hasWorkspaceTabAttr,
+        true,
+        `Missing data-tour="${step.targetId}" for role=${role} step=${step.id}`
+      );
+      if (step.fallbackTargetId) {
+        const hasFallbackStatic = combinedUiSrc.includes(`data-tour="${step.fallbackTargetId}"`);
+        const hasFallbackNav =
+          step.fallbackTargetId.startsWith('nav-') &&
+          appSrc.includes('data-tour={`nav-${item.id}`}') &&
+          appSrc.includes(`'${step.fallbackTargetId.slice(4)}'`);
+        const hasFallbackWorkspace =
+          step.fallbackTargetId.startsWith('workspace-') &&
+          appSrc.includes('data-tour={dataTour}') &&
+          appSrc.includes(`'${step.fallbackTargetId}'`);
+        assert.equal(
+          hasFallbackStatic || hasFallbackNav || hasFallbackWorkspace,
+          true,
+          `Missing fallback data-tour="${step.fallbackTargetId}" for role=${role} step=${step.id}`
+        );
+      }
+    }
+  }
+
+  // 6. Structural UI wiring checks for RoleUserGuideModal & entry buttons
+  assert.equal(guideModalSrc.includes('searchAndFilterRoleGuide'), true);
+  assert.equal(guideModalSrc.includes('APP_VERSION_DISPLAY_TAG'), true);
+  assert.equal(guideModalSrc.includes('ROLE_GUIDE_ORDER'), true);
+  assert.equal(appSrc.includes('RoleUserGuideModal'), true);
+  assert.equal(appSrc.includes('data-tour="help-guide-btn"'), true);
+  assert.equal(appSrc.includes('buildInteractiveTourSteps'), true);
+  assert.equal(notifSrc.includes('Cẩm nang 6 vai trò'), true);
+  assert.equal(configSrc.includes('Cẩm nang 6 vai trò'), true);
+  assert.equal(tourOverlaySrc.includes('onOpenUserGuide'), true);
+});
+
+
 
 

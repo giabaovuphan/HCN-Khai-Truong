@@ -178,3 +178,6 @@ export const TakeawayTabSkeleton: React.FC = () => (
   </div>
 );
 
+export const ConfigTabSkeleton: React.FC = () => <AdminTabSkeleton />;
+
+

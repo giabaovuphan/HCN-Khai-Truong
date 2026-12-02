@@ -41,6 +41,7 @@ interface TakeawayAttendanceViewProps {
   canManageAssignedKiosks: boolean;
   sessionRole: UserRole;
   assignedKioskIds: string[];
+  assignedStoreIds?: string[];
   kiosks: TakeawayKiosk[];
   shifts: KioskShift[];
   attendances: KioskAttendance[];
@@ -80,6 +81,7 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
   canManageAssignedKiosks,
   sessionRole,
   assignedKioskIds,
+  assignedStoreIds = [],
   kiosks,
   shifts,
   attendances,
@@ -101,8 +103,8 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
 
   // Scoped kiosks for manager logs
   const scopedKiosks = useMemo(
-    () => filterScopedKiosks(kiosks, sessionRole, assignedKioskIds),
-    [kiosks, sessionRole, assignedKioskIds]
+    () => filterScopedKiosks(kiosks, sessionRole, assignedKioskIds, assignedStoreIds),
+    [kiosks, sessionRole, assignedKioskIds, assignedStoreIds]
   );
 
   // My upcoming + today + recent 3 days scheduled shifts

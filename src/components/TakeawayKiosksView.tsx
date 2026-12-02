@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Building2,
   CalendarPlus,
   ChevronLeft,
   ChevronRight,
@@ -20,6 +21,8 @@ import type {
   StaffDayOff,
   TakeawayKiosk,
   TakeawayKioskPayloadInput,
+  TakeawayStore,
+  TakeawayStorePayloadInput,
   UserProfile,
 } from '../shared/types';
 import {
@@ -38,12 +41,19 @@ function getSevenDayWindow(startYMD: string): string[] {
 function getWeekdayShortVi(ymd: string): string {
   return WEEKDAY_SHORT_VI[parseYMD(ymd).getDay()] || '';
 }
-import { canUserManageKiosk, filterScopedKiosks } from '../utils/takeawayUtils';
+import {
+  canUserManageKiosk,
+  filterScopedKiosks,
+  groupKiosksByStore,
+} from '../utils/takeawayUtils';
+import { unitTypeLabel } from '../lib/firestoreValidation';
 import { KioskFormDrawer } from './KioskFormDrawer';
 import { KioskShiftFormModal } from './KioskShiftFormModal';
+import { StoreConfigModal } from './StoreConfigModal';
 
 interface TakeawayKiosksViewProps {
   sessionCapabilities: SessionCapabilities;
+  stores?: TakeawayStore[];
   kiosks: TakeawayKiosk[];
   shifts: KioskShift[];
   users: UserProfile[];
@@ -56,10 +66,15 @@ interface TakeawayKiosksViewProps {
   onToggleKioskActive: (id: string, isActive: boolean) => Promise<void>;
   onCreateShifts: (payload: KioskShiftPayloadInput) => Promise<void>;
   onDeleteShift: (shiftId: string) => Promise<void>;
+  onCreateStore?: (payload: TakeawayStorePayloadInput) => Promise<void>;
+  onUpdateStore?: (id: string, payload: TakeawayStorePayloadInput) => Promise<void>;
+  onToggleStoreActive?: (id: string, isActive: boolean) => Promise<void>;
+  onDeleteStore?: (id: string) => Promise<void>;
 }
 
 export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
   sessionCapabilities,
+  stores = [],
   kiosks,
   shifts,
   users,
@@ -72,17 +87,24 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
   onToggleKioskActive,
   onCreateShifts,
   onDeleteShift,
+  onCreateStore,
+  onUpdateStore,
+  onToggleStoreActive,
+  onDeleteStore,
 }) => {
   const todayYMD = useMemo(() => formatYMD(new Date()), []);
   const [windowStartYMD, setWindowStartYMD] = useState<string>(() => todayYMD);
   const [kioskFormOpen, setKioskFormOpen] = useState(false);
   const [editingKiosk, setEditingKiosk] = useState<TakeawayKiosk | null>(null);
+  const [storeConfigOpen, setStoreConfigOpen] = useState(false);
+  const [selectedStoreFilter, setSelectedStoreFilter] = useState<string>('all');
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
   const [shiftModalKioskId, setShiftModalKioskId] = useState<string | null>(null);
   const [deletingShiftId, setDeletingShiftId] = useState<string | null>(null);
   const [togglingKioskId, setTogglingKioskId] = useState<string | null>(null);
 
   const userMap = useMemo(() => new Map(users.map((u) => [u.id, u])), [users]);
+  const storeMap = useMemo(() => new Map(stores.map((s) => [s.id, s])), [stores]);
   const weekDates = useMemo(() => getSevenDayWindow(windowStartYMD), [windowStartYMD]);
 
   const scopedKiosks = useMemo(
@@ -90,9 +112,38 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
       filterScopedKiosks(
         kiosks,
         sessionCapabilities.role,
-        sessionCapabilities.assignedKioskIds
+        sessionCapabilities.assignedKioskIds,
+        sessionCapabilities.assignedStoreIds
       ),
-    [kiosks, sessionCapabilities.role, sessionCapabilities.assignedKioskIds]
+    [
+      kiosks,
+      sessionCapabilities.role,
+      sessionCapabilities.assignedKioskIds,
+      sessionCapabilities.assignedStoreIds,
+    ]
+  );
+
+  const filteredKiosks = useMemo(() => {
+    if (selectedStoreFilter === 'all') return scopedKiosks;
+    if (selectedStoreFilter === '__unassigned__') {
+      return scopedKiosks.filter((k) => !k.storeId || !storeMap.has(k.storeId));
+    }
+    return scopedKiosks.filter((k) => k.storeId === selectedStoreFilter);
+  }, [scopedKiosks, selectedStoreFilter, storeMap]);
+
+  const groupedKiosks = useMemo(
+    () => groupKiosksByStore(filteredKiosks, stores),
+    [filteredKiosks, stores]
+  );
+
+  const availableFilterStores = useMemo(() => {
+    const usedIds = new Set(scopedKiosks.map((k) => k.storeId).filter(Boolean));
+    return stores.filter((s) => sessionCapabilities.canManageTakeawayChain || usedIds.has(s.id));
+  }, [stores, scopedKiosks, sessionCapabilities.canManageTakeawayChain]);
+
+  const hasUnassignedScopedKiosks = useMemo(
+    () => scopedKiosks.some((k) => !k.storeId || !storeMap.has(k.storeId)),
+    [scopedKiosks, storeMap]
   );
 
   const weekDateSet = useMemo(() => new Set(weekDates), [weekDates]);
@@ -158,11 +209,22 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {sessionCapabilities.canManageTakeawayChain && onCreateStore && (
+            <button
+              type="button"
+              onClick={() => setStoreConfigOpen(true)}
+              className="min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+            >
+              <Building2 className="w-4 h-4 text-orange-600" />
+              <span>Cấu hình Cửa hàng</span>
+            </button>
+          )}
+
           {sessionCapabilities.canManageAssignedKiosks && (
             <button
               type="button"
               onClick={() => {
-                setShiftModalKioskId(scopedKiosks[0]?.id || null);
+                setShiftModalKioskId(filteredKiosks[0]?.id || scopedKiosks[0]?.id || null);
                 setShiftModalOpen(true);
               }}
               className="min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
@@ -190,21 +252,40 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
 
       {/* Kiosk Directory List */}
       <section className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
+        <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Store className="w-4 h-4 text-orange-600" />
             <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Danh sách điểm bán ({scopedKiosks.length})
+              Danh sách điểm bán ({filteredKiosks.length})
             </h3>
+            {sessionCapabilities.role === 'store_manager' && (
+              <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                · Cửa hàng & quầy được gán
+              </span>
+            )}
           </div>
-          {sessionCapabilities.role === 'store_manager' && (
-            <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
-              Phạm vi: Quầy được gán
-            </span>
+
+          {availableFilterStores.length > 0 && (
+            <select
+              value={selectedStoreFilter}
+              onChange={(e) => setSelectedStoreFilter(e.target.value)}
+              aria-label="Lọc quầy theo Cửa hàng"
+              className="h-9 px-2.5 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-800 dark:text-zinc-100"
+            >
+              <option value="all">Tất cả Cửa hàng ({scopedKiosks.length})</option>
+              {availableFilterStores.map((st) => (
+                <option key={st.id} value={st.id}>
+                  {st.code ? `${st.code} · ${st.name}` : st.name} ({unitTypeLabel(st.unitType)})
+                </option>
+              ))}
+              {hasUnassignedScopedKiosks && (
+                <option value="__unassigned__">Chưa gắn Cửa hàng</option>
+              )}
+            </select>
           )}
         </div>
 
-        {scopedKiosks.length === 0 ? (
+        {filteredKiosks.length === 0 ? (
           <div className="p-8 text-center">
             <Store className="w-8 h-8 text-zinc-300 dark:text-zinc-600 mx-auto mb-2" />
             <p className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
@@ -213,17 +294,35 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
             <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
               {sessionCapabilities.canManageTakeawayChain
                 ? 'Nhấn "Tạo quầy mới" để định vị điểm bán và cấu hình khung giờ ca.'
-                : 'Liên hệ Quản trị viên hoặc Quản lý chuỗi để gán quầy phụ trách.'}
+                : 'Liên hệ Quản trị viên hoặc Quản lý chuỗi để gán Cửa hàng / quầy phụ trách.'}
             </p>
           </div>
         ) : (
-          <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
-            {scopedKiosks.map((k) => {
-              const canManageThis = canUserManageKiosk(
-                sessionCapabilities.role,
-                sessionCapabilities.assignedKioskIds,
-                k.id
-              );
+          <div>
+            {groupedKiosks.map((group) => (
+              <div key={group.storeId || '__unassigned__'}>
+                {stores.length > 0 && (
+                  <div className="px-4 py-2 bg-zinc-50 dark:bg-zinc-950/70 border-y border-zinc-200 dark:border-zinc-800 first:border-t-0 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Building2 className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+                      <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200 truncate">
+                        {group.storeLabel}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400 shrink-0">
+                      {group.kiosks.length} quầy
+                    </span>
+                  </div>
+                )}
+                <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                  {group.kiosks.map((k) => {
+                    const canManageThis = canUserManageKiosk(
+                      sessionCapabilities.role,
+                      sessionCapabilities.assignedKioskIds,
+                      k.id,
+                      sessionCapabilities.assignedStoreIds,
+                      k.storeId
+                    );
               return (
                 <div
                   key={k.id}
@@ -316,8 +415,11 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
                     </div>
                   )}
                 </div>
-              );
-            })}
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </section>
@@ -385,19 +487,22 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800 text-xs">
-              {scopedKiosks.length === 0 ? (
+              {filteredKiosks.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-8 text-center text-zinc-500 dark:text-zinc-400">
                     Chưa có quầy nào để hiển thị lịch phân ca.
                   </td>
                 </tr>
               ) : (
-                scopedKiosks.map((k) => {
+                filteredKiosks.map((k) => {
                   const canManageThis = canUserManageKiosk(
                     sessionCapabilities.role,
                     sessionCapabilities.assignedKioskIds,
-                    k.id
+                    k.id,
+                    sessionCapabilities.assignedStoreIds,
+                    k.storeId
                   );
+                  const kioskStore = k.storeId ? storeMap.get(k.storeId) : undefined;
                   return (
                     <tr key={k.id}>
                       <td className="py-2.5 px-3 border-r border-zinc-200 dark:border-zinc-800 sticky left-0 bg-white dark:bg-zinc-900 z-10 align-top">
@@ -407,6 +512,11 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
                         <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100 line-clamp-2">
                           {k.name}
                         </div>
+                        {kioskStore && (
+                          <div className="text-[10px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
+                            {kioskStore.name}
+                          </div>
+                        )}
                       </td>
                       {weekDates.map((d) => {
                         const cellShifts = shiftsByKioskAndDate.get(`${k.id}__${d}`) || [];
@@ -470,6 +580,8 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
       <KioskFormDrawer
         isOpen={kioskFormOpen}
         editingKiosk={editingKiosk}
+        stores={stores}
+        canEditStore={sessionCapabilities.canManageTakeawayChain}
         apiFetch={apiFetch}
         onClose={() => {
           setKioskFormOpen(false);
@@ -490,6 +602,20 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
         onClose={() => setShiftModalOpen(false)}
         onSubmit={onCreateShifts}
       />
+
+      {onCreateStore && onUpdateStore && onToggleStoreActive && onDeleteStore && (
+        <StoreConfigModal
+          open={storeConfigOpen}
+          onClose={() => setStoreConfigOpen(false)}
+          stores={stores}
+          kiosks={kiosks}
+          users={users}
+          onCreateStore={onCreateStore}
+          onUpdateStore={onUpdateStore}
+          onToggleStoreActive={onToggleStoreActive}
+          onDeleteStore={onDeleteStore}
+        />
+      )}
     </div>
   );
 };

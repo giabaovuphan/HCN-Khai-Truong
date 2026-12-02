@@ -3,12 +3,47 @@ export type UserRole =
   | 'owner'
   | 'chain_manager'
   | 'store_manager'
+  | 'shop_manager'
   | 'staff';
 
 /** Legacy role strings stored in older Firestore docs before v3.0.0 */
 export type LegacyUserRole = UserRole | 'manager';
 
-export type AppWorkspace = 'opening' | 'takeaway';
+export type AppModuleId = 'opening' | 'takeaway';
+
+export type AppWorkspace = AppModuleId;
+
+export type TopWorkspace = AppModuleId | 'config';
+
+export type UnitType = 'store' | 'shop' | 'department';
+
+export type AuditLogActionType =
+  | 'user_create'
+  | 'user_update'
+  | 'user_lock_toggle'
+  | 'user_delete'
+  | 'google_approve'
+  | 'google_dismiss'
+  | 'unit_create'
+  | 'unit_update'
+  | 'unit_toggle'
+  | 'unit_delete'
+  | 'system_sync'
+  | 'system_import';
+
+export interface AuditLogEntry {
+  id: string;
+  actorUid: string;
+  actorUserId: string;
+  actorName: string;
+  actorRole: UserRole;
+  actionType: AuditLogActionType;
+  targetType: 'user' | 'unit' | 'google_request' | 'system';
+  targetId: string;
+  targetLabel: string;
+  summary: string;
+  createdAt: string;
+}
 
 export type WorkSession = 'morning' | 'afternoon' | 'evening' | 'full_day';
 
@@ -37,9 +72,12 @@ export interface UserProfile {
   role: UserRole;
   canScheduleOpenings?: boolean;
   canGoOpening?: boolean;
+  allowedWorkspaces?: AppModuleId[];
+  defaultWorkspace?: AppModuleId;
   storeId?: string;
   assignedStoreIds?: string[];
   assignedKioskIds?: string[];
+  createdByUid?: string;
   phone: string;
   department: string;
   isActive: boolean;
@@ -54,11 +92,16 @@ export interface SessionCapabilities {
   canManageSchedule: boolean;
   canScheduleOpenings: boolean;
   canEditGoOpening?: boolean;
+  canCreateStaff?: boolean;
+  canApproveGoogleLink?: boolean;
   canManageTakeawayChain: boolean;
   canManageAssignedKiosks: boolean;
   assignedStoreIds?: string[];
   assignedKioskIds: string[];
   canManageUsers: boolean;
+  canAccessConfigTab?: boolean;
+  allowedWorkspaces?: AppModuleId[];
+  defaultWorkspace?: AppModuleId;
   isBootstrapSession: boolean;
   staffId: string | null;
 }
@@ -130,6 +173,7 @@ export interface TakeawayStore {
   id: string;
   code: string;
   name: string;
+  unitType?: UnitType;
   address: string;
   notes: string;
   isActive: boolean;
@@ -141,6 +185,7 @@ export interface TakeawayStore {
 export interface TakeawayStorePayloadInput {
   code: string;
   name: string;
+  unitType?: UnitType;
   address: string;
   notes: string;
   isActive: boolean;

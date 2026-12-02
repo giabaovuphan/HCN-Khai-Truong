@@ -292,6 +292,7 @@ export function roleLabel(role: UserRole | 'manager' | string): string {
   if (role === 'owner') return 'Owner';
   if (role === 'chain_manager' || role === 'manager') return 'Quản lý chuỗi';
   if (role === 'store_manager') return 'Quản lý cửa hàng';
+  if (role === 'shop_manager') return 'Quản lý quán';
   return 'Nhân viên';
 }
 

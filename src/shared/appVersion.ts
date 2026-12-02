@@ -27,7 +27,7 @@ export function formatAppVersionTag(rawVersion?: string): string {
   if (SEMVER_REGEX.test(clean)) {
     return `v${clean}`;
   }
-  return 'v3.0.0';
+  return 'v3.2.0';
 }
 
 export function formatAppVersionDisplayTag(
@@ -130,7 +130,7 @@ export function resolveNextAppVersion(
   };
 }
 
-const RAW_BUILD_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '3.0.0';
+const RAW_BUILD_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '3.2.0';
 
 export const APP_VERSION_TAG = formatAppVersionTag(RAW_BUILD_VERSION);
 

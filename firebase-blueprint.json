@@ -43,7 +43,7 @@
         },
         "role": {
           "type": "string",
-          "enum": ["admin", "owner", "chain_manager", "manager", "store_manager", "staff"]
+          "enum": ["admin", "owner", "chain_manager", "manager", "store_manager", "shop_manager", "staff"]
         },
         "canScheduleOpenings": {
           "type": "boolean"
@@ -53,6 +53,13 @@
         },
         "assignedKioskIds": {
           "type": "array"
+        },
+        "allowedWorkspaces": {
+          "type": "array"
+        },
+        "defaultWorkspace": {
+          "type": "string",
+          "enum": ["opening", "takeaway"]
         },
         "isActive": {
           "type": "boolean"
@@ -96,7 +103,7 @@
         },
         "role": {
           "type": "string",
-          "enum": ["admin", "owner", "chain_manager", "manager", "store_manager", "staff"]
+          "enum": ["admin", "owner", "chain_manager", "manager", "store_manager", "shop_manager", "staff"]
         },
         "canScheduleOpenings": {
           "type": "boolean"
@@ -114,6 +121,13 @@
         "assignedKioskIds": {
           "type": "array"
         },
+        "allowedWorkspaces": {
+          "type": "array"
+        },
+        "defaultWorkspace": {
+          "type": "string",
+          "enum": ["opening", "takeaway"]
+        },
         "department": {
           "type": "string",
           "maxLength": 120
@@ -122,6 +136,10 @@
           "type": "boolean"
         },
         "linkedUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdByUid": {
           "type": "string",
           "maxLength": 128
         },
@@ -204,7 +222,7 @@
         },
         "role": {
           "type": "string",
-          "enum": ["admin", "owner", "chain_manager", "manager", "store_manager", "staff"]
+          "enum": ["admin", "owner", "chain_manager", "manager", "store_manager", "shop_manager", "staff"]
         },
         "canScheduleOpenings": {
           "type": "boolean"
@@ -214,6 +232,13 @@
         },
         "assignedKioskIds": {
           "type": "array"
+        },
+        "allowedWorkspaces": {
+          "type": "array"
+        },
+        "defaultWorkspace": {
+          "type": "string",
+          "enum": ["opening", "takeaway"]
         },
         "createdBy": {
           "type": "string",
@@ -872,6 +897,10 @@
           "minLength": 1,
           "maxLength": 120
         },
+        "unitType": {
+          "type": "string",
+          "enum": ["store", "shop", "department"]
+        },
         "address": {
           "type": "string",
           "maxLength": 400
@@ -1376,6 +1405,89 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable operational audit trail entry for admin and manager configuration actions.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorUserId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "actorRole": {
+          "type": "string",
+          "enum": ["admin", "owner", "chain_manager", "manager", "store_manager", "shop_manager", "staff"]
+        },
+        "actionType": {
+          "type": "string",
+          "enum": [
+            "user_create",
+            "user_update",
+            "user_lock_toggle",
+            "user_delete",
+            "google_approve",
+            "google_dismiss",
+            "unit_create",
+            "unit_update",
+            "unit_toggle",
+            "unit_delete",
+            "system_sync",
+            "system_import"
+          ]
+        },
+        "targetType": {
+          "type": "string",
+          "enum": ["user", "unit", "google_request", "system"]
+        },
+        "targetId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "targetLabel": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "actorUid",
+        "actorUserId",
+        "actorName",
+        "actorRole",
+        "actionType",
+        "targetType",
+        "targetId",
+        "targetLabel",
+        "summary",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -1498,6 +1610,12 @@
         "$ref": "#/entities/KioskFeedback"
       },
       "description": "Point-of-sale operational feedbacks submitted by staff and tracked by managers."
+    },
+    "/auditLogs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/AuditLog"
+      },
+      "description": "Immutable operational audit logs visible to Admins (all) and Managers (self-authored)."
     }
   }
 }

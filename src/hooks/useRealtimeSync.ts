@@ -19,6 +19,7 @@ import {
 import {
   commitBatchInChunks,
   mapAssignmentDoc,
+  mapAuditLogDoc,
   mapDayOffDoc,
   mapJoinRequestDoc,
   mapKioskAttendanceDoc,
@@ -27,16 +28,19 @@ import {
   mapNotificationDoc,
   mapOpeningDoc,
   mapStaffProfileDoc,
+  mapStoreDoc,
   mapTakeawayKioskDoc,
   normalizeStaffScheduleEntries,
   purgeLegacyBrowserCaches,
   sortAssignmentsList,
+  sortAuditLogsList,
   sortDayOffsList,
   sortKioskAttendancesList,
   sortKioskFeedbacksList,
   sortKioskShiftsList,
   sortNotificationsList,
   sortOpeningsList,
+  sortStoresList,
   sortTakeawayKiosksList,
   type RawPrivateInfo,
   type RawStaffProfile,
@@ -51,19 +55,34 @@ import {
 import {
   assertValidId,
   boundTeamUids,
+  canAccessConfigTabRole,
+  canAccessUsersTabRole,
+  canApproveGoogleLinkRole,
+  canCreateStaffRole,
+  canEditGoOpeningRole,
+  canEditSchedulePermissionRole,
+  canManagerManageStaff,
   clampCoord,
   clampRadiusMeters,
   clampString,
   isChainOperatorRole,
+  normalizeStoreNameKey,
+  normalizeUnitType,
   normalizeUserRole,
+  resolveAllowedWorkspaces,
   resolveCanGoOpening,
   resolveCanScheduleOpenings,
   resolveDayOffTeamUids,
+  resolveDefaultWorkspace,
+  resolveEffectiveAssignedKioskIds,
   resolveUserAccessSyncPlan,
+  sanitizeAllowedWorkspaces,
   sanitizeId,
   sanitizeKioskIds,
   sanitizeSafeHttpUrl,
   sanitizeShiftTemplates,
+  sanitizeStoreIds,
+  unitTypeLabel,
   VALID_CONFIRMATIONS,
   VALID_FEEDBACK_CATEGORIES,
   VALID_FEEDBACK_PRIORITIES,
@@ -77,9 +96,12 @@ import {
 } from '../lib/firestoreValidation';
 import { getOrCreatePushDeviceId } from '../lib/pushDevice';
 import type {
+  AppModuleId,
   AppNotification,
   AppStateSnapshot,
   Assignment,
+  AuditLogActionType,
+  AuditLogEntry,
   BackupPayload,
   ConfirmationStatus,
   JoinRequestItem,
@@ -104,6 +126,9 @@ import type {
   StaffDayOffUpdateInput,
   TakeawayKiosk,
   TakeawayKioskPayloadInput,
+  TakeawayStore,
+  TakeawayStorePayloadInput,
+  UnitType,
   UserProfile,
   UserRole,
   WorkSession,
@@ -160,12 +185,19 @@ export type AuthGateState =
 const DEFAULT_CAPABILITIES: SessionCapabilities = {
   isActive: false,
   role: 'staff',
+  allowedWorkspaces: ['opening'],
+  defaultWorkspace: 'opening',
+  canAccessConfigTab: false,
   canManageSchedule: false,
   canScheduleOpenings: false,
   canManageTakeawayChain: false,
   canManageAssignedKiosks: false,
+  assignedStoreIds: [],
   assignedKioskIds: [],
   canManageUsers: false,
+  canCreateStaff: false,
+  canApproveGoogleLink: false,
+  canEditGoOpening: false,
   isBootstrapSession: false,
   staffId: null,
 };
@@ -188,7 +220,10 @@ export function useRealtimeSync() {
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [dayOffs, setDayOffs] = useState<StaffDayOff[]>([]);
   const [joinRequests, setJoinRequests] = useState<JoinRequestItem[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
 
+  const [stores, setStores] = useState<TakeawayStore[]>([]);
+  const [storesLoaded, setStoresLoaded] = useState<boolean>(false);
   const [takeawayKiosks, setTakeawayKiosks] = useState<TakeawayKiosk[]>([]);
   const [kioskShifts, setKioskShifts] = useState<KioskShift[]>([]);
   const [kioskAttendances, setKioskAttendances] = useState<KioskAttendance[]>([]);
@@ -264,40 +299,60 @@ export function useRealtimeSync() {
     const canViewRoles =
       sessionCapabilities.canManageSchedule || sessionCapabilities.canManageAssignedKiosks;
     return staffProfilesRaw
-      .map((p) => ({
-        id: p.id,
-        internalName: p.internalName,
-        username: p.username,
-        role: canViewRoles
-          ? p.role
-          : p.id === myStaffId
-          ? sessionCapabilities.role
-          : ('staff' as UserRole),
-        canScheduleOpenings: sessionCapabilities.canManageSchedule ? p.canScheduleOpenings : false,
-        canGoOpening: p.canGoOpening !== false,
-        assignedKioskIds:
-          sessionCapabilities.canManageSchedule || p.id === myStaffId ? p.assignedKioskIds : [],
-        phone: '',
-        department: p.department,
-        isActive: p.isActive,
-        createdAt: p.createdAt,
-      }))
+      .map((p) => {
+        const allowedWorkspaces = resolveAllowedWorkspaces(p.allowedWorkspaces);
+        const defaultWorkspace = resolveDefaultWorkspace(p.defaultWorkspace, allowedWorkspaces);
+        return {
+          id: p.id,
+          internalName: p.internalName,
+          username: p.username,
+          role: canViewRoles
+            ? p.role
+            : p.id === myStaffId
+            ? sessionCapabilities.role
+            : ('staff' as UserRole),
+          canScheduleOpenings: sessionCapabilities.canManageSchedule ? p.canScheduleOpenings : false,
+          canGoOpening: p.canGoOpening !== false,
+          allowedWorkspaces:
+            sessionCapabilities.canManageUsers || p.id === myStaffId
+              ? allowedWorkspaces
+              : (['opening'] as AppModuleId[]),
+          defaultWorkspace:
+            sessionCapabilities.canManageUsers || p.id === myStaffId ? defaultWorkspace : 'opening',
+          assignedStoreIds:
+            sessionCapabilities.canManageSchedule || p.id === myStaffId ? p.assignedStoreIds : [],
+          assignedKioskIds:
+            sessionCapabilities.canManageSchedule || p.id === myStaffId ? p.assignedKioskIds : [],
+          phone: '',
+          storeId: p.storeId || '',
+          department: p.department,
+          isActive: p.isActive,
+          createdByUid: p.createdByUid || '',
+          createdAt: p.createdAt,
+        };
+      })
       .sort((a, b) => a.internalName.localeCompare(b.internalName));
   }, [
     staffProfilesRaw,
     sessionCapabilities.canManageSchedule,
     sessionCapabilities.canManageAssignedKiosks,
+    sessionCapabilities.canManageUsers,
     sessionCapabilities.role,
     myStaffId,
   ]);
 
   const adminUsers: UserProfile[] = useMemo(() => {
-    if (!sessionCapabilities.canManageUsers || !adminDirectoryActive) {
+    const canOpenTab =
+      sessionCapabilities.canCreateStaff || canAccessUsersTabRole(sessionCapabilities.role);
+    if (!canOpenTab || !adminDirectoryActive) {
       return [];
     }
+    const canViewPrivate = Boolean(sessionCapabilities.canApproveGoogleLink);
     return staffProfilesRaw
       .map((p) => {
-        const priv = staffPrivateMap[p.id];
+        const priv = canViewPrivate ? staffPrivateMap[p.id] : undefined;
+        const allowedWorkspaces = resolveAllowedWorkspaces(p.allowedWorkspaces);
+        const defaultWorkspace = resolveDefaultWorkspace(p.defaultWorkspace, allowedWorkspaces);
         return {
           id: p.id,
           internalName: p.internalName,
@@ -305,23 +360,37 @@ export function useRealtimeSync() {
           role: p.role,
           canScheduleOpenings: p.canScheduleOpenings,
           canGoOpening: p.canGoOpening !== false,
+          allowedWorkspaces,
+          defaultWorkspace,
+          assignedStoreIds: p.assignedStoreIds,
           assignedKioskIds: p.assignedKioskIds,
-          phone: priv?.phone || '',
+          phone: canViewPrivate ? priv?.phone || '' : '',
+          storeId: p.storeId || '',
           department: p.department,
           isActive: p.isActive,
+          createdByUid: p.createdByUid || '',
           createdAt: p.createdAt,
           linkedUid: p.linkedUid || '',
-          linkedEmail: priv?.email || '',
+          linkedEmail: canViewPrivate ? priv?.email || '' : '',
         };
       })
       .sort((a, b) => a.role.localeCompare(b.role) || a.internalName.localeCompare(b.internalName));
-  }, [sessionCapabilities.canManageUsers, adminDirectoryActive, staffProfilesRaw, staffPrivateMap]);
+  }, [
+    sessionCapabilities.canCreateStaff,
+    sessionCapabilities.role,
+    sessionCapabilities.canApproveGoogleLink,
+    adminDirectoryActive,
+    staffProfilesRaw,
+    staffPrivateMap,
+  ]);
 
   const currentUser: UserProfile | null = useMemo(() => {
     if (!firebaseUser || authGateState !== 'ready' || !myStaffId) return null;
     const matchedRaw =
       staffProfilesRaw.find((p) => p.id === myStaffId) ||
       staffProfilesRaw.find((p) => p.linkedUid === firebaseUser.uid);
+    const activeAllowed = resolveAllowedWorkspaces(sessionCapabilities.allowedWorkspaces);
+    const activeDefault = resolveDefaultWorkspace(sessionCapabilities.defaultWorkspace, activeAllowed);
     if (matchedRaw) {
       return {
         id: matchedRaw.id,
@@ -330,10 +399,16 @@ export function useRealtimeSync() {
         role: sessionCapabilities.role,
         canScheduleOpenings: sessionCapabilities.canScheduleOpenings,
         canGoOpening: matchedRaw.canGoOpening !== false,
+        allowedWorkspaces: activeAllowed,
+        defaultWorkspace: activeDefault,
+        assignedStoreIds: sessionCapabilities.assignedStoreIds ?? matchedRaw.assignedStoreIds,
         assignedKioskIds: sessionCapabilities.assignedKioskIds,
         phone: '',
+        storeId: matchedRaw.storeId || '',
         department: matchedRaw.department,
         isActive: matchedRaw.isActive,
+        createdByUid: matchedRaw.createdByUid || '',
+        linkedUid: matchedRaw.linkedUid || firebaseUser.uid,
         createdAt: matchedRaw.createdAt,
       };
     }
@@ -345,10 +420,15 @@ export function useRealtimeSync() {
         role: 'admin',
         canScheduleOpenings: true,
         canGoOpening: true,
+        allowedWorkspaces: activeAllowed,
+        defaultWorkspace: activeDefault,
+        assignedStoreIds: [],
         assignedKioskIds: [],
         phone: '',
+        storeId: '',
         department: 'Ban Điều hành',
         isActive: true,
+        linkedUid: firebaseUser.uid,
         createdAt: new Date().toISOString(),
       };
     }
@@ -361,6 +441,9 @@ export function useRealtimeSync() {
     sessionCapabilities.isBootstrapSession,
     sessionCapabilities.role,
     sessionCapabilities.canScheduleOpenings,
+    sessionCapabilities.allowedWorkspaces,
+    sessionCapabilities.defaultWorkspace,
+    sessionCapabilities.assignedStoreIds,
     sessionCapabilities.assignedKioskIds,
   ]);
 
@@ -483,6 +566,12 @@ export function useRealtimeSync() {
         existingProfilesSnap.docs.find((d) => d.data().role === 'admin') ||
         existingProfilesSnap.docs[0];
       const staffId = matched.id;
+      const matchedData = matched.data();
+      const matchedAllowedWorkspaces = resolveAllowedWorkspaces(matchedData.allowedWorkspaces);
+      const matchedDefaultWorkspace = resolveDefaultWorkspace(
+        matchedData.defaultWorkspace,
+        matchedAllowedWorkspaces
+      );
 
       const memberDoc = await getDoc(doc(db, 'members', uid));
       if (!memberDoc.exists()) {
@@ -490,16 +579,18 @@ export function useRealtimeSync() {
           uid,
           staffId,
           role: 'admin',
+          allowedWorkspaces: matchedAllowedWorkspaces,
+          defaultWorkspace: matchedDefaultWorkspace,
           isActive: true,
           inviteId: '',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       }
-      if (matched.data().linkedUid !== uid) {
+      if (matchedData.linkedUid !== uid) {
         await updateDoc(doc(db, 'staffProfiles', staffId), {
           linkedUid: uid,
-          teamUids: boundTeamUids([...(matched.data().teamUids || []), uid]),
+          teamUids: boundTeamUids([...(matchedData.teamUids || []), uid]),
           updatedAt: serverTimestamp(),
         });
         await setDoc(
@@ -564,6 +655,8 @@ export function useRealtimeSync() {
       for (const u of legacyUsers) {
         const staffId = sanitizeId(u.id, 'usr');
         const isPrimary = staffId === primaryAdmin.id;
+        const allowedWorkspaces = resolveAllowedWorkspaces(u.allowedWorkspaces);
+        const defaultWorkspace = resolveDefaultWorkspace(u.defaultWorkspace, allowedWorkspaces);
         ops1.push((batch) => {
           const role = normalizeUserRole(u.role);
           batch.set(doc(db, 'staffProfiles', staffId), {
@@ -573,6 +666,8 @@ export function useRealtimeSync() {
             role,
             canScheduleOpenings: resolveCanScheduleOpenings(role, u.canScheduleOpenings),
             canGoOpening: resolveCanGoOpening(u.canGoOpening),
+            allowedWorkspaces,
+            defaultWorkspace,
             assignedKioskIds: role === 'store_manager' ? sanitizeKioskIds(u.assignedKioskIds) : [],
             department: clampString(u.department, 120),
             isActive: Boolean(u.isActive),
@@ -592,11 +687,15 @@ export function useRealtimeSync() {
           });
         });
       }
+      const primaryAllowed = resolveAllowedWorkspaces(primaryAdmin.allowedWorkspaces);
+      const primaryDefault = resolveDefaultWorkspace(primaryAdmin.defaultWorkspace, primaryAllowed);
       ops1.push((batch) => {
         batch.set(doc(db, 'members', uid), {
           uid,
           staffId: sanitizeId(primaryAdmin.id, 'usr'),
           role: 'admin',
+          allowedWorkspaces: primaryAllowed,
+          defaultWorkspace: primaryDefault,
           isActive: true,
           inviteId: '',
           createdAt: serverTimestamp(),
@@ -732,6 +831,9 @@ export function useRealtimeSync() {
         setNotifications([]);
         setDayOffs([]);
         setJoinRequests([]);
+        setAuditLogs([]);
+        setStores([]);
+        setStoresLoaded(false);
         setTakeawayKiosks([]);
         setKioskShifts([]);
         setKioskAttendances([]);
@@ -764,17 +866,29 @@ export function useRealtimeSync() {
           memberData && typeof memberData.staffId === 'string' && memberData.staffId.trim()
             ? memberData.staffId.trim()
             : null;
+        const allowedWorkspaces = resolveAllowedWorkspaces(memberData?.allowedWorkspaces);
+        const defaultWorkspace = resolveDefaultWorkspace(
+          memberData?.defaultWorkspace,
+          allowedWorkspaces
+        );
 
         if (adminSnap?.exists()) {
           return {
             isActive: true,
             role: 'admin',
+            allowedWorkspaces,
+            defaultWorkspace,
+            canAccessConfigTab: true,
             canManageSchedule: true,
             canScheduleOpenings: true,
             canManageTakeawayChain: true,
             canManageAssignedKiosks: true,
+            assignedStoreIds: [],
             assignedKioskIds: [],
             canManageUsers: true,
+            canCreateStaff: true,
+            canApproveGoogleLink: true,
+            canEditGoOpening: true,
             isBootstrapSession: true,
             staffId,
           };
@@ -783,12 +897,20 @@ export function useRealtimeSync() {
         if (memberData) {
           const isActive = memberData.isActive === true;
           const role = normalizeUserRole(memberData.role as LegacyUserRole);
+          const assignedStoreIds =
+            isActive && role === 'store_manager' ? sanitizeStoreIds(memberData.assignedStoreIds) : [];
           const assignedKioskIds =
             isActive && role === 'store_manager' ? sanitizeKioskIds(memberData.assignedKioskIds) : [];
           const canManageChain = isActive && isChainOperatorRole(role);
+          const canCreateStaff = isActive && canCreateStaffRole(role);
+          const canApproveGoogleLink = isActive && canApproveGoogleLinkRole(role);
+          const canEditGoOpening = isActive && canEditGoOpeningRole(role);
           return {
             isActive,
             role,
+            allowedWorkspaces,
+            defaultWorkspace,
+            canAccessConfigTab: isActive && canAccessConfigTabRole(role),
             canManageSchedule: canManageChain,
             canScheduleOpenings: Boolean(
               isActive && resolveCanScheduleOpenings(role, memberData.canScheduleOpenings)
@@ -796,9 +918,17 @@ export function useRealtimeSync() {
             canManageTakeawayChain: canManageChain,
             canManageAssignedKiosks:
               canManageChain ||
-              Boolean(isActive && role === 'store_manager' && assignedKioskIds.length > 0),
+              Boolean(
+                isActive &&
+                  role === 'store_manager' &&
+                  (assignedKioskIds.length > 0 || assignedStoreIds.length > 0)
+              ),
+            assignedStoreIds,
             assignedKioskIds,
             canManageUsers: Boolean(isActive && role === 'admin'),
+            canCreateStaff,
+            canApproveGoogleLink,
+            canEditGoOpening,
             isBootstrapSession: false,
             staffId,
           };
@@ -814,12 +944,19 @@ export function useRealtimeSync() {
           return {
             isActive: true,
             role: 'admin',
+            allowedWorkspaces: ['opening'],
+            defaultWorkspace: 'opening',
+            canAccessConfigTab: true,
             canManageSchedule: true,
             canScheduleOpenings: true,
             canManageTakeawayChain: true,
             canManageAssignedKiosks: true,
+            assignedStoreIds: [],
             assignedKioskIds: [],
             canManageUsers: true,
+            canCreateStaff: true,
+            canApproveGoogleLink: true,
+            canEditGoOpening: true,
             isBootstrapSession: true,
             staffId,
           };
@@ -837,11 +974,29 @@ export function useRealtimeSync() {
           const contentType = (resp.headers.get('content-type') || '').toLowerCase();
           if (resp.ok && contentType.includes('application/json')) {
             const serverCaps = (await resp.json()) as Partial<SessionCapabilities>;
+            const isActive = Boolean(serverCaps.isActive);
             const role = normalizeUserRole(serverCaps.role);
-            const assignedKioskIds = sanitizeKioskIds(serverCaps.assignedKioskIds);
+            const allowedWorkspaces = resolveAllowedWorkspaces(serverCaps.allowedWorkspaces);
+            const defaultWorkspace = resolveDefaultWorkspace(
+              serverCaps.defaultWorkspace,
+              allowedWorkspaces
+            );
+            const assignedStoreIds =
+              isActive && role === 'store_manager'
+                ? sanitizeStoreIds(serverCaps.assignedStoreIds)
+                : [];
+            const assignedKioskIds =
+              isActive && role === 'store_manager'
+                ? sanitizeKioskIds(serverCaps.assignedKioskIds)
+                : [];
             return {
-              isActive: Boolean(serverCaps.isActive),
+              isActive,
               role,
+              allowedWorkspaces,
+              defaultWorkspace,
+              canAccessConfigTab: Boolean(
+                serverCaps.canAccessConfigTab ?? (isActive && canAccessConfigTabRole(role))
+              ),
               canManageSchedule: Boolean(serverCaps.canManageSchedule),
               canScheduleOpenings: Boolean(serverCaps.canScheduleOpenings),
               canManageTakeawayChain: Boolean(
@@ -850,10 +1005,21 @@ export function useRealtimeSync() {
               canManageAssignedKiosks: Boolean(
                 serverCaps.canManageAssignedKiosks ??
                   serverCaps.canManageSchedule ??
-                  (role === 'store_manager' && assignedKioskIds.length > 0)
+                  (role === 'store_manager' &&
+                    (assignedKioskIds.length > 0 || assignedStoreIds.length > 0))
               ),
+              assignedStoreIds,
               assignedKioskIds,
               canManageUsers: Boolean(serverCaps.canManageUsers),
+              canCreateStaff: Boolean(
+                serverCaps.canCreateStaff ?? (isActive && canCreateStaffRole(role))
+              ),
+              canApproveGoogleLink: Boolean(
+                serverCaps.canApproveGoogleLink ?? (isActive && canApproveGoogleLinkRole(role))
+              ),
+              canEditGoOpening: Boolean(
+                serverCaps.canEditGoOpening ?? (isActive && canEditGoOpeningRole(role))
+              ),
               isBootstrapSession: Boolean(serverCaps.isBootstrapSession),
               staffId: serverCaps.staffId ?? null,
             };
@@ -873,16 +1039,32 @@ export function useRealtimeSync() {
 
         if (caps.isBootstrapSession) {
           const staffId = await runInitialLegacyMigration(user);
+          const freshMember = await getDoc(doc(db, 'members', user.uid)).catch(() => null);
+          const freshMemberData = freshMember?.exists() ? freshMember.data() : null;
+          const bootAllowed = freshMemberData
+            ? resolveAllowedWorkspaces(freshMemberData.allowedWorkspaces)
+            : resolveAllowedWorkspaces(caps.allowedWorkspaces);
+          const bootDefault = resolveDefaultWorkspace(
+            freshMemberData?.defaultWorkspace ?? caps.defaultWorkspace,
+            bootAllowed
+          );
           const nextCaps: SessionCapabilities = {
             ...caps,
             isActive: true,
             role: 'admin',
+            allowedWorkspaces: bootAllowed,
+            defaultWorkspace: bootDefault,
+            canAccessConfigTab: true,
             canManageSchedule: true,
             canScheduleOpenings: true,
             canManageTakeawayChain: true,
             canManageAssignedKiosks: true,
+            assignedStoreIds: [],
             assignedKioskIds: [],
             canManageUsers: true,
+            canCreateStaff: true,
+            canApproveGoogleLink: true,
+            canEditGoOpening: true,
             staffId,
           };
           setSessionCapabilities(nextCaps);
@@ -907,14 +1089,24 @@ export function useRealtimeSync() {
               inviteRole,
               inviteData.canScheduleOpenings
             );
+            const inviteAssignedStoreIds =
+              inviteRole === 'store_manager' ? sanitizeStoreIds(inviteData.assignedStoreIds) : [];
             const inviteAssignedKioskIds =
               inviteRole === 'store_manager' ? sanitizeKioskIds(inviteData.assignedKioskIds) : [];
+            const inviteAllowedWorkspaces = resolveAllowedWorkspaces(inviteData.allowedWorkspaces);
+            const inviteDefaultWorkspace = resolveDefaultWorkspace(
+              inviteData.defaultWorkspace,
+              inviteAllowedWorkspaces
+            );
             await setDoc(doc(db, 'members', user.uid), {
               uid: user.uid,
               staffId: targetStaffId,
               role: inviteRole,
               canScheduleOpenings: inviteCanSchedule,
+              assignedStoreIds: inviteAssignedStoreIds,
               assignedKioskIds: inviteAssignedKioskIds,
+              allowedWorkspaces: inviteAllowedWorkspaces,
+              defaultWorkspace: inviteDefaultWorkspace,
               isActive: true,
               inviteId: inviteDoc.id,
               createdAt: serverTimestamp(),
@@ -1037,6 +1229,7 @@ export function useRealtimeSync() {
       setWsConnected(false);
       setOpeningsLoaded(false);
       setAssignmentsLoaded(false);
+      setStoresLoaded(false);
       return;
     }
 
@@ -1374,223 +1567,320 @@ export function useRealtimeSync() {
       }
     );
 
-    // Takeaway Kiosks, Shifts, Attendances & Feedbacks listeners scoped by role
+    // Takeaway Stores, Kiosks, Shifts, Attendances & Feedbacks listeners scoped by role & module permission
     const isChainTakeaway = sessionCapabilities.canManageTakeawayChain;
     const isStoreMgr = sessionCapabilities.role === 'store_manager';
+    const shouldSyncTakeaway = Boolean(
+      sessionCapabilities.canManageUsers ||
+        resolveAllowedWorkspaces(sessionCapabilities.allowedWorkspaces).includes('takeaway')
+    );
 
-    const kiosksQuery = isChainTakeaway
-      ? collection(db, 'takeawayKiosks')
-      : isStoreMgr
-      ? query(collection(db, 'takeawayKiosks'), where('managerUids', 'array-contains', uid))
-      : query(collection(db, 'takeawayKiosks'), where('viewerUids', 'array-contains', uid));
+    const storesQuery = isChainTakeaway
+      ? collection(db, 'stores')
+      : query(collection(db, 'stores'), where('teamUids', 'array-contains', uid));
 
-    const unsubKiosks = onSnapshot(
-      kiosksQuery,
+    const unsubStores = onSnapshot(
+      storesQuery,
       (snap) => {
-        setTakeawayKiosks(sortTakeawayKiosksList(snap.docs.map(mapTakeawayKioskDoc)));
+        setStores(sortStoresList(snap.docs.map(mapStoreDoc)));
+        setStoresLoaded(true);
       },
-      (err) => {
-        try {
-          handleFirestoreError(err, OperationType.LIST, 'takeawayKiosks');
-        } catch (wrapped) {
-          setFatalError(wrapped as Error);
-        }
+      () => {
+        // Keep ready state resilient if stores index/permission lags transiently
+        setStoresLoaded(true);
       }
     );
 
-    const mgrShiftsMap = new Map<string, KioskShift>();
-    const ownShiftsMap = new Map<string, KioskShift>();
-    const emitKioskShifts = () => {
-      const merged = new Map<string, KioskShift>(ownShiftsMap);
-      for (const [id, shift] of mgrShiftsMap.entries()) merged.set(id, shift);
-      setKioskShifts(sortKioskShiftsList(Array.from(merged.values())));
-    };
+    let unsubKiosks = () => {};
+    let unsubKioskShiftsPrimary = () => {};
+    let unsubKioskShiftsOwn = () => {};
+    let unsubKioskAttendancesPrimary = () => {};
+    let unsubKioskAttendancesOwn = () => {};
+    let unsubKioskFeedbacksPrimary = () => {};
+    let unsubKioskFeedbacksOwn = () => {};
 
-    const primaryShiftsQuery = isChainTakeaway
-      ? collection(db, 'kioskShifts')
-      : isStoreMgr
-      ? query(collection(db, 'kioskShifts'), where('managerUids', 'array-contains', uid))
-      : query(collection(db, 'kioskShifts'), where('userId', '==', myStaffId));
+    if (!shouldSyncTakeaway) {
+      setTakeawayKiosks([]);
+      setKioskShifts([]);
+      setKioskAttendances([]);
+      setKioskFeedbacks([]);
+    } else {
+      const kiosksQuery = isChainTakeaway
+        ? collection(db, 'takeawayKiosks')
+        : isStoreMgr
+        ? query(collection(db, 'takeawayKiosks'), where('managerUids', 'array-contains', uid))
+        : query(collection(db, 'takeawayKiosks'), where('viewerUids', 'array-contains', uid));
 
-    const unsubKioskShiftsPrimary = onSnapshot(
-      primaryShiftsQuery,
-      (snap) => {
-        mgrShiftsMap.clear();
-        for (const d of snap.docs) mgrShiftsMap.set(d.id, mapKioskShiftDoc(d));
-        emitKioskShifts();
-      },
-      (err) => {
-        try {
-          handleFirestoreError(err, OperationType.LIST, 'kioskShifts');
-        } catch (wrapped) {
-          setFatalError(wrapped as Error);
-        }
-      }
-    );
-
-    const unsubKioskShiftsOwn = isStoreMgr
-      ? onSnapshot(
-          query(collection(db, 'kioskShifts'), where('userId', '==', myStaffId)),
-          (snap) => {
-            ownShiftsMap.clear();
-            for (const d of snap.docs) ownShiftsMap.set(d.id, mapKioskShiftDoc(d));
-            emitKioskShifts();
-          },
-          () => {}
-        )
-      : () => {};
-
-    const mgrAttMap = new Map<string, KioskAttendance>();
-    const ownAttMap = new Map<string, KioskAttendance>();
-    const emitKioskAttendances = () => {
-      const merged = new Map<string, KioskAttendance>(ownAttMap);
-      for (const [id, att] of mgrAttMap.entries()) merged.set(id, att);
-      setKioskAttendances(sortKioskAttendancesList(Array.from(merged.values())));
-    };
-
-    const primaryAttQuery = isChainTakeaway
-      ? collection(db, 'kioskAttendances')
-      : isStoreMgr
-      ? query(collection(db, 'kioskAttendances'), where('managerUids', 'array-contains', uid))
-      : query(collection(db, 'kioskAttendances'), where('userId', '==', myStaffId));
-
-    const unsubKioskAttendancesPrimary = onSnapshot(
-      primaryAttQuery,
-      (snap) => {
-        mgrAttMap.clear();
-        for (const d of snap.docs) mgrAttMap.set(d.id, mapKioskAttendanceDoc(d));
-        emitKioskAttendances();
-      },
-      (err) => {
-        try {
-          handleFirestoreError(err, OperationType.LIST, 'kioskAttendances');
-        } catch (wrapped) {
-          setFatalError(wrapped as Error);
-        }
-      }
-    );
-
-    const unsubKioskAttendancesOwn = isStoreMgr
-      ? onSnapshot(
-          query(collection(db, 'kioskAttendances'), where('userId', '==', myStaffId)),
-          (snap) => {
-            ownAttMap.clear();
-            for (const d of snap.docs) ownAttMap.set(d.id, mapKioskAttendanceDoc(d));
-            emitKioskAttendances();
-          },
-          () => {}
-        )
-      : () => {};
-
-    const mgrFbMap = new Map<string, KioskFeedback>();
-    const ownFbMap = new Map<string, KioskFeedback>();
-    const emitKioskFeedbacks = () => {
-      const merged = new Map<string, KioskFeedback>(ownFbMap);
-      for (const [id, fb] of mgrFbMap.entries()) merged.set(id, fb);
-      setKioskFeedbacks(sortKioskFeedbacksList(Array.from(merged.values())));
-    };
-
-    const primaryFbQuery = isChainTakeaway
-      ? collection(db, 'kioskFeedbacks')
-      : isStoreMgr
-      ? query(collection(db, 'kioskFeedbacks'), where('managerUids', 'array-contains', uid))
-      : query(collection(db, 'kioskFeedbacks'), where('userId', '==', myStaffId));
-
-    const unsubKioskFeedbacksPrimary = onSnapshot(
-      primaryFbQuery,
-      (snap) => {
-        mgrFbMap.clear();
-        for (const d of snap.docs) mgrFbMap.set(d.id, mapKioskFeedbackDoc(d));
-        emitKioskFeedbacks();
-      },
-      (err) => {
-        try {
-          handleFirestoreError(err, OperationType.LIST, 'kioskFeedbacks');
-        } catch (wrapped) {
-          setFatalError(wrapped as Error);
-        }
-      }
-    );
-
-    const unsubKioskFeedbacksOwn = isStoreMgr
-      ? onSnapshot(
-          query(collection(db, 'kioskFeedbacks'), where('userId', '==', myStaffId)),
-          (snap) => {
-            ownFbMap.clear();
-            for (const d of snap.docs) ownFbMap.set(d.id, mapKioskFeedbackDoc(d));
-            emitKioskFeedbacks();
-          },
-          () => {}
-        )
-      : () => {};
-
-    // Live members/{uid} listener so Admin role/active/assignedKioskIds changes apply immediately
-    const unsubMember = sessionCapabilities.isBootstrapSession
-      ? () => {}
-      : onSnapshot(
-          doc(db, 'members', uid),
-          (memberDoc) => {
-            if (!memberDoc.exists()) return;
-            const data = memberDoc.data();
-            const nextIsActive = data.isActive === true;
-            const nextRole = normalizeUserRole(data.role as LegacyUserRole);
-            const nextStaffId = String(data.staffId || '');
-            const nextAssignedKiosks =
-              nextIsActive && nextRole === 'store_manager'
-                ? sanitizeKioskIds(data.assignedKioskIds)
-                : [];
-            const nextCanManageSchedule = nextIsActive && isChainOperatorRole(nextRole);
-            const nextCanScheduleOpenings =
-              nextIsActive && resolveCanScheduleOpenings(nextRole, data.canScheduleOpenings);
-            const nextCanManageTakeawayChain = nextCanManageSchedule;
-            const nextCanManageAssignedKiosks =
-              nextCanManageTakeawayChain ||
-              Boolean(nextIsActive && nextRole === 'store_manager' && nextAssignedKiosks.length > 0);
-            const nextCanManageUsers = nextIsActive && nextRole === 'admin';
-
-            if (!nextIsActive) {
-              setSessionCapabilities(DEFAULT_CAPABILITIES);
-              setAdminDirectoryActive(false);
-              setAuthGateState('inactive');
-              void apiFetch('/api/auth/session-context?refresh=1').catch(() => {});
-              return;
-            }
-
-            const kiosksSig = nextAssignedKiosks.join(',');
-            const prevKiosksSig = sessionCapabilities.assignedKioskIds.join(',');
-
-            if (
-              nextRole !== sessionCapabilities.role ||
-              nextCanManageSchedule !== sessionCapabilities.canManageSchedule ||
-              nextCanScheduleOpenings !== sessionCapabilities.canScheduleOpenings ||
-              nextCanManageTakeawayChain !== sessionCapabilities.canManageTakeawayChain ||
-              nextCanManageAssignedKiosks !== sessionCapabilities.canManageAssignedKiosks ||
-              nextCanManageUsers !== sessionCapabilities.canManageUsers ||
-              kiosksSig !== prevKiosksSig ||
-              (nextStaffId && nextStaffId !== myStaffId)
-            ) {
-              setSessionCapabilities((prev) => ({
-                ...prev,
-                isActive: true,
-                role: nextRole,
-                canManageSchedule: nextCanManageSchedule,
-                canScheduleOpenings: nextCanScheduleOpenings,
-                canManageTakeawayChain: nextCanManageTakeawayChain,
-                canManageAssignedKiosks: nextCanManageAssignedKiosks,
-                assignedKioskIds: nextAssignedKiosks,
-                canManageUsers: nextCanManageUsers,
-                staffId: nextStaffId || prev.staffId,
-              }));
-              if (nextStaffId && nextStaffId !== myStaffId) {
-                setMyStaffId(nextStaffId);
-              }
-              void apiFetch('/api/auth/session-context?refresh=1').catch(() => {});
-            }
-          },
-          () => {
-            // Ignore transient member listener errors
+      unsubKiosks = onSnapshot(
+        kiosksQuery,
+        (snap) => {
+          setTakeawayKiosks(sortTakeawayKiosksList(snap.docs.map(mapTakeawayKioskDoc)));
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.LIST, 'takeawayKiosks');
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
           }
+        }
+      );
+
+      const mgrShiftsMap = new Map<string, KioskShift>();
+      const ownShiftsMap = new Map<string, KioskShift>();
+      const emitKioskShifts = () => {
+        const merged = new Map<string, KioskShift>(ownShiftsMap);
+        for (const [id, shift] of mgrShiftsMap.entries()) merged.set(id, shift);
+        setKioskShifts(sortKioskShiftsList(Array.from(merged.values())));
+      };
+
+      const primaryShiftsQuery = isChainTakeaway
+        ? collection(db, 'kioskShifts')
+        : isStoreMgr
+        ? query(collection(db, 'kioskShifts'), where('managerUids', 'array-contains', uid))
+        : query(collection(db, 'kioskShifts'), where('userId', '==', myStaffId));
+
+      unsubKioskShiftsPrimary = onSnapshot(
+        primaryShiftsQuery,
+        (snap) => {
+          mgrShiftsMap.clear();
+          for (const d of snap.docs) mgrShiftsMap.set(d.id, mapKioskShiftDoc(d));
+          emitKioskShifts();
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.LIST, 'kioskShifts');
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
+          }
+        }
+      );
+
+      unsubKioskShiftsOwn = isStoreMgr
+        ? onSnapshot(
+            query(collection(db, 'kioskShifts'), where('userId', '==', myStaffId)),
+            (snap) => {
+              ownShiftsMap.clear();
+              for (const d of snap.docs) ownShiftsMap.set(d.id, mapKioskShiftDoc(d));
+              emitKioskShifts();
+            },
+            () => {}
+          )
+        : () => {};
+
+      const mgrAttMap = new Map<string, KioskAttendance>();
+      const ownAttMap = new Map<string, KioskAttendance>();
+      const emitKioskAttendances = () => {
+        const merged = new Map<string, KioskAttendance>(ownAttMap);
+        for (const [id, att] of mgrAttMap.entries()) merged.set(id, att);
+        setKioskAttendances(sortKioskAttendancesList(Array.from(merged.values())));
+      };
+
+      const primaryAttQuery = isChainTakeaway
+        ? collection(db, 'kioskAttendances')
+        : isStoreMgr
+        ? query(collection(db, 'kioskAttendances'), where('managerUids', 'array-contains', uid))
+        : query(collection(db, 'kioskAttendances'), where('userId', '==', myStaffId));
+
+      unsubKioskAttendancesPrimary = onSnapshot(
+        primaryAttQuery,
+        (snap) => {
+          mgrAttMap.clear();
+          for (const d of snap.docs) mgrAttMap.set(d.id, mapKioskAttendanceDoc(d));
+          emitKioskAttendances();
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.LIST, 'kioskAttendances');
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
+          }
+        }
+      );
+
+      unsubKioskAttendancesOwn = isStoreMgr
+        ? onSnapshot(
+            query(collection(db, 'kioskAttendances'), where('userId', '==', myStaffId)),
+            (snap) => {
+              ownAttMap.clear();
+              for (const d of snap.docs) ownAttMap.set(d.id, mapKioskAttendanceDoc(d));
+              emitKioskAttendances();
+            },
+            () => {}
+          )
+        : () => {};
+
+      const mgrFbMap = new Map<string, KioskFeedback>();
+      const ownFbMap = new Map<string, KioskFeedback>();
+      const emitKioskFeedbacks = () => {
+        const merged = new Map<string, KioskFeedback>(ownFbMap);
+        for (const [id, fb] of mgrFbMap.entries()) merged.set(id, fb);
+        setKioskFeedbacks(sortKioskFeedbacksList(Array.from(merged.values())));
+      };
+
+      const primaryFbQuery = isChainTakeaway
+        ? collection(db, 'kioskFeedbacks')
+        : isStoreMgr
+        ? query(collection(db, 'kioskFeedbacks'), where('managerUids', 'array-contains', uid))
+        : query(collection(db, 'kioskFeedbacks'), where('userId', '==', myStaffId));
+
+      unsubKioskFeedbacksPrimary = onSnapshot(
+        primaryFbQuery,
+        (snap) => {
+          mgrFbMap.clear();
+          for (const d of snap.docs) mgrFbMap.set(d.id, mapKioskFeedbackDoc(d));
+          emitKioskFeedbacks();
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.LIST, 'kioskFeedbacks');
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
+          }
+        }
+      );
+
+      unsubKioskFeedbacksOwn = isStoreMgr
+        ? onSnapshot(
+            query(collection(db, 'kioskFeedbacks'), where('userId', '==', myStaffId)),
+            (snap) => {
+              ownFbMap.clear();
+              for (const d of snap.docs) ownFbMap.set(d.id, mapKioskFeedbackDoc(d));
+              emitKioskFeedbacks();
+            },
+            () => {}
+          )
+        : () => {};
+    }
+
+    // Live members/{uid} listener so Admin role/active/modules/defaultWorkspace/assignedStoreIds changes apply immediately
+    const unsubMember = onSnapshot(
+      doc(db, 'members', uid),
+      (memberDoc) => {
+        if (!memberDoc.exists()) return;
+        const data = memberDoc.data();
+        const nextAllowedWorkspaces = resolveAllowedWorkspaces(data.allowedWorkspaces);
+        const nextDefaultWorkspace = resolveDefaultWorkspace(
+          data.defaultWorkspace,
+          nextAllowedWorkspaces
         );
+        const workspacesSig = nextAllowedWorkspaces.join(',');
+        const prevWorkspacesSig = resolveAllowedWorkspaces(
+          sessionCapabilities.allowedWorkspaces
+        ).join(',');
+        const prevDefaultWorkspace = resolveDefaultWorkspace(
+          sessionCapabilities.defaultWorkspace,
+          resolveAllowedWorkspaces(sessionCapabilities.allowedWorkspaces)
+        );
+
+        if (sessionCapabilities.isBootstrapSession) {
+          const nextStaffId = String(data.staffId || '');
+          if (
+            workspacesSig !== prevWorkspacesSig ||
+            nextDefaultWorkspace !== prevDefaultWorkspace ||
+            (nextStaffId && nextStaffId !== myStaffId)
+          ) {
+            setSessionCapabilities((prev) => ({
+              ...prev,
+              allowedWorkspaces: nextAllowedWorkspaces,
+              defaultWorkspace: nextDefaultWorkspace,
+              canAccessConfigTab: true,
+              staffId: nextStaffId || prev.staffId,
+            }));
+            if (nextStaffId && nextStaffId !== myStaffId) {
+              setMyStaffId(nextStaffId);
+            }
+            void apiFetch('/api/auth/session-context?refresh=1').catch(() => {});
+          }
+          return;
+        }
+
+        const nextIsActive = data.isActive === true;
+        const nextRole = normalizeUserRole(data.role as LegacyUserRole);
+        const nextStaffId = String(data.staffId || '');
+        const nextAssignedStores =
+          nextIsActive && nextRole === 'store_manager'
+            ? sanitizeStoreIds(data.assignedStoreIds)
+            : [];
+        const nextAssignedKiosks =
+          nextIsActive && nextRole === 'store_manager'
+            ? sanitizeKioskIds(data.assignedKioskIds)
+            : [];
+        const nextCanAccessConfigTab = nextIsActive && canAccessConfigTabRole(nextRole);
+        const nextCanManageSchedule = nextIsActive && isChainOperatorRole(nextRole);
+        const nextCanScheduleOpenings =
+          nextIsActive && resolveCanScheduleOpenings(nextRole, data.canScheduleOpenings);
+        const nextCanManageTakeawayChain = nextCanManageSchedule;
+        const nextCanManageAssignedKiosks =
+          nextCanManageTakeawayChain ||
+          Boolean(
+            nextIsActive &&
+              nextRole === 'store_manager' &&
+              (nextAssignedKiosks.length > 0 || nextAssignedStores.length > 0)
+          );
+        const nextCanManageUsers = nextIsActive && nextRole === 'admin';
+        const nextCanCreateStaff = nextIsActive && canCreateStaffRole(nextRole);
+        const nextCanApproveGoogleLink = nextIsActive && canApproveGoogleLinkRole(nextRole);
+        const nextCanEditGoOpening = nextIsActive && canEditGoOpeningRole(nextRole);
+
+        if (!nextIsActive) {
+          setSessionCapabilities(DEFAULT_CAPABILITIES);
+          setAdminDirectoryActive(false);
+          setAuthGateState('inactive');
+          void apiFetch('/api/auth/session-context?refresh=1').catch(() => {});
+          return;
+        }
+
+        const storesSig = nextAssignedStores.join(',');
+        const prevStoresSig = (sessionCapabilities.assignedStoreIds || []).join(',');
+        const kiosksSig = nextAssignedKiosks.join(',');
+        const prevKiosksSig = sessionCapabilities.assignedKioskIds.join(',');
+
+        if (
+          nextRole !== sessionCapabilities.role ||
+          workspacesSig !== prevWorkspacesSig ||
+          nextDefaultWorkspace !== prevDefaultWorkspace ||
+          nextCanAccessConfigTab !== sessionCapabilities.canAccessConfigTab ||
+          nextCanManageSchedule !== sessionCapabilities.canManageSchedule ||
+          nextCanScheduleOpenings !== sessionCapabilities.canScheduleOpenings ||
+          nextCanManageTakeawayChain !== sessionCapabilities.canManageTakeawayChain ||
+          nextCanManageAssignedKiosks !== sessionCapabilities.canManageAssignedKiosks ||
+          nextCanManageUsers !== sessionCapabilities.canManageUsers ||
+          nextCanCreateStaff !== sessionCapabilities.canCreateStaff ||
+          nextCanApproveGoogleLink !== sessionCapabilities.canApproveGoogleLink ||
+          nextCanEditGoOpening !== sessionCapabilities.canEditGoOpening ||
+          storesSig !== prevStoresSig ||
+          kiosksSig !== prevKiosksSig ||
+          (nextStaffId && nextStaffId !== myStaffId)
+        ) {
+          setSessionCapabilities((prev) => ({
+            ...prev,
+            isActive: true,
+            role: nextRole,
+            allowedWorkspaces: nextAllowedWorkspaces,
+            defaultWorkspace: nextDefaultWorkspace,
+            canAccessConfigTab: nextCanAccessConfigTab,
+            canManageSchedule: nextCanManageSchedule,
+            canScheduleOpenings: nextCanScheduleOpenings,
+            canManageTakeawayChain: nextCanManageTakeawayChain,
+            canManageAssignedKiosks: nextCanManageAssignedKiosks,
+            assignedStoreIds: nextAssignedStores,
+            assignedKioskIds: nextAssignedKiosks,
+            canManageUsers: nextCanManageUsers,
+            canCreateStaff: nextCanCreateStaff,
+            canApproveGoogleLink: nextCanApproveGoogleLink,
+            canEditGoOpening: nextCanEditGoOpening,
+            staffId: nextStaffId || prev.staffId,
+          }));
+          if (nextStaffId && nextStaffId !== myStaffId) {
+            setMyStaffId(nextStaffId);
+          }
+          void apiFetch('/api/auth/session-context?refresh=1').catch(() => {});
+        }
+      },
+      () => {
+        // Ignore transient member listener errors
+      }
+    );
 
     return () => {
       isDisposed = true;
@@ -1600,6 +1890,7 @@ export function useRealtimeSync() {
       unsubOwnAssignments();
       unsubNotifs();
       unsubDayOffs();
+      unsubStores();
       unsubKiosks();
       unsubKioskShiftsPrimary();
       unsubKioskShiftsOwn();
@@ -1615,12 +1906,19 @@ export function useRealtimeSync() {
     myStaffId,
     sessionCapabilities.isBootstrapSession,
     sessionCapabilities.role,
+    sessionCapabilities.allowedWorkspaces,
+    sessionCapabilities.defaultWorkspace,
+    sessionCapabilities.canAccessConfigTab,
     sessionCapabilities.canManageSchedule,
     sessionCapabilities.canScheduleOpenings,
     sessionCapabilities.canManageTakeawayChain,
     sessionCapabilities.canManageAssignedKiosks,
+    sessionCapabilities.assignedStoreIds,
     sessionCapabilities.assignedKioskIds,
     sessionCapabilities.canManageUsers,
+    sessionCapabilities.canCreateStaff,
+    sessionCapabilities.canApproveGoogleLink,
+    sessionCapabilities.canEditGoOpening,
     pushToast,
     enqueuePopup,
     apiFetch,
@@ -1638,68 +1936,94 @@ export function useRealtimeSync() {
     void apiFetch('/api/reminders/hydrate', { method: 'POST' }).catch(() => {});
   }, [firebaseUser, authGateState, apiFetch]);
 
-  // Lazy-load staffPrivate (emails/phones) & joinRequests ONLY when an authorized Admin opens AdminUsersView
+  // Lazy-load staffPrivate & joinRequests (Admin only) and auditLogs (Admin sees all; scoped managers see own)
   useEffect(() => {
     if (
       !firebaseUser ||
       authGateState !== 'ready' ||
-      !sessionCapabilities.canManageUsers ||
-      !adminDirectoryActive
+      !adminDirectoryActive ||
+      (!sessionCapabilities.canApproveGoogleLink && !sessionCapabilities.canCreateStaff)
     ) {
       setStaffPrivateMap({});
       setJoinRequests([]);
+      setAuditLogs([]);
       return;
     }
 
-    const unsubPrivate = onSnapshot(
-      collection(db, 'staffPrivate'),
-      (snap) => {
-        const map: Record<string, RawPrivateInfo> = {};
-        for (const d of snap.docs) {
-          const data = d.data();
-          map[d.id] = {
-            staffId: d.id,
-            phone: String(data.phone || ''),
-            email: String(data.email || ''),
-            linkedUid: String(data.linkedUid || ''),
-          };
-        }
-        setStaffPrivateMap(map);
-      },
-      (err) => {
-        try {
-          handleFirestoreError(err, OperationType.LIST, 'staffPrivate');
-        } catch (wrapped) {
-          setFatalError(wrapped as Error);
-        }
-      }
-    );
+    let unsubPrivate = () => {};
+    let unsubJoinRequests = () => {};
 
-    const unsubJoinRequests = onSnapshot(
-      collection(db, 'joinRequests'),
-      (snap) => {
-        const reqs = snap.docs.map(mapJoinRequestDoc).filter((r) => r.status === 'pending');
-        setJoinRequests(reqs);
-      },
-      (err) => {
-        try {
-          handleFirestoreError(err, OperationType.LIST, 'joinRequests');
-        } catch (wrapped) {
-          setFatalError(wrapped as Error);
+    if (sessionCapabilities.canApproveGoogleLink) {
+      unsubPrivate = onSnapshot(
+        collection(db, 'staffPrivate'),
+        (snap) => {
+          const map: Record<string, RawPrivateInfo> = {};
+          for (const d of snap.docs) {
+            const data = d.data();
+            map[d.id] = {
+              staffId: d.id,
+              phone: String(data.phone || ''),
+              email: String(data.email || ''),
+              linkedUid: String(data.linkedUid || ''),
+            };
+          }
+          setStaffPrivateMap(map);
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.LIST, 'staffPrivate');
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
+          }
         }
+      );
+
+      unsubJoinRequests = onSnapshot(
+        collection(db, 'joinRequests'),
+        (snap) => {
+          const reqs = snap.docs.map(mapJoinRequestDoc).filter((r) => r.status === 'pending');
+          setJoinRequests(reqs);
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.LIST, 'joinRequests');
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
+          }
+        }
+      );
+    } else {
+      setStaffPrivateMap({});
+      setJoinRequests([]);
+    }
+
+    const auditQuery = sessionCapabilities.canApproveGoogleLink
+      ? collection(db, 'auditLogs')
+      : query(collection(db, 'auditLogs'), where('actorUid', '==', firebaseUser.uid));
+
+    const unsubAuditLogs = onSnapshot(
+      auditQuery,
+      (snap) => {
+        setAuditLogs(sortAuditLogsList(snap.docs.map(mapAuditLogDoc)));
+      },
+      () => {
+        // Keep Configuration tab resilient if index or rules lag transiently
       }
     );
 
     return () => {
       unsubPrivate();
       unsubJoinRequests();
+      unsubAuditLogs();
       setStaffPrivateMap({});
       setJoinRequests([]);
+      setAuditLogs([]);
     };
   }, [
     firebaseUser,
     authGateState,
-    sessionCapabilities.canManageUsers,
+    sessionCapabilities.canApproveGoogleLink,
+    sessionCapabilities.canCreateStaff,
     adminDirectoryActive,
   ]);
 
@@ -1842,12 +2166,101 @@ export function useRealtimeSync() {
     setSessionCapabilities(DEFAULT_CAPABILITIES);
     setStaffPrivateMap({});
     setJoinRequests([]);
+    setAuditLogs([]);
+    setStores([]);
+    setStoresLoaded(false);
     setTakeawayKiosks([]);
     setKioskShifts([]);
     setKioskAttendances([]);
     setKioskFeedbacks([]);
     await signOut(auth);
   }, []);
+
+  const recordAuditLog = useCallback(
+    async (input: {
+      actionType: AuditLogActionType;
+      targetType: 'user' | 'unit' | 'google_request' | 'system';
+      targetId?: string;
+      targetLabel?: string;
+      summary: string;
+    }) => {
+      if (!firebaseUser || !currentUser) return;
+      const logId = `log_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+      const summary = clampString(input.summary, 400);
+      if (!summary) return;
+      try {
+        await setDoc(doc(db, 'auditLogs', logId), {
+          id: logId,
+          actorUid: firebaseUser.uid,
+          actorUserId: clampString(currentUser.id || '', 128),
+          actorName: clampString(
+            currentUser.internalName || firebaseUser.displayName || 'Quản trị',
+            120
+          ),
+          actorRole: normalizeUserRole(currentUser.role),
+          actionType: input.actionType,
+          targetType: input.targetType,
+          targetId: clampString(input.targetId || '', 128),
+          targetLabel: clampString(input.targetLabel || '', 200),
+          summary,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Never block primary admin/manager workflow if audit log write fails transiently
+      }
+    },
+    [firebaseUser, currentUser]
+  );
+
+  const updateSelfDefaultWorkspace = useCallback(
+    async (workspace: AppModuleId) => {
+      if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      const allowed = resolveAllowedWorkspaces(sessionCapabilities.allowedWorkspaces);
+      if (!allowed.includes(workspace)) {
+        throw new Error('Bạn chưa được cấp quyền truy cập phân hệ này.');
+      }
+      try {
+        const ops: Array<(batch: WriteBatch) => void> = [];
+        const memberSnap = await getDoc(doc(db, 'members', firebaseUser.uid)).catch(() => null);
+        if (memberSnap?.exists()) {
+          ops.push((batch) =>
+            batch.update(doc(db, 'members', firebaseUser.uid), {
+              defaultWorkspace: workspace,
+              updatedAt: serverTimestamp(),
+            })
+          );
+        }
+        if (myStaffId) {
+          const staffSnap = await getDoc(doc(db, 'staffProfiles', myStaffId)).catch(() => null);
+          if (staffSnap?.exists()) {
+            ops.push((batch) =>
+              batch.update(doc(db, 'staffProfiles', myStaffId), {
+                defaultWorkspace: workspace,
+                updatedAt: serverTimestamp(),
+              })
+            );
+          }
+        }
+        await commitInChunks(ops);
+        setSessionCapabilities((prev) => ({
+          ...prev,
+          defaultWorkspace: workspace,
+        }));
+        void apiFetch('/api/auth/session-context?refresh=1').catch(() => {});
+        pushToast({
+          title: 'Đã lưu phân hệ mặc định',
+          message:
+            workspace === 'takeaway'
+              ? 'Quầy Takeaway sẽ mở mặc định khi bạn đăng nhập.'
+              : 'Khai Trương sẽ mở mặc định khi bạn đăng nhập.',
+          tone: 'success',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `members/${firebaseUser.uid}/defaultWorkspace`);
+      }
+    },
+    [firebaseUser, currentUser, sessionCapabilities.allowedWorkspaces, myStaffId, apiFetch, pushToast]
+  );
 
   const fetchSnapshot = useCallback(async () => {
     if (!firebaseUser || authGateState !== 'ready' || !myStaffId) return;
@@ -1856,6 +2269,10 @@ export function useRealtimeSync() {
       const canManage = sessionCapabilities.canManageSchedule;
       const isChainTakeaway = sessionCapabilities.canManageTakeawayChain;
       const isStoreMgr = sessionCapabilities.role === 'store_manager';
+      const shouldSyncTakeaway = Boolean(
+        sessionCapabilities.canManageUsers ||
+          resolveAllowedWorkspaces(sessionCapabilities.allowedWorkspaces).includes('takeaway')
+      );
 
       const [
         profilesSnap,
@@ -1864,6 +2281,7 @@ export function useRealtimeSync() {
         ownAsgsSnap,
         notifsSnap,
         dayOffsSnap,
+        storesSnap,
         kiosksSnap,
         kioskShiftsSnap,
         kioskAttSnap,
@@ -1897,32 +2315,45 @@ export function useRealtimeSync() {
         ),
         getDocs(
           isChainTakeaway
-            ? collection(db, 'takeawayKiosks')
-            : isStoreMgr
-            ? query(collection(db, 'takeawayKiosks'), where('managerUids', 'array-contains', uid))
-            : query(collection(db, 'takeawayKiosks'), where('viewerUids', 'array-contains', uid))
+            ? collection(db, 'stores')
+            : query(collection(db, 'stores'), where('teamUids', 'array-contains', uid))
         ).catch(() => null),
-        getDocs(
-          isChainTakeaway
-            ? collection(db, 'kioskShifts')
-            : isStoreMgr
-            ? query(collection(db, 'kioskShifts'), where('managerUids', 'array-contains', uid))
-            : query(collection(db, 'kioskShifts'), where('userId', '==', myStaffId))
-        ).catch(() => null),
-        getDocs(
-          isChainTakeaway
-            ? collection(db, 'kioskAttendances')
-            : isStoreMgr
-            ? query(collection(db, 'kioskAttendances'), where('managerUids', 'array-contains', uid))
-            : query(collection(db, 'kioskAttendances'), where('userId', '==', myStaffId))
-        ).catch(() => null),
-        getDocs(
-          isChainTakeaway
-            ? collection(db, 'kioskFeedbacks')
-            : isStoreMgr
-            ? query(collection(db, 'kioskFeedbacks'), where('managerUids', 'array-contains', uid))
-            : query(collection(db, 'kioskFeedbacks'), where('userId', '==', myStaffId))
-        ).catch(() => null),
+        shouldSyncTakeaway
+          ? getDocs(
+              isChainTakeaway
+                ? collection(db, 'takeawayKiosks')
+                : isStoreMgr
+                ? query(collection(db, 'takeawayKiosks'), where('managerUids', 'array-contains', uid))
+                : query(collection(db, 'takeawayKiosks'), where('viewerUids', 'array-contains', uid))
+            ).catch(() => null)
+          : Promise.resolve(null),
+        shouldSyncTakeaway
+          ? getDocs(
+              isChainTakeaway
+                ? collection(db, 'kioskShifts')
+                : isStoreMgr
+                ? query(collection(db, 'kioskShifts'), where('managerUids', 'array-contains', uid))
+                : query(collection(db, 'kioskShifts'), where('userId', '==', myStaffId))
+            ).catch(() => null)
+          : Promise.resolve(null),
+        shouldSyncTakeaway
+          ? getDocs(
+              isChainTakeaway
+                ? collection(db, 'kioskAttendances')
+                : isStoreMgr
+                ? query(collection(db, 'kioskAttendances'), where('managerUids', 'array-contains', uid))
+                : query(collection(db, 'kioskAttendances'), where('userId', '==', myStaffId))
+            ).catch(() => null)
+          : Promise.resolve(null),
+        shouldSyncTakeaway
+          ? getDocs(
+              isChainTakeaway
+                ? collection(db, 'kioskFeedbacks')
+                : isStoreMgr
+                ? query(collection(db, 'kioskFeedbacks'), where('managerUids', 'array-contains', uid))
+                : query(collection(db, 'kioskFeedbacks'), where('userId', '==', myStaffId))
+            ).catch(() => null)
+          : Promise.resolve(null),
       ]);
 
       const mergedAsgs = new Map<string, Assignment>();
@@ -1959,17 +2390,28 @@ export function useRealtimeSync() {
       setAssignments(nextAssignments);
       setNotifications(sortNotificationsList(notifsSnap.docs.map(mapNotificationDoc)));
       setDayOffs(sortDayOffsList(dayOffsSnap.docs.map(mapDayOffDoc)));
-      if (kiosksSnap) {
-        setTakeawayKiosks(sortTakeawayKiosksList(kiosksSnap.docs.map(mapTakeawayKioskDoc)));
+      if (storesSnap) {
+        setStores(sortStoresList(storesSnap.docs.map(mapStoreDoc)));
+        setStoresLoaded(true);
       }
-      if (kioskShiftsSnap) {
-        setKioskShifts(sortKioskShiftsList(kioskShiftsSnap.docs.map(mapKioskShiftDoc)));
-      }
-      if (kioskAttSnap) {
-        setKioskAttendances(sortKioskAttendancesList(kioskAttSnap.docs.map(mapKioskAttendanceDoc)));
-      }
-      if (kioskFbSnap) {
-        setKioskFeedbacks(sortKioskFeedbacksList(kioskFbSnap.docs.map(mapKioskFeedbackDoc)));
+      if (!shouldSyncTakeaway) {
+        setTakeawayKiosks([]);
+        setKioskShifts([]);
+        setKioskAttendances([]);
+        setKioskFeedbacks([]);
+      } else {
+        if (kiosksSnap) {
+          setTakeawayKiosks(sortTakeawayKiosksList(kiosksSnap.docs.map(mapTakeawayKioskDoc)));
+        }
+        if (kioskShiftsSnap) {
+          setKioskShifts(sortKioskShiftsList(kioskShiftsSnap.docs.map(mapKioskShiftDoc)));
+        }
+        if (kioskAttSnap) {
+          setKioskAttendances(sortKioskAttendancesList(kioskAttSnap.docs.map(mapKioskAttendanceDoc)));
+        }
+        if (kioskFbSnap) {
+          setKioskFeedbacks(sortKioskFeedbacksList(kioskFbSnap.docs.map(mapKioskFeedbackDoc)));
+        }
       }
       setWsConnected(true);
       void apiFetch('/api/reminders/hydrate', { method: 'POST' }).catch(() => {});
@@ -1992,6 +2434,8 @@ export function useRealtimeSync() {
     myStaffId,
     sessionCapabilities.canManageSchedule,
     sessionCapabilities.canManageTakeawayChain,
+    sessionCapabilities.canManageUsers,
+    sessionCapabilities.allowedWorkspaces,
     sessionCapabilities.role,
     apiFetch,
     pushToast,
@@ -1999,7 +2443,12 @@ export function useRealtimeSync() {
 
   const syncTeamUidsEverywhere = useCallback(
     async (extraUid?: string) => {
-      if (!firebaseUser || (!sessionCapabilities.canScheduleOpenings && !sessionCapabilities.canManageUsers && !sessionCapabilities.canManageTakeawayChain)) {
+      if (
+        !firebaseUser ||
+        (!sessionCapabilities.canScheduleOpenings &&
+          !sessionCapabilities.canManageUsers &&
+          !sessionCapabilities.canManageTakeawayChain)
+      ) {
         return;
       }
       const profilesSnap = await getDocs(collection(db, 'staffProfiles'));
@@ -2011,9 +2460,90 @@ export function useRealtimeSync() {
           role,
           isActive: Boolean(data.isActive),
           linkedUid: String(data.linkedUid || ''),
-          assignedKioskIds: sanitizeKioskIds(data.assignedKioskIds),
+          storeId: String(data.storeId || ''),
+          assignedStoreIds: role === 'store_manager' ? sanitizeStoreIds(data.assignedStoreIds) : [],
+          assignedKioskIds: role === 'store_manager' ? sanitizeKioskIds(data.assignedKioskIds) : [],
         };
       });
+
+      const [
+        openingsSnap,
+        asgsSnap,
+        pushDevicesSnap,
+        dayOffsSnap,
+        notifsSnap,
+        storesSnap,
+        kiosksSnap,
+        kioskShiftsSnap,
+        kioskAttSnap,
+        kioskFbSnap,
+      ] = await Promise.all([
+        getDocs(collection(db, 'openings')),
+        getDocs(collection(db, 'assignments')),
+        getDocs(collection(db, 'pushDevices')).catch(() => null),
+        getDocs(collection(db, 'staffDayOffs')).catch(() => null),
+        sessionCapabilities.canManageUsers
+          ? getDocs(collection(db, 'notifications')).catch(() => null)
+          : Promise.resolve(null),
+        getDocs(collection(db, 'stores')).catch(() => null),
+        getDocs(collection(db, 'takeawayKiosks')).catch(() => null),
+        getDocs(collection(db, 'kioskShifts')).catch(() => null),
+        getDocs(collection(db, 'kioskAttendances')).catch(() => null),
+        getDocs(collection(db, 'kioskFeedbacks')).catch(() => null),
+      ]);
+
+      const kiosksSummary = kiosksSnap
+        ? kiosksSnap.docs.map((d) => ({
+            id: d.id,
+            storeId: String(d.data().storeId || ''),
+          }))
+        : takeawayKiosks.map((k) => ({ id: k.id, storeId: k.storeId || '' }));
+      const kioskStoreMap = new Map(kiosksSummary.map((k) => [k.id, k.storeId]));
+
+      const ops: Array<(batch: WriteBatch) => void> = [];
+
+      // Cascade Store -> Kiosk assignments onto store_manager profiles & members when Admin syncs
+      const driftedManagers: Array<{ id: string; linkedUid: string; nextKiosks: string[] }> = [];
+      for (const p of freshProfiles) {
+        if (p.role === 'store_manager') {
+          const effectiveKiosks = resolveEffectiveAssignedKioskIds({
+            assignedStoreIds: p.assignedStoreIds,
+            assignedKioskIds: p.assignedKioskIds,
+            kiosks: kiosksSummary,
+          });
+          const prevSig = p.assignedKioskIds.slice().sort().join(',');
+          const nextSig = effectiveKiosks.slice().sort().join(',');
+          if (prevSig !== nextSig) {
+            p.assignedKioskIds = effectiveKiosks;
+            driftedManagers.push({ id: p.id, linkedUid: p.linkedUid, nextKiosks: effectiveKiosks });
+          }
+        }
+      }
+
+      if (sessionCapabilities.canManageUsers && driftedManagers.length > 0) {
+        const linkedSnaps = await Promise.all(
+          driftedManagers.map((m) =>
+            m.linkedUid ? getDoc(doc(db, 'members', m.linkedUid)).catch(() => null) : Promise.resolve(null)
+          )
+        );
+        driftedManagers.forEach((m, idx) => {
+          ops.push((batch) =>
+            batch.update(doc(db, 'staffProfiles', m.id), {
+              assignedKioskIds: m.nextKiosks,
+              updatedAt: serverTimestamp(),
+            })
+          );
+          if (m.linkedUid && linkedSnaps[idx]?.exists()) {
+            ops.push((batch) =>
+              batch.update(doc(db, 'members', m.linkedUid), {
+                assignedKioskIds: m.nextKiosks,
+                updatedAt: serverTimestamp(),
+              })
+            );
+          }
+        });
+      }
+
       const staffUidMap = new Map(freshProfiles.map((p) => [p.id, p.linkedUid]));
       const freshUids = freshProfiles
         .filter((p) => p.isActive && p.linkedUid)
@@ -2042,13 +2572,16 @@ export function useRealtimeSync() {
       };
 
       const computeKioskManagerUids = (kioskId: string): string[] => {
+        const kStoreId = kioskStoreMap.get(kioskId) || '';
         const uids = freshProfiles
           .filter(
             (p) =>
               p.isActive &&
               p.linkedUid &&
               (isChainOperatorRole(p.role) ||
-                (p.role === 'store_manager' && p.assignedKioskIds.includes(kioskId)))
+                (p.role === 'store_manager' &&
+                  (p.assignedKioskIds.includes(kioskId) ||
+                    (kStoreId !== '' && p.assignedStoreIds.includes(kStoreId)))))
           )
           .map((p) => p.linkedUid);
         if (firebaseUser.uid) uids.push(firebaseUser.uid);
@@ -2056,43 +2589,20 @@ export function useRealtimeSync() {
       };
 
       const computeKioskViewerUids = (kioskId: string): string[] => {
+        const kStoreId = kioskStoreMap.get(kioskId) || '';
         const uids = freshProfiles
           .filter(
             (p) =>
               p.isActive &&
               p.linkedUid &&
-              (p.role !== 'store_manager' || p.assignedKioskIds.includes(kioskId))
+              (p.role !== 'store_manager' ||
+                p.assignedKioskIds.includes(kioskId) ||
+                (kStoreId !== '' && p.assignedStoreIds.includes(kStoreId)))
           )
           .map((p) => p.linkedUid);
         if (firebaseUser.uid) uids.push(firebaseUser.uid);
         return boundTeamUids(uids);
       };
-
-      const [
-        openingsSnap,
-        asgsSnap,
-        pushDevicesSnap,
-        dayOffsSnap,
-        notifsSnap,
-        kiosksSnap,
-        kioskShiftsSnap,
-        kioskAttSnap,
-        kioskFbSnap,
-      ] = await Promise.all([
-        getDocs(collection(db, 'openings')),
-        getDocs(collection(db, 'assignments')),
-        getDocs(collection(db, 'pushDevices')).catch(() => null),
-        getDocs(collection(db, 'staffDayOffs')).catch(() => null),
-        sessionCapabilities.canManageUsers
-          ? getDocs(collection(db, 'notifications')).catch(() => null)
-          : Promise.resolve(null),
-        getDocs(collection(db, 'takeawayKiosks')).catch(() => null),
-        getDocs(collection(db, 'kioskShifts')).catch(() => null),
-        getDocs(collection(db, 'kioskAttendances')).catch(() => null),
-        getDocs(collection(db, 'kioskFeedbacks')).catch(() => null),
-      ]);
-
-      const ops: Array<(batch: WriteBatch) => void> = [];
 
       for (const d of profilesSnap.docs) {
         if (needsSync(d.data().teamUids)) {
@@ -2160,6 +2670,16 @@ export function useRealtimeSync() {
           if (expectedUid && !data.recipientUid) {
             ops.push((batch) =>
               batch.update(d.ref, { recipientUid: expectedUid, updatedAt: serverTimestamp() })
+            );
+          }
+        }
+      }
+
+      if (storesSnap) {
+        for (const d of storesSnap.docs) {
+          if (needsSync(d.data().teamUids)) {
+            ops.push((batch) =>
+              batch.update(d.ref, { teamUids: mergedUids, updatedAt: serverTimestamp() })
             );
           }
         }
@@ -2235,6 +2755,7 @@ export function useRealtimeSync() {
       sessionCapabilities.canScheduleOpenings,
       sessionCapabilities.canManageUsers,
       sessionCapabilities.canManageTakeawayChain,
+      takeawayKiosks,
     ]
   );
 
@@ -2264,6 +2785,125 @@ export function useRealtimeSync() {
     activeTeamUids,
     staffProfilesRaw,
     syncTeamUidsEverywhere,
+  ]);
+
+  // One-time idempotent migration: promote legacy staffProfiles.department values into Store docs and backfill storeId
+  const storeMigrationAttemptedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (
+      !firebaseUser ||
+      authGateState !== 'ready' ||
+      !sessionCapabilities.canApproveGoogleLink ||
+      !storesLoaded ||
+      staffProfilesRaw.length === 0
+    ) {
+      return;
+    }
+    if (storeMigrationAttemptedRef.current === firebaseUser.uid) return;
+    storeMigrationAttemptedRef.current = firebaseUser.uid;
+
+    void (async () => {
+      try {
+        const metaRef = doc(db, 'appMeta', 'storeMigration_v1');
+        const [metaSnap, freshStoresSnap, freshProfilesSnap] = await Promise.all([
+          getDoc(metaRef).catch(() => null),
+          getDocs(collection(db, 'stores')),
+          getDocs(collection(db, 'staffProfiles')),
+        ]);
+
+        const storeByKey = new Map<string, { id: string; name: string }>();
+        const existingCodes = new Set<string>();
+        for (const d of freshStoresSnap.docs) {
+          const data = d.data();
+          const name = clampString(data.name, 120);
+          const key = normalizeStoreNameKey(name);
+          if (key) storeByKey.set(key, { id: d.id, name });
+          const code = clampString(data.code, 40).toUpperCase();
+          if (code) existingCodes.add(code);
+        }
+
+        const ops: Array<(batch: WriteBatch) => void> = [];
+
+        if (!metaSnap?.exists()) {
+          let seq = freshStoresSnap.size + 1;
+          for (const pDoc of freshProfilesSnap.docs) {
+            const dept = clampString(pDoc.data().department, 120);
+            const key = normalizeStoreNameKey(dept);
+            if (!key || storeByKey.has(key)) continue;
+
+            const storeId = `str_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+            let code = `CH${String(seq).padStart(2, '0')}`;
+            while (existingCodes.has(code)) {
+              seq += 1;
+              code = `CH${String(seq).padStart(2, '0')}`;
+            }
+            existingCodes.add(code);
+            seq += 1;
+
+            storeByKey.set(key, { id: storeId, name: dept });
+            ops.push((batch) =>
+              batch.set(doc(db, 'stores', storeId), {
+                id: storeId,
+                code,
+                name: dept,
+                address: '',
+                notes: 'Tạo tự động từ dữ liệu Bộ phận cũ',
+                isActive: true,
+                createdBy: myStaffId || 'admin',
+                createdByUid: firebaseUser.uid,
+                teamUids: activeTeamUids,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              })
+            );
+          }
+
+          ops.push((batch) =>
+            batch.set(metaRef, {
+              id: 'storeMigration_v1',
+              migratedBy: firebaseUser.uid,
+              usersCount: freshProfilesSnap.size,
+              openingsCount: 0,
+              assignmentsCount: 0,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+        }
+
+        for (const pDoc of freshProfilesSnap.docs) {
+          const data = pDoc.data();
+          const currentStoreId = String(data.storeId || '');
+          const deptKey = normalizeStoreNameKey(String(data.department || ''));
+          if (!currentStoreId && deptKey) {
+            const matchedStore = storeByKey.get(deptKey);
+            if (matchedStore) {
+              ops.push((batch) =>
+                batch.update(pDoc.ref, {
+                  storeId: matchedStore.id,
+                  department: matchedStore.name,
+                  updatedAt: serverTimestamp(),
+                })
+              );
+            }
+          }
+        }
+
+        if (ops.length > 0) {
+          await commitInChunks(ops);
+        }
+      } catch {
+        // Non-fatal; next Admin session will retry if storeMigration_v1 was not persisted
+      }
+    })();
+  }, [
+    firebaseUser,
+    authGateState,
+    sessionCapabilities.canApproveGoogleLink,
+    storesLoaded,
+    staffProfilesRaw.length,
+    myStaffId,
+    activeTeamUids,
   ]);
 
   const createOpening = useCallback(
@@ -3389,30 +4029,77 @@ export function useRealtimeSync() {
       role: UserRole;
       canScheduleOpenings?: boolean;
       canGoOpening?: boolean;
+      allowedWorkspaces?: AppModuleId[];
+      defaultWorkspace?: AppModuleId;
+      assignedStoreIds?: string[];
       assignedKioskIds?: string[];
       phone: string;
+      storeId?: string;
       department: string;
       linkedEmail?: string;
     }) => {
       if (!firebaseUser) throw new Error('Bạn chưa đăng nhập.');
+      const isAdminActor = Boolean(sessionCapabilities.canApproveGoogleLink);
+      const canCreate = isAdminActor || Boolean(sessionCapabilities.canCreateStaff);
+      if (!canCreate) {
+        throw new Error('Tài khoản của bạn không có quyền khởi tạo hồ sơ nhân sự.');
+      }
+
       const internalName = clampString(data.internalName, 120);
       const username = validateUsername(data.username);
-      const phone = clampString(data.phone, 40);
-      const department = clampString(data.department, 120);
-      const linkedEmail = clampString(data.linkedEmail || '', 200).toLowerCase();
-
       if (!internalName) throw new Error('Tên nhân sự là bắt buộc.');
-      if (!VALID_ROLES.includes(data.role)) throw new Error('Vai trò không hợp lệ.');
 
       if (staffProfilesRaw.some((u) => u.username.toLowerCase() === username)) {
         throw new Error('Tên đăng nhập này đã tồn tại.');
       }
 
-      const canScheduleOpenings = resolveCanScheduleOpenings(data.role, data.canScheduleOpenings);
-      const canGoOpening = resolveCanGoOpening(data.canGoOpening);
+      const requestedRole = isAdminActor ? normalizeUserRole(data.role) : 'staff';
+      if (!VALID_ROLES.includes(requestedRole)) throw new Error('Vai trò không hợp lệ.');
+
+      let storeId = clampString(data.storeId || '', 128);
+      if (!isAdminActor && sessionCapabilities.role === 'store_manager') {
+        const allowedStores = sessionCapabilities.assignedStoreIds || [];
+        if (storeId && !allowedStores.includes(storeId)) {
+          throw new Error('Bạn chỉ được gán nhân viên vào Cửa hàng thuộc quyền quản lý của mình.');
+        }
+        if (!storeId && allowedStores.length > 0) {
+          storeId = allowedStores[0];
+        }
+      }
+      const matchedStore = storeId ? stores.find((s) => s.id === storeId) : undefined;
+      const department = matchedStore
+        ? clampString(matchedStore.name, 120)
+        : clampString(data.department, 120);
+
+      const phone = isAdminActor ? clampString(data.phone, 40) : '';
+      const linkedEmail = isAdminActor ? clampString(data.linkedEmail || '', 200).toLowerCase() : '';
+      const canScheduleOpenings = isAdminActor
+        ? resolveCanScheduleOpenings(requestedRole, data.canScheduleOpenings)
+        : false;
+      const canGoOpening = isAdminActor ? resolveCanGoOpening(data.canGoOpening) : true;
+      const allowedWorkspaces = isAdminActor
+        ? data.allowedWorkspaces !== undefined
+          ? sanitizeAllowedWorkspaces(data.allowedWorkspaces)
+          : resolveAllowedWorkspaces(undefined)
+        : ['opening' as AppModuleId];
+      const defaultWorkspace = isAdminActor
+        ? resolveDefaultWorkspace(data.defaultWorkspace, allowedWorkspaces)
+        : 'opening';
+      const assignedStoreIds =
+        isAdminActor && requestedRole === 'store_manager'
+          ? sanitizeStoreIds(data.assignedStoreIds)
+          : [];
       const assignedKioskIds =
-        data.role === 'store_manager' ? sanitizeKioskIds(data.assignedKioskIds) : [];
+        isAdminActor && requestedRole === 'store_manager'
+          ? resolveEffectiveAssignedKioskIds({
+              assignedStoreIds,
+              assignedKioskIds: data.assignedKioskIds,
+              kiosks: takeawayKiosks,
+            })
+          : [];
+
       const id = `usr_${crypto.randomUUID().replace(/-/g, '').slice(0, 8)}`;
+      const teamUids = boundTeamUids([...activeTeamUids, firebaseUser.uid]);
 
       try {
         const batch = writeBatch(db);
@@ -3420,14 +4107,19 @@ export function useRealtimeSync() {
           id,
           internalName,
           username,
-          role: data.role,
+          role: requestedRole,
           canScheduleOpenings,
           canGoOpening,
+          allowedWorkspaces,
+          defaultWorkspace,
+          assignedStoreIds,
           assignedKioskIds,
+          storeId,
           department,
           isActive: true,
           linkedUid: '',
-          teamUids: activeTeamUids,
+          createdByUid: firebaseUser.uid,
+          teamUids,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -3439,14 +4131,17 @@ export function useRealtimeSync() {
           updatedAt: serverTimestamp(),
         });
 
-        if (linkedEmail && linkedEmail.includes('@')) {
+        if (isAdminActor && linkedEmail && linkedEmail.includes('@')) {
           const inviteId = `inv_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
           batch.set(doc(db, 'emailInvites', inviteId), {
             id: inviteId,
             email: linkedEmail,
             staffId: id,
-            role: data.role,
+            role: requestedRole,
             canScheduleOpenings,
+            allowedWorkspaces,
+            defaultWorkspace,
+            assignedStoreIds,
             assignedKioskIds,
             createdBy: firebaseUser.uid,
             createdAt: serverTimestamp(),
@@ -3454,16 +4149,37 @@ export function useRealtimeSync() {
         }
 
         await batch.commit();
+        void recordAuditLog({
+          actionType: 'user_create',
+          targetType: 'user',
+          targetId: id,
+          targetLabel: `${internalName} (${username})`,
+          summary: `Khởi tạo hồ sơ ${internalName} (${username}) · phân hệ [${allowedWorkspaces.join(', ') || 'chưa cấp'}]`,
+        });
         pushToast({
           title: 'Đã tạo hồ sơ nhân sự',
-          message: `Tài khoản ${username} đã sẵn sàng sử dụng.`,
+          message: isAdminActor
+            ? `Tài khoản ${username} đã sẵn sàng sử dụng.`
+            : `Đã tạo hồ sơ ${username}. Quản trị viên sẽ duyệt gán tài khoản Google khi nhân sự đăng nhập.`,
           tone: 'success',
         });
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `staffProfiles/${id}`);
       }
     },
-    [firebaseUser, staffProfilesRaw, activeTeamUids, pushToast]
+    [
+      firebaseUser,
+      sessionCapabilities.canApproveGoogleLink,
+      sessionCapabilities.canCreateStaff,
+      sessionCapabilities.role,
+      sessionCapabilities.assignedStoreIds,
+      staffProfilesRaw,
+      stores,
+      takeawayKiosks,
+      activeTeamUids,
+      recordAuditLog,
+      pushToast,
+    ]
   );
 
   const updateUser = useCallback(
@@ -3475,8 +4191,12 @@ export function useRealtimeSync() {
         role: UserRole;
         canScheduleOpenings: boolean;
         canGoOpening: boolean;
+        allowedWorkspaces: AppModuleId[];
+        defaultWorkspace: AppModuleId;
+        assignedStoreIds: string[];
         assignedKioskIds: string[];
         phone: string;
+        storeId: string;
         department: string;
         isActive: boolean;
         linkedEmail: string;
@@ -3486,8 +4206,133 @@ export function useRealtimeSync() {
       assertValidId(id, 'ID người dùng');
       const existing = staffProfilesRaw.find((u) => u.id === id);
       if (!existing) throw new Error('Không tìm thấy người dùng.');
-      const existingPriv = staffPrivateMap[id];
 
+      const isAdminActor = Boolean(sessionCapabilities.canApproveGoogleLink);
+
+      // Case 1: Chain Manager -> ONLY toggles canGoOpening on user accounts
+      if (!isAdminActor && sessionCapabilities.role === 'chain_manager') {
+        if (data.canGoOpening === undefined) {
+          throw new Error('Quản lý chuỗi chỉ được phép bật/tắt quyền đi khai trương.');
+        }
+        const nextCanGoOpening = resolveCanGoOpening(data.canGoOpening);
+        try {
+          await updateDoc(doc(db, 'staffProfiles', id), {
+            canGoOpening: nextCanGoOpening,
+            updatedAt: serverTimestamp(),
+          });
+          void recordAuditLog({
+            actionType: 'user_update',
+            targetType: 'user',
+            targetId: id,
+            targetLabel: `${existing.internalName} (${existing.username})`,
+            summary: `Cập nhật quyền đi khai trương cho ${existing.internalName}: ${nextCanGoOpening ? 'Bật' : 'Tắt'}`,
+          });
+          pushToast({
+            title: 'Đã cập nhật quyền đi khai trương',
+            message: `${existing.internalName}: ${nextCanGoOpening ? 'Có thể đi khai trương' : 'Không đi khai trương'}.`,
+            tone: 'success',
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `staffProfiles/${id}`);
+        }
+        return;
+      }
+
+      // Case 2: Store Manager or Shop Manager -> basic info + Lock/Unlock ONLY on scoped staff
+      if (
+        !isAdminActor &&
+        (sessionCapabilities.role === 'store_manager' || sessionCapabilities.role === 'shop_manager')
+      ) {
+        const allowed = canManagerManageStaff({
+          actorRole: sessionCapabilities.role,
+          actorUid: firebaseUser.uid,
+          actorDepartment: currentUser?.department,
+          actorStoreId: currentUser?.storeId,
+          actorAssignedStoreIds: sessionCapabilities.assignedStoreIds,
+          target: existing,
+        });
+        if (!allowed) {
+          throw new Error('Bạn chỉ có quyền thao tác với nhân viên thuộc quyền quản lý của mình.');
+        }
+
+        const internalName =
+          data.internalName !== undefined
+            ? clampString(data.internalName, 120)
+            : existing.internalName;
+        const username =
+          data.username !== undefined
+            ? validateUsername(data.username)
+            : validateUsername(existing.username);
+        if (!internalName) throw new Error('Tên nhân sự không được để trống.');
+        if (staffProfilesRaw.some((u) => u.id !== id && u.username.toLowerCase() === username)) {
+          throw new Error('Tên đăng nhập này đã tồn tại.');
+        }
+
+        let nextStoreId =
+          data.storeId !== undefined ? clampString(data.storeId, 128) : existing.storeId || '';
+        if (sessionCapabilities.role === 'store_manager' && data.storeId !== undefined) {
+          const allowedStores = sessionCapabilities.assignedStoreIds || [];
+          if (nextStoreId && !allowedStores.includes(nextStoreId)) {
+            throw new Error('Bạn chỉ được chuyển nhân viên trong các Cửa hàng mình phụ trách.');
+          }
+        }
+        const matchedStore = nextStoreId ? stores.find((s) => s.id === nextStoreId) : undefined;
+        const nextDepartment = matchedStore
+          ? clampString(matchedStore.name, 120)
+          : data.department !== undefined
+          ? clampString(data.department, 120)
+          : existing.department;
+        const nextIsActive = data.isActive !== undefined ? Boolean(data.isActive) : existing.isActive;
+
+        try {
+          const existingMemberSnap =
+            nextIsActive !== existing.isActive && existing.linkedUid
+              ? await getDoc(doc(db, 'members', existing.linkedUid)).catch(() => null)
+              : null;
+
+          const batch = writeBatch(db);
+          batch.update(doc(db, 'staffProfiles', id), {
+            internalName,
+            username,
+            storeId: nextStoreId,
+            department: nextDepartment,
+            isActive: nextIsActive,
+            updatedAt: serverTimestamp(),
+          });
+          if (existing.linkedUid && nextIsActive !== existing.isActive && existingMemberSnap?.exists()) {
+            batch.update(doc(db, 'members', existing.linkedUid), {
+              isActive: nextIsActive,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+          void recordAuditLog({
+            actionType: nextIsActive !== existing.isActive ? 'user_lock_toggle' : 'user_update',
+            targetType: 'user',
+            targetId: id,
+            targetLabel: `${internalName} (${username})`,
+            summary:
+              nextIsActive !== existing.isActive
+                ? `${nextIsActive ? 'Mở khóa' : 'Khóa'} tài khoản nhân sự ${internalName}`
+                : `Cập nhật thông tin cơ bản cho ${internalName}`,
+          });
+          pushToast({
+            title: 'Đã cập nhật hồ sơ nhân viên',
+            message: `${internalName} đã được lưu lên đám mây.`,
+            tone: 'success',
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `staffProfiles/${id}`);
+        }
+        return;
+      }
+
+      // Case 3: Admin only for full user edits
+      if (!isAdminActor) {
+        throw new Error('Bạn không có quyền chỉnh sửa tài khoản này.');
+      }
+
+      const existingPriv = staffPrivateMap[id];
       const internalName =
         data.internalName !== undefined ? clampString(data.internalName, 120) : existing.internalName;
       const username =
@@ -3507,18 +4352,46 @@ export function useRealtimeSync() {
         data.canGoOpening !== undefined
           ? resolveCanGoOpening(data.canGoOpening)
           : resolveCanGoOpening(existing.canGoOpening);
+      const prevAllowedWorkspaces = resolveAllowedWorkspaces(existing.allowedWorkspaces);
+      const nextAllowedWorkspaces =
+        data.allowedWorkspaces !== undefined
+          ? sanitizeAllowedWorkspaces(data.allowedWorkspaces)
+          : prevAllowedWorkspaces;
+      const prevDefaultWorkspace = resolveDefaultWorkspace(
+        existing.defaultWorkspace,
+        prevAllowedWorkspaces
+      );
+      const nextDefaultWorkspace = resolveDefaultWorkspace(
+        data.defaultWorkspace !== undefined ? data.defaultWorkspace : existing.defaultWorkspace,
+        nextAllowedWorkspaces
+      );
+      const nextAssignedStoreIds =
+        role === 'store_manager'
+          ? sanitizeStoreIds(
+              data.assignedStoreIds !== undefined ? data.assignedStoreIds : existing.assignedStoreIds
+            )
+          : [];
       const prevAssignedKioskIds =
         existing.role === 'store_manager' ? sanitizeKioskIds(existing.assignedKioskIds) : [];
       const nextAssignedKioskIds =
         role === 'store_manager'
-          ? sanitizeKioskIds(
-              data.assignedKioskIds !== undefined ? data.assignedKioskIds : existing.assignedKioskIds
-            )
+          ? resolveEffectiveAssignedKioskIds({
+              assignedStoreIds: nextAssignedStoreIds,
+              assignedKioskIds:
+                data.assignedKioskIds !== undefined ? data.assignedKioskIds : existing.assignedKioskIds,
+              kiosks: takeawayKiosks,
+            })
           : [];
+      const nextStoreId =
+        data.storeId !== undefined ? clampString(data.storeId, 128) : existing.storeId || '';
+      const matchedStore = nextStoreId ? stores.find((s) => s.id === nextStoreId) : undefined;
+      const department = matchedStore
+        ? clampString(matchedStore.name, 120)
+        : data.department !== undefined
+        ? clampString(data.department, 120)
+        : existing.department;
       const phone =
         data.phone !== undefined ? clampString(data.phone, 40) : existingPriv?.phone || '';
-      const department =
-        data.department !== undefined ? clampString(data.department, 120) : existing.department;
       const isActive = data.isActive !== undefined ? Boolean(data.isActive) : existing.isActive;
       const linkedEmail =
         data.linkedEmail !== undefined
@@ -3552,17 +4425,31 @@ export function useRealtimeSync() {
         nextCanScheduleOpenings,
         previousAssignedKioskIds: prevAssignedKioskIds,
         nextAssignedKioskIds,
+        previousAssignedStoreIds: existing.assignedStoreIds || [],
+        nextAssignedStoreIds,
+        previousAllowedWorkspaces: prevAllowedWorkspaces,
+        nextAllowedWorkspaces,
+        previousDefaultWorkspace: prevDefaultWorkspace,
+        nextDefaultWorkspace,
       });
 
       const prevEmail = (existingPriv?.email || '').toLowerCase();
+      const storesChanged =
+        (existing.assignedStoreIds || []).slice().sort().join(',') !==
+        nextAssignedStoreIds.slice().sort().join(',');
       const kiosksChanged =
         prevAssignedKioskIds.slice().sort().join(',') !== nextAssignedKioskIds.slice().sort().join(',');
+      const modulesChanged =
+        prevAllowedWorkspaces.join(',') !== nextAllowedWorkspaces.join(',') ||
+        prevDefaultWorkspace !== nextDefaultWorkspace;
       const inviteNeedsRefresh =
         !existing.linkedUid &&
         (linkedEmail !== prevEmail ||
           role !== existing.role ||
           nextCanScheduleOpenings !== prevCanScheduleOpenings ||
-          kiosksChanged);
+          storesChanged ||
+          kiosksChanged ||
+          modulesChanged);
 
       try {
         const existingMemberSnap =
@@ -3586,7 +4473,11 @@ export function useRealtimeSync() {
           role,
           canScheduleOpenings: nextCanScheduleOpenings,
           canGoOpening: nextCanGoOpening,
+          allowedWorkspaces: nextAllowedWorkspaces,
+          defaultWorkspace: nextDefaultWorkspace,
+          assignedStoreIds: nextAssignedStoreIds,
           assignedKioskIds: nextAssignedKioskIds,
+          storeId: nextStoreId,
           department,
           isActive,
           updatedAt: serverTimestamp(),
@@ -3608,6 +4499,9 @@ export function useRealtimeSync() {
             batch.update(doc(db, 'members', existing.linkedUid), {
               role,
               canScheduleOpenings: nextCanScheduleOpenings,
+              allowedWorkspaces: nextAllowedWorkspaces,
+              defaultWorkspace: nextDefaultWorkspace,
+              assignedStoreIds: nextAssignedStoreIds,
               assignedKioskIds: nextAssignedKioskIds,
               isActive,
               updatedAt: serverTimestamp(),
@@ -3618,6 +4512,9 @@ export function useRealtimeSync() {
               staffId: id,
               role,
               canScheduleOpenings: nextCanScheduleOpenings,
+              allowedWorkspaces: nextAllowedWorkspaces,
+              defaultWorkspace: nextDefaultWorkspace,
+              assignedStoreIds: nextAssignedStoreIds,
               assignedKioskIds: nextAssignedKioskIds,
               isActive,
               inviteId: '',
@@ -3655,6 +4552,9 @@ export function useRealtimeSync() {
               staffId: id,
               role,
               canScheduleOpenings: nextCanScheduleOpenings,
+              allowedWorkspaces: nextAllowedWorkspaces,
+              defaultWorkspace: nextDefaultWorkspace,
+              assignedStoreIds: nextAssignedStoreIds,
               assignedKioskIds: nextAssignedKioskIds,
               createdBy: firebaseUser.uid,
               createdAt: serverTimestamp(),
@@ -3666,6 +4566,16 @@ export function useRealtimeSync() {
         if (accessPlan.syncMemberDoc) {
           await syncTeamUidsEverywhere().catch(() => {});
         }
+        void recordAuditLog({
+          actionType: isActive !== existing.isActive ? 'user_lock_toggle' : 'user_update',
+          targetType: 'user',
+          targetId: id,
+          targetLabel: `${internalName} (${username})`,
+          summary:
+            isActive !== existing.isActive
+              ? `${isActive ? 'Mở khóa' : 'Khóa'} tài khoản ${internalName}`
+              : `Cập nhật người dùng ${internalName} · phân hệ [${nextAllowedWorkspaces.join(', ') || 'chưa cấp'}]`,
+        });
         pushToast({
           title: 'Đã cập nhật người dùng',
           message: 'Thông tin và tài khoản đã được lưu lên đám mây.',
@@ -3675,7 +4585,21 @@ export function useRealtimeSync() {
         handleFirestoreError(err, OperationType.UPDATE, `staffProfiles/${id}`);
       }
     },
-    [firebaseUser, staffProfilesRaw, staffPrivateMap, syncTeamUidsEverywhere, pushToast]
+    [
+      firebaseUser,
+      currentUser?.department,
+      currentUser?.storeId,
+      sessionCapabilities.canApproveGoogleLink,
+      sessionCapabilities.role,
+      sessionCapabilities.assignedStoreIds,
+      staffProfilesRaw,
+      staffPrivateMap,
+      stores,
+      takeawayKiosks,
+      syncTeamUidsEverywhere,
+      recordAuditLog,
+      pushToast,
+    ]
   );
 
   const linkGoogleAccountToStaff = useCallback(
@@ -3686,9 +4610,15 @@ export function useRealtimeSync() {
       assignedRole?: UserRole,
       canScheduleOpenings?: boolean,
       canGoOpening?: boolean,
-      assignedKioskIds?: string[]
+      assignedKioskIds?: string[],
+      assignedStoreIds?: string[],
+      allowedWorkspacesInput?: AppModuleId[],
+      defaultWorkspaceInput?: AppModuleId
     ) => {
       if (!firebaseUser) throw new Error('Bạn chưa đăng nhập.');
+      if (!sessionCapabilities.canApproveGoogleLink) {
+        throw new Error('Chỉ Quản trị viên mới có quyền duyệt gán tài khoản Google.');
+      }
       assertValidId(staffId, 'ID nhân sự');
       assertValidId(targetUid, 'UID Google');
       const staff = staffProfilesRaw.find((u) => u.id === staffId);
@@ -3707,9 +4637,28 @@ export function useRealtimeSync() {
         canGoOpening !== undefined
           ? resolveCanGoOpening(canGoOpening)
           : resolveCanGoOpening(staff.canGoOpening);
+      const finalAllowedWorkspaces =
+        allowedWorkspacesInput !== undefined
+          ? sanitizeAllowedWorkspaces(allowedWorkspacesInput)
+          : resolveAllowedWorkspaces(staff.allowedWorkspaces);
+      const finalDefaultWorkspace = resolveDefaultWorkspace(
+        defaultWorkspaceInput !== undefined ? defaultWorkspaceInput : staff.defaultWorkspace,
+        finalAllowedWorkspaces
+      );
+      const finalAssignedStoreIds =
+        finalRole === 'store_manager'
+          ? sanitizeStoreIds(
+              assignedStoreIds !== undefined ? assignedStoreIds : staff.assignedStoreIds
+            )
+          : [];
       const finalAssignedKioskIds =
         finalRole === 'store_manager'
-          ? sanitizeKioskIds(assignedKioskIds !== undefined ? assignedKioskIds : staff.assignedKioskIds)
+          ? resolveEffectiveAssignedKioskIds({
+              assignedStoreIds: finalAssignedStoreIds,
+              assignedKioskIds:
+                assignedKioskIds !== undefined ? assignedKioskIds : staff.assignedKioskIds,
+              kiosks: takeawayKiosks,
+            })
           : [];
       const cleanEmail = clampString(targetEmail, 200).toLowerCase();
       const nextTeamUids = boundTeamUids([...activeTeamUids, targetUid]);
@@ -3724,6 +4673,9 @@ export function useRealtimeSync() {
               role: finalRole,
               canScheduleOpenings: finalCanScheduleOpenings,
               canGoOpening: finalCanGoOpening,
+              allowedWorkspaces: finalAllowedWorkspaces,
+              defaultWorkspace: finalDefaultWorkspace,
+              assignedStoreIds: finalAssignedStoreIds,
               assignedKioskIds: finalAssignedKioskIds,
               isActive: true,
               linkedUid: targetUid,
@@ -3748,6 +4700,9 @@ export function useRealtimeSync() {
                 staffId,
                 role: finalRole,
                 canScheduleOpenings: finalCanScheduleOpenings,
+                allowedWorkspaces: finalAllowedWorkspaces,
+                defaultWorkspace: finalDefaultWorkspace,
+                assignedStoreIds: finalAssignedStoreIds,
                 assignedKioskIds: finalAssignedKioskIds,
                 isActive: true,
                 updatedAt: serverTimestamp(),
@@ -3758,6 +4713,9 @@ export function useRealtimeSync() {
                 staffId,
                 role: finalRole,
                 canScheduleOpenings: finalCanScheduleOpenings,
+                allowedWorkspaces: finalAllowedWorkspaces,
+                defaultWorkspace: finalDefaultWorkspace,
+                assignedStoreIds: finalAssignedStoreIds,
                 assignedKioskIds: finalAssignedKioskIds,
                 isActive: true,
                 inviteId: '',
@@ -3816,6 +4774,14 @@ export function useRealtimeSync() {
           }
         }
 
+        void recordAuditLog({
+          actionType: 'google_approve',
+          targetType: 'google_request',
+          targetId: targetUid,
+          targetLabel: `${staff.internalName} (${cleanEmail})`,
+          summary: `Duyệt liên kết Google ${cleanEmail} vào hồ sơ ${staff.internalName}`,
+        });
+
         pushToast({
           title: 'Đã duyệt & cấp vai trò người dùng',
           message: `${staff.internalName} (${cleanEmail}) đã được kích hoạt với vai trò mới.`,
@@ -3827,12 +4793,15 @@ export function useRealtimeSync() {
     },
     [
       firebaseUser,
+      sessionCapabilities.canApproveGoogleLink,
+      sessionCapabilities.canManageUsers,
       staffProfilesRaw,
       staffPrivateMap,
+      takeawayKiosks,
       activeTeamUids,
       assignments,
       syncTeamUidsEverywhere,
-      sessionCapabilities.canManageUsers,
+      recordAuditLog,
       pushToast,
     ]
   );
@@ -3846,16 +4815,27 @@ export function useRealtimeSync() {
       role: UserRole;
       canScheduleOpenings?: boolean;
       canGoOpening?: boolean;
+      allowedWorkspaces?: AppModuleId[];
+      defaultWorkspace?: AppModuleId;
+      assignedStoreIds?: string[];
       assignedKioskIds?: string[];
+      storeId?: string;
       department: string;
       phone: string;
     }) => {
       if (!firebaseUser) throw new Error('Bạn chưa đăng nhập.');
+      if (!sessionCapabilities.canApproveGoogleLink) {
+        throw new Error('Chỉ Quản trị viên mới có quyền duyệt tạo người dùng từ yêu cầu tham gia.');
+      }
       assertValidId(data.uid, 'UID Google');
       const internalName = clampString(data.internalName, 120);
       const username = validateUsername(data.username);
       const phone = clampString(data.phone, 40);
-      const department = clampString(data.department, 120);
+      const storeId = clampString(data.storeId || '', 128);
+      const matchedStore = storeId ? stores.find((s) => s.id === storeId) : undefined;
+      const department = matchedStore
+        ? clampString(matchedStore.name, 120)
+        : clampString(data.department, 120);
       const cleanEmail = clampString(data.email, 200).toLowerCase();
 
       if (!internalName) throw new Error('Tên nhân sự là bắt buộc.');
@@ -3866,8 +4846,21 @@ export function useRealtimeSync() {
 
       const canScheduleOpenings = resolveCanScheduleOpenings(data.role, data.canScheduleOpenings);
       const canGoOpening = resolveCanGoOpening(data.canGoOpening);
+      const allowedWorkspaces =
+        data.allowedWorkspaces !== undefined
+          ? sanitizeAllowedWorkspaces(data.allowedWorkspaces)
+          : resolveAllowedWorkspaces(undefined);
+      const defaultWorkspace = resolveDefaultWorkspace(data.defaultWorkspace, allowedWorkspaces);
+      const assignedStoreIds =
+        data.role === 'store_manager' ? sanitizeStoreIds(data.assignedStoreIds) : [];
       const assignedKioskIds =
-        data.role === 'store_manager' ? sanitizeKioskIds(data.assignedKioskIds) : [];
+        data.role === 'store_manager'
+          ? resolveEffectiveAssignedKioskIds({
+              assignedStoreIds,
+              assignedKioskIds: data.assignedKioskIds,
+              kiosks: takeawayKiosks,
+            })
+          : [];
       const staffId = `usr_${crypto.randomUUID().replace(/-/g, '').slice(0, 8)}`;
       const nextTeamUids = boundTeamUids([...activeTeamUids, data.uid]);
 
@@ -3886,10 +4879,15 @@ export function useRealtimeSync() {
           role: data.role,
           canScheduleOpenings,
           canGoOpening,
+          allowedWorkspaces,
+          defaultWorkspace,
+          assignedStoreIds,
           assignedKioskIds,
+          storeId,
           department,
           isActive: true,
           linkedUid: data.uid,
+          createdByUid: firebaseUser.uid,
           teamUids: nextTeamUids,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -3906,6 +4904,9 @@ export function useRealtimeSync() {
             staffId,
             role: data.role,
             canScheduleOpenings,
+            allowedWorkspaces,
+            defaultWorkspace,
+            assignedStoreIds,
             assignedKioskIds,
             isActive: true,
             updatedAt: serverTimestamp(),
@@ -3916,6 +4917,9 @@ export function useRealtimeSync() {
             staffId,
             role: data.role,
             canScheduleOpenings,
+            allowedWorkspaces,
+            defaultWorkspace,
+            assignedStoreIds,
             assignedKioskIds,
             isActive: true,
             inviteId: '',
@@ -3938,6 +4942,14 @@ export function useRealtimeSync() {
         await batch.commit();
         await syncTeamUidsEverywhere(data.uid);
 
+        void recordAuditLog({
+          actionType: 'google_approve',
+          targetType: 'google_request',
+          targetId: data.uid,
+          targetLabel: `${internalName} (${cleanEmail})`,
+          summary: `Tạo mới & duyệt tài khoản Google ${cleanEmail} cho ${internalName}`,
+        });
+
         pushToast({
           title: 'Đã duyệt & khởi tạo nhân sự mới',
           message: `${internalName} (${cleanEmail}) đã có thể sử dụng app ngay.`,
@@ -3947,20 +4959,47 @@ export function useRealtimeSync() {
         handleFirestoreError(err, OperationType.CREATE, `staffProfiles/${staffId}/approve`);
       }
     },
-    [firebaseUser, staffProfilesRaw, activeTeamUids, syncTeamUidsEverywhere, pushToast]
+    [
+      firebaseUser,
+      sessionCapabilities.canApproveGoogleLink,
+      staffProfilesRaw,
+      stores,
+      takeawayKiosks,
+      activeTeamUids,
+      syncTeamUidsEverywhere,
+      recordAuditLog,
+      pushToast,
+    ]
   );
 
-  const dismissJoinRequest = useCallback(async (uid: string) => {
-    assertValidId(uid, 'UID');
-    try {
-      await deleteDoc(doc(db, 'joinRequests', uid));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `joinRequests/${uid}`);
-    }
-  }, []);
+  const dismissJoinRequest = useCallback(
+    async (uid: string) => {
+      if (!sessionCapabilities.canApproveGoogleLink) {
+        throw new Error('Chỉ Quản trị viên mới có quyền từ chối yêu cầu tham gia.');
+      }
+      assertValidId(uid, 'UID');
+      const existingReq = joinRequests.find((r) => r.uid === uid);
+      try {
+        await deleteDoc(doc(db, 'joinRequests', uid));
+        void recordAuditLog({
+          actionType: 'google_dismiss',
+          targetType: 'google_request',
+          targetId: uid,
+          targetLabel: existingReq ? `${existingReq.displayName} (${existingReq.email})` : uid,
+          summary: `Từ chối yêu cầu liên kết Google ${existingReq?.email || uid}`,
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `joinRequests/${uid}`);
+      }
+    },
+    [sessionCapabilities.canApproveGoogleLink, joinRequests, recordAuditLog]
+  );
 
   const deleteUser = useCallback(
     async (id: string) => {
+      if (!sessionCapabilities.canApproveGoogleLink) {
+        throw new Error('Chỉ Quản trị viên mới có quyền xóa hồ sơ nhân sự.');
+      }
       assertValidId(id, 'ID người dùng');
       if (currentUser && id === currentUser.id) {
         throw new Error('Không thể tự xóa tài khoản đang đăng nhập.');
@@ -3998,6 +5037,13 @@ export function useRealtimeSync() {
           }
         }
         await commitInChunks(ops);
+        void recordAuditLog({
+          actionType: 'user_delete',
+          targetType: 'user',
+          targetId: id,
+          targetLabel: `${existing.internalName} (${existing.username})`,
+          summary: `Xóa hồ sơ nhân sự ${existing.internalName} (${existing.username})`,
+        });
         pushToast({
           title: 'Đã xóa người dùng',
           message: 'Tài khoản và dữ liệu phân công liên quan đã được gỡ bỏ.',
@@ -4007,42 +5053,298 @@ export function useRealtimeSync() {
         handleFirestoreError(err, OperationType.DELETE, `staffProfiles/${id}`);
       }
     },
-    [currentUser, staffProfilesRaw, assignments, dayOffs, kioskShifts, pushToast]
+    [
+      sessionCapabilities.canApproveGoogleLink,
+      currentUser,
+      staffProfilesRaw,
+      assignments,
+      dayOffs,
+      kioskShifts,
+      recordAuditLog,
+      pushToast,
+    ]
+  );
+
+  // --- DON VI / CUA HANG / QUAN / BO PHAN (STORES) CRUD ---
+
+  const createStore = useCallback(
+    async (payload: TakeawayStorePayloadInput) => {
+      if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      if (!sessionCapabilities.canManageTakeawayChain) {
+        throw new Error('Chỉ Quản trị viên, Owner hoặc Quản lý chuỗi mới có quyền cấu hình Đơn vị.');
+      }
+
+      const unitType: UnitType = normalizeUnitType(payload.unitType);
+      const name = clampString(payload.name, 120);
+      let code = clampString(payload.code, 40).toUpperCase();
+      const address = clampString(payload.address, 400);
+      const notes = clampString(payload.notes, 1000);
+      if (!name) throw new Error('Vui lòng nhập tên Đơn vị.');
+      if (!code) {
+        const prefix = unitType === 'shop' ? 'QN' : unitType === 'department' ? 'BP' : 'CH';
+        code = `${prefix}${String(stores.length + 1).padStart(2, '0')}`;
+      }
+      const nameKey = normalizeStoreNameKey(name);
+      if (stores.some((s) => normalizeStoreNameKey(s.name) === nameKey)) {
+        throw new Error('Tên Đơn vị này đã tồn tại.');
+      }
+
+      const storeId = `str_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+      try {
+        await setDoc(doc(db, 'stores', storeId), {
+          id: storeId,
+          code,
+          name,
+          unitType,
+          address,
+          notes,
+          isActive: payload.isActive !== false,
+          createdBy: currentUser.id,
+          createdByUid: firebaseUser.uid,
+          teamUids: activeTeamUids,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        void recordAuditLog({
+          actionType: 'unit_create',
+          targetType: 'unit',
+          targetId: storeId,
+          targetLabel: `${code} · ${name}`,
+          summary: `Tạo đơn vị mới [${unitTypeLabel(unitType)}] ${code} — ${name}`,
+        });
+        pushToast({
+          title: `Đã tạo ${unitTypeLabel(unitType)} mới`,
+          message: `${code ? `${code} — ` : ''}${name} đã sẵn sàng gán quầy & nhân sự.`,
+          tone: 'success',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `stores/${storeId}`);
+      }
+    },
+    [
+      firebaseUser,
+      currentUser,
+      sessionCapabilities.canManageTakeawayChain,
+      stores,
+      activeTeamUids,
+      recordAuditLog,
+      pushToast,
+    ]
+  );
+
+  const updateStore = useCallback(
+    async (id: string, payload: TakeawayStorePayloadInput) => {
+      if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      if (!sessionCapabilities.canManageTakeawayChain) {
+        throw new Error('Chỉ Quản trị viên, Owner hoặc Quản lý chuỗi mới có quyền sửa Đơn vị.');
+      }
+      assertValidId(id, 'ID Đơn vị');
+      const existing = stores.find((s) => s.id === id);
+      if (!existing) throw new Error('Không tìm thấy Đơn vị.');
+
+      const unitType: UnitType = normalizeUnitType(payload.unitType ?? existing.unitType);
+      const name = clampString(payload.name, 120);
+      const code = clampString(payload.code, 40).toUpperCase();
+      const address = clampString(payload.address, 400);
+      const notes = clampString(payload.notes, 1000);
+      if (!name) throw new Error('Tên Đơn vị không được để trống.');
+      const nameKey = normalizeStoreNameKey(name);
+      if (stores.some((s) => s.id !== id && normalizeStoreNameKey(s.name) === nameKey)) {
+        throw new Error('Tên Đơn vị này đã tồn tại.');
+      }
+
+      try {
+        const ops: Array<(batch: WriteBatch) => void> = [
+          (batch) =>
+            batch.update(doc(db, 'stores', id), {
+              code,
+              name,
+              unitType,
+              address,
+              notes,
+              isActive: payload.isActive !== false,
+              teamUids: activeTeamUids,
+              updatedAt: serverTimestamp(),
+            }),
+        ];
+
+        if (sessionCapabilities.canManageUsers && name !== existing.name) {
+          for (const p of staffProfilesRaw) {
+            if (p.storeId === id) {
+              ops.push((batch) =>
+                batch.update(doc(db, 'staffProfiles', p.id), {
+                  department: name,
+                  updatedAt: serverTimestamp(),
+                })
+              );
+            }
+          }
+        }
+
+        await commitInChunks(ops);
+        void recordAuditLog({
+          actionType: 'unit_update',
+          targetType: 'unit',
+          targetId: id,
+          targetLabel: `${code} · ${name}`,
+          summary: `Cập nhật đơn vị [${unitTypeLabel(unitType)}] ${name}`,
+        });
+        pushToast({
+          title: `Đã cập nhật ${unitTypeLabel(unitType)}`,
+          message: `Thông tin ${name} đã được lưu.`,
+          tone: 'success',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `stores/${id}`);
+      }
+    },
+    [
+      firebaseUser,
+      currentUser,
+      sessionCapabilities.canManageTakeawayChain,
+      sessionCapabilities.canManageUsers,
+      stores,
+      staffProfilesRaw,
+      activeTeamUids,
+      recordAuditLog,
+      pushToast,
+    ]
+  );
+
+  const toggleStoreActive = useCallback(
+    async (id: string, isActive: boolean) => {
+      if (!sessionCapabilities.canManageTakeawayChain) {
+        throw new Error('Bạn không có quyền thay đổi trạng thái Đơn vị.');
+      }
+      assertValidId(id, 'ID Đơn vị');
+      const existing = stores.find((s) => s.id === id);
+      try {
+        await updateDoc(doc(db, 'stores', id), {
+          isActive,
+          updatedAt: serverTimestamp(),
+        });
+        void recordAuditLog({
+          actionType: 'unit_toggle',
+          targetType: 'unit',
+          targetId: id,
+          targetLabel: existing ? `${existing.code} · ${existing.name}` : id,
+          summary: `${isActive ? 'Kích hoạt' : 'Tạm ngưng'} đơn vị ${existing?.name || id}`,
+        });
+        pushToast({
+          title: isActive ? 'Đã kích hoạt Đơn vị' : 'Đã tạm ngưng Đơn vị',
+          message: isActive ? 'Đơn vị đang hoạt động.' : 'Đơn vị đã chuyển trạng thái tạm ngưng.',
+          tone: 'info',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `stores/${id}`);
+      }
+    },
+    [sessionCapabilities.canManageTakeawayChain, stores, recordAuditLog, pushToast]
+  );
+
+  const deleteStore = useCallback(
+    async (id: string) => {
+      if (!sessionCapabilities.canManageTakeawayChain) {
+        throw new Error('Bạn không có quyền xóa Đơn vị.');
+      }
+      assertValidId(id, 'ID Đơn vị');
+      const existing = stores.find((s) => s.id === id);
+      if (takeawayKiosks.some((k) => k.storeId === id)) {
+        throw new Error('Đơn vị đang có quầy takeaway trực thuộc. Vui lòng chuyển hoặc gỡ liên kết quầy trước khi xóa.');
+      }
+      if (staffProfilesRaw.some((u) => u.storeId === id)) {
+        throw new Error('Đơn vị đang có nhân sự trực thuộc. Vui lòng chuyển đơn vị cho nhân sự trước khi xóa.');
+      }
+      try {
+        await deleteDoc(doc(db, 'stores', id));
+        void recordAuditLog({
+          actionType: 'unit_delete',
+          targetType: 'unit',
+          targetId: id,
+          targetLabel: existing ? `${existing.code} · ${existing.name}` : id,
+          summary: `Xóa đơn vị ${existing?.name || id}`,
+        });
+        pushToast({
+          title: 'Đã xóa Đơn vị',
+          message: 'Đơn vị đã được gỡ khỏi danh sách.',
+          tone: 'info',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `stores/${id}`);
+      }
+    },
+    [
+      sessionCapabilities.canManageTakeawayChain,
+      stores,
+      takeawayKiosks,
+      staffProfilesRaw,
+      recordAuditLog,
+      pushToast,
+    ]
   );
 
   // --- QUAY TAKEAWAY CRUD & ATTENDANCE ---
 
   const resolveKioskScopedManagerUids = useCallback(
-    (kioskId: string): string[] => {
+    (kioskId: string, overrideStoreId?: string): string[] => {
+      const storeId =
+        overrideStoreId !== undefined
+          ? overrideStoreId
+          : takeawayKiosks.find((k) => k.id === kioskId)?.storeId || '';
       const uids = staffProfilesRaw
         .filter(
           (p) =>
             p.isActive &&
             p.linkedUid &&
             (isChainOperatorRole(p.role) ||
-              (p.role === 'store_manager' && p.assignedKioskIds.includes(kioskId)))
+              (p.role === 'store_manager' &&
+                (p.assignedKioskIds.includes(kioskId) ||
+                  (storeId !== '' && p.assignedStoreIds.includes(storeId)))))
         )
         .map((p) => p.linkedUid);
       if (firebaseUser?.uid) uids.push(firebaseUser.uid);
       return boundTeamUids(uids);
     },
-    [staffProfilesRaw, firebaseUser?.uid]
+    [staffProfilesRaw, takeawayKiosks, firebaseUser?.uid]
   );
 
   const resolveKioskScopedViewerUids = useCallback(
-    (kioskId: string): string[] => {
+    (kioskId: string, overrideStoreId?: string): string[] => {
+      const storeId =
+        overrideStoreId !== undefined
+          ? overrideStoreId
+          : takeawayKiosks.find((k) => k.id === kioskId)?.storeId || '';
       const uids = staffProfilesRaw
         .filter(
           (p) =>
             p.isActive &&
             p.linkedUid &&
-            (p.role !== 'store_manager' || p.assignedKioskIds.includes(kioskId))
+            (p.role !== 'store_manager' ||
+              p.assignedKioskIds.includes(kioskId) ||
+              (storeId !== '' && p.assignedStoreIds.includes(storeId)))
         )
         .map((p) => p.linkedUid);
       if (firebaseUser?.uid) uids.push(firebaseUser.uid);
       return boundTeamUids(uids);
     },
-    [staffProfilesRaw, firebaseUser?.uid]
+    [staffProfilesRaw, takeawayKiosks, firebaseUser?.uid]
+  );
+
+  const isAssignedStoreManagerForKiosk = useCallback(
+    (kioskId: string): boolean => {
+      if (sessionCapabilities.role !== 'store_manager') return false;
+      if (sessionCapabilities.assignedKioskIds.includes(kioskId)) return true;
+      const kioskStoreId = takeawayKiosks.find((k) => k.id === kioskId)?.storeId || '';
+      return Boolean(
+        kioskStoreId && sessionCapabilities.assignedStoreIds?.includes(kioskStoreId)
+      );
+    },
+    [
+      sessionCapabilities.role,
+      sessionCapabilities.assignedKioskIds,
+      sessionCapabilities.assignedStoreIds,
+      takeawayKiosks,
+    ]
   );
 
   const createKiosk = useCallback(
@@ -4052,6 +5354,7 @@ export function useRealtimeSync() {
         throw new Error('Chỉ Owner, Quản lý chuỗi hoặc Quản trị viên mới có thể tạo quầy takeaway mới.');
       }
 
+      const storeId = clampString(payload.storeId || '', 128);
       const code = clampString(payload.code, 40).toUpperCase();
       const name = clampString(payload.name, 160);
       const address = clampString(payload.address, 400);
@@ -4070,12 +5373,13 @@ export function useRealtimeSync() {
       }
 
       const kioskId = `ksk_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
-      const managerUids = resolveKioskScopedManagerUids(kioskId);
-      const viewerUids = resolveKioskScopedViewerUids(kioskId);
+      const managerUids = resolveKioskScopedManagerUids(kioskId, storeId);
+      const viewerUids = resolveKioskScopedViewerUids(kioskId, storeId);
 
       try {
         await setDoc(doc(db, 'takeawayKiosks', kioskId), {
           id: kioskId,
+          storeId,
           code,
           name,
           address,
@@ -4093,6 +5397,9 @@ export function useRealtimeSync() {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        if (sessionCapabilities.canManageUsers) {
+          await syncTeamUidsEverywhere().catch(() => {});
+        }
         pushToast({
           title: 'Đã tạo quầy takeaway mới',
           message: `${code} — ${name} đã sẵn sàng xếp ca & chấm công GPS.`,
@@ -4106,8 +5413,10 @@ export function useRealtimeSync() {
       firebaseUser,
       currentUser,
       sessionCapabilities.canManageTakeawayChain,
+      sessionCapabilities.canManageUsers,
       resolveKioskScopedManagerUids,
       resolveKioskScopedViewerUids,
+      syncTeamUidsEverywhere,
       pushToast,
     ]
   );
@@ -4117,13 +5426,15 @@ export function useRealtimeSync() {
       if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
       assertValidId(id, 'ID quầy');
       const isChainOp = sessionCapabilities.canManageTakeawayChain;
-      const isAssignedStoreMgr =
-        sessionCapabilities.role === 'store_manager' &&
-        sessionCapabilities.assignedKioskIds.includes(id);
+      const isAssignedStoreMgr = isAssignedStoreManagerForKiosk(id);
       if (!isChainOp && !isAssignedStoreMgr) {
         throw new Error('Bạn không có quyền chỉnh sửa cấu hình quầy này.');
       }
 
+      const existingKiosk = takeawayKiosks.find((k) => k.id === id);
+      const nextStoreId = isChainOp
+        ? clampString(payload.storeId ?? existingKiosk?.storeId ?? '', 128)
+        : existingKiosk?.storeId || '';
       const code = clampString(payload.code, 40).toUpperCase();
       const name = clampString(payload.name, 160);
       const address = clampString(payload.address, 400);
@@ -4155,12 +5466,16 @@ export function useRealtimeSync() {
           isActive: payload.isActive !== false,
           ...(isChainOp
             ? {
-                managerUids: resolveKioskScopedManagerUids(id),
-                viewerUids: resolveKioskScopedViewerUids(id),
+                storeId: nextStoreId,
+                managerUids: resolveKioskScopedManagerUids(id, nextStoreId),
+                viewerUids: resolveKioskScopedViewerUids(id, nextStoreId),
               }
             : {}),
           updatedAt: serverTimestamp(),
         });
+        if (isChainOp && (existingKiosk?.storeId || '') !== nextStoreId) {
+          await syncTeamUidsEverywhere().catch(() => {});
+        }
         pushToast({
           title: 'Đã cập nhật quầy takeaway',
           message: `Cấu hình điểm bán ${name} (${radiusMeters}m) đã được lưu.`,
@@ -4174,10 +5489,11 @@ export function useRealtimeSync() {
       firebaseUser,
       currentUser,
       sessionCapabilities.canManageTakeawayChain,
-      sessionCapabilities.role,
-      sessionCapabilities.assignedKioskIds,
+      isAssignedStoreManagerForKiosk,
+      takeawayKiosks,
       resolveKioskScopedManagerUids,
       resolveKioskScopedViewerUids,
+      syncTeamUidsEverywhere,
       pushToast,
     ]
   );
@@ -4186,9 +5502,7 @@ export function useRealtimeSync() {
     async (id: string, isActive: boolean) => {
       assertValidId(id, 'ID quầy');
       const isChainOp = sessionCapabilities.canManageTakeawayChain;
-      const isAssignedStoreMgr =
-        sessionCapabilities.role === 'store_manager' &&
-        sessionCapabilities.assignedKioskIds.includes(id);
+      const isAssignedStoreMgr = isAssignedStoreManagerForKiosk(id);
       if (!isChainOp && !isAssignedStoreMgr) {
         throw new Error('Bạn không có quyền thay đổi trạng thái quầy này.');
       }
@@ -4208,8 +5522,7 @@ export function useRealtimeSync() {
     },
     [
       sessionCapabilities.canManageTakeawayChain,
-      sessionCapabilities.role,
-      sessionCapabilities.assignedKioskIds,
+      isAssignedStoreManagerForKiosk,
       pushToast,
     ]
   );
@@ -4219,9 +5532,7 @@ export function useRealtimeSync() {
       if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
       assertValidId(payload.kioskId, 'ID quầy');
       const isChainOp = sessionCapabilities.canManageTakeawayChain;
-      const isAssignedStoreMgr =
-        sessionCapabilities.role === 'store_manager' &&
-        sessionCapabilities.assignedKioskIds.includes(payload.kioskId);
+      const isAssignedStoreMgr = isAssignedStoreManagerForKiosk(payload.kioskId);
       if (!isChainOp && !isAssignedStoreMgr) {
         throw new Error('Bạn không có quyền xếp ca cho quầy takeaway này.');
       }
@@ -4344,8 +5655,7 @@ export function useRealtimeSync() {
       firebaseUser,
       currentUser,
       sessionCapabilities.canManageTakeawayChain,
-      sessionCapabilities.role,
-      sessionCapabilities.assignedKioskIds,
+      isAssignedStoreManagerForKiosk,
       takeawayKiosks,
       staffProfilesRaw,
       kioskShifts,
@@ -4361,9 +5671,7 @@ export function useRealtimeSync() {
       const existing = kioskShifts.find((s) => s.id === shiftId);
       if (!existing) throw new Error('Không tìm thấy ca làm cần xóa.');
       const isChainOp = sessionCapabilities.canManageTakeawayChain;
-      const isAssignedStoreMgr =
-        sessionCapabilities.role === 'store_manager' &&
-        sessionCapabilities.assignedKioskIds.includes(existing.kioskId);
+      const isAssignedStoreMgr = isAssignedStoreManagerForKiosk(existing.kioskId);
       if (!isChainOp && !isAssignedStoreMgr) {
         throw new Error('Bạn không có quyền xóa ca tại quầy này.');
       }
@@ -4381,8 +5689,7 @@ export function useRealtimeSync() {
     [
       kioskShifts,
       sessionCapabilities.canManageTakeawayChain,
-      sessionCapabilities.role,
-      sessionCapabilities.assignedKioskIds,
+      isAssignedStoreManagerForKiosk,
       pushToast,
     ]
   );
@@ -4670,9 +5977,7 @@ export function useRealtimeSync() {
       if (!existing) throw new Error('Không tìm thấy phản hồi cần cập nhật.');
 
       const isChainOp = sessionCapabilities.canManageTakeawayChain;
-      const isAssignedStoreMgr =
-        sessionCapabilities.role === 'store_manager' &&
-        sessionCapabilities.assignedKioskIds.includes(existing.kioskId);
+      const isAssignedStoreMgr = isAssignedStoreManagerForKiosk(existing.kioskId);
       if (!isChainOp && !isAssignedStoreMgr) {
         throw new Error('Bạn không có quyền xử lý phản hồi của quầy này.');
       }
@@ -4702,8 +6007,7 @@ export function useRealtimeSync() {
       currentUser,
       kioskFeedbacks,
       sessionCapabilities.canManageTakeawayChain,
-      sessionCapabilities.role,
-      sessionCapabilities.assignedKioskIds,
+      isAssignedStoreManagerForKiosk,
       pushToast,
     ]
   );
@@ -4717,6 +6021,7 @@ export function useRealtimeSync() {
       assignments,
       notifications,
       dayOffs,
+      stores,
       takeawayKiosks,
       kioskShifts,
       kioskAttendances,
@@ -4729,6 +6034,7 @@ export function useRealtimeSync() {
     assignments,
     notifications,
     dayOffs,
+    stores,
     takeawayKiosks,
     kioskShifts,
     kioskAttendances,
@@ -4758,6 +6064,45 @@ export function useRealtimeSync() {
       );
 
       try {
+        // 0. Upsert stores if included in backup
+        if (Array.isArray(payload.stores) && payload.stores.length > 0) {
+          const existingStoreSet = new Set(stores.map((s) => s.id));
+          const storeOps: Array<(batch: WriteBatch) => void> = payload.stores.map((st) => {
+            const storeId = sanitizeId(st.id, 'str');
+            const unitType = normalizeUnitType(st.unitType);
+            return (batch) => {
+              if (existingStoreSet.has(storeId)) {
+                batch.update(doc(db, 'stores', storeId), {
+                  code: clampString(st.code, 40).toUpperCase(),
+                  name: clampString(st.name || 'Cửa hàng', 120),
+                  unitType,
+                  address: clampString(st.address, 400),
+                  notes: clampString(st.notes, 1000),
+                  isActive: st.isActive !== false,
+                  teamUids,
+                  updatedAt: serverTimestamp(),
+                });
+              } else {
+                batch.set(doc(db, 'stores', storeId), {
+                  id: storeId,
+                  code: clampString(st.code, 40).toUpperCase(),
+                  name: clampString(st.name || 'Cửa hàng', 120),
+                  unitType,
+                  address: clampString(st.address, 400),
+                  notes: clampString(st.notes, 1000),
+                  isActive: st.isActive !== false,
+                  createdBy: clampString(st.createdBy || currentUser?.id || 'usr_admin_1', 128),
+                  createdByUid: firebaseUser.uid,
+                  teamUids,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            };
+          });
+          await commitInChunks(storeOps);
+        }
+
         // 1. Upsert users -> staffProfiles + staffPrivate + members/admins access sync
         const userOps: Array<(batch: WriteBatch) => void> = [];
         for (const u of payload.users) {
@@ -4768,6 +6113,16 @@ export function useRealtimeSync() {
           const role: UserRole = normalizeUserRole(u.role as LegacyUserRole);
           const canScheduleOpenings = resolveCanScheduleOpenings(role, u.canScheduleOpenings);
           const canGoOpening = resolveCanGoOpening(u.canGoOpening);
+          const allowedWorkspaces =
+            u.allowedWorkspaces !== undefined
+              ? resolveAllowedWorkspaces(u.allowedWorkspaces)
+              : resolveAllowedWorkspaces(prev?.allowedWorkspaces);
+          const defaultWorkspace = resolveDefaultWorkspace(
+            u.defaultWorkspace !== undefined ? u.defaultWorkspace : prev?.defaultWorkspace,
+            allowedWorkspaces
+          );
+          const assignedStoreIds =
+            role === 'store_manager' ? sanitizeStoreIds(u.assignedStoreIds) : [];
           const assignedKioskIds =
             role === 'store_manager' ? sanitizeKioskIds(u.assignedKioskIds) : [];
           const isActive = Boolean(u.isActive);
@@ -4783,7 +6138,11 @@ export function useRealtimeSync() {
                 role,
                 canScheduleOpenings,
                 canGoOpening,
+                allowedWorkspaces,
+                defaultWorkspace,
+                assignedStoreIds,
                 assignedKioskIds,
+                storeId: clampString(u.storeId || '', 128),
                 department: clampString(u.department, 120),
                 isActive,
                 linkedUid,
@@ -4798,10 +6157,15 @@ export function useRealtimeSync() {
                 role,
                 canScheduleOpenings,
                 canGoOpening,
+                allowedWorkspaces,
+                defaultWorkspace,
+                assignedStoreIds,
                 assignedKioskIds,
+                storeId: clampString(u.storeId || '', 128),
                 department: clampString(u.department, 120),
                 isActive,
                 linkedUid,
+                createdByUid: clampString(u.createdByUid || firebaseUser.uid, 128),
                 teamUids,
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
@@ -4835,6 +6199,10 @@ export function useRealtimeSync() {
               nextCanScheduleOpenings: canScheduleOpenings,
               previousAssignedKioskIds: prev?.assignedKioskIds ?? assignedKioskIds,
               nextAssignedKioskIds: assignedKioskIds,
+              previousAllowedWorkspaces: prev?.allowedWorkspaces,
+              nextAllowedWorkspaces: allowedWorkspaces,
+              previousDefaultWorkspace: prev?.defaultWorkspace,
+              nextDefaultWorkspace: defaultWorkspace,
             });
 
             const memberSnap = await getDoc(doc(db, 'members', linkedUid)).catch(() => null);
@@ -4850,6 +6218,9 @@ export function useRealtimeSync() {
                     staffId,
                     role,
                     canScheduleOpenings,
+                    allowedWorkspaces,
+                    defaultWorkspace,
+                    assignedStoreIds,
                     assignedKioskIds,
                     isActive,
                     updatedAt: serverTimestamp(),
@@ -4860,6 +6231,9 @@ export function useRealtimeSync() {
                     staffId,
                     role,
                     canScheduleOpenings,
+                    allowedWorkspaces,
+                    defaultWorkspace,
+                    assignedStoreIds,
                     assignedKioskIds,
                     isActive,
                     inviteId: '',
@@ -5023,12 +6397,14 @@ export function useRealtimeSync() {
           const existingKioskSet = new Set(takeawayKiosks.map((k) => k.id));
           const kioskOps: Array<(batch: WriteBatch) => void> = payload.takeawayKiosks.map((k) => {
             const kioskId = sanitizeId(k.id, 'ksk');
-            const managerUids = resolveKioskScopedManagerUids(kioskId);
-            const viewerUids = resolveKioskScopedViewerUids(kioskId);
+            const storeId = clampString(k.storeId || '', 128);
+            const managerUids = resolveKioskScopedManagerUids(kioskId, storeId);
+            const viewerUids = resolveKioskScopedViewerUids(kioskId, storeId);
             const templates = sanitizeShiftTemplates(k.shiftTemplates);
             return (batch) => {
               if (existingKioskSet.has(kioskId)) {
                 batch.update(doc(db, 'takeawayKiosks', kioskId), {
+                  storeId,
                   code: clampString(k.code, 40),
                   name: clampString(k.name, 160),
                   address: clampString(k.address, 400),
@@ -5046,6 +6422,7 @@ export function useRealtimeSync() {
               } else {
                 batch.set(doc(db, 'takeawayKiosks', kioskId), {
                   id: kioskId,
+                  storeId,
                   code: clampString(k.code || kioskId, 40),
                   name: clampString(k.name || 'Quầy Takeaway', 160),
                   address: clampString(k.address || 'Đang cập nhật', 400),
@@ -5069,6 +6446,14 @@ export function useRealtimeSync() {
           await commitInChunks(kioskOps);
         }
 
+        void recordAuditLog({
+          actionType: 'system_import',
+          targetType: 'system',
+          targetId: 'backup_json',
+          targetLabel: 'Phục hồi JSON',
+          summary: `Nhập bản sao lưu JSON gồm ${payload.users.length} nhân sự và ${payload.openings.length} sự kiện`,
+        });
+
         pushToast({
           title: 'Đã nhập bản sao lưu thành công',
           message: `Đã đồng bộ ${payload.users.length} nhân sự và ${payload.openings.length} sự kiện lên đám mây.`,
@@ -5082,6 +6467,7 @@ export function useRealtimeSync() {
       firebaseUser,
       staffProfilesRaw,
       staffPrivateMap,
+      stores,
       openings,
       assignments,
       dayOffs,
@@ -5090,8 +6476,23 @@ export function useRealtimeSync() {
       currentUser?.id,
       resolveKioskScopedManagerUids,
       resolveKioskScopedViewerUids,
+      recordAuditLog,
       pushToast,
     ]
+  );
+
+  const syncTeamAccessWithAudit = useCallback(
+    async (extraUid?: string) => {
+      await syncTeamUidsEverywhere(extraUid);
+      void recordAuditLog({
+        actionType: 'system_sync',
+        targetType: 'system',
+        targetId: 'team_access',
+        targetLabel: 'Đồng bộ quyền & bản đồ',
+        summary: 'Đồng bộ thủ công quyền truy cập dữ liệu và bản đồ điểm bán cho toàn đội ngũ',
+      });
+    },
+    [syncTeamUidsEverywhere, recordAuditLog]
   );
 
   return {
@@ -5103,8 +6504,10 @@ export function useRealtimeSync() {
     adminUsers,
     joinRequestStatus,
     joinRequests,
+    auditLogs,
     currentUser,
     snapshot,
+    stores,
     takeawayKiosks,
     kioskShifts,
     kioskAttendances,
@@ -5124,6 +6527,7 @@ export function useRealtimeSync() {
     submitJoinRequest,
     logout,
     fetchSnapshot,
+    updateSelfDefaultWorkspace,
     createOpening,
     updateOpening,
     cancelOpening,
@@ -5142,8 +6546,12 @@ export function useRealtimeSync() {
     linkGoogleAccountToStaff,
     approveAndCreateUserFromRequest,
     dismissJoinRequest,
-    syncTeamUidsEverywhere,
+    syncTeamUidsEverywhere: syncTeamAccessWithAudit,
     deleteUser,
+    createStore,
+    updateStore,
+    toggleStoreActive,
+    deleteStore,
     createKiosk,
     updateKiosk,
     toggleKioskActive,

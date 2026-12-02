@@ -23,13 +23,19 @@ import {
 import { normalizeVapidSubject } from './src/server/pushConfig.ts';
 import { verifyCronSecret } from './src/server/cronAuth.ts';
 import {
+  canAccessConfigTabRole,
+  canApproveGoogleLinkRole,
+  canCreateStaffRole,
   isChainOperatorRole,
   normalizeUserRole,
+  resolveAllowedWorkspaces,
   resolveCanScheduleOpenings,
+  resolveDefaultWorkspace,
   sanitizeKioskIds,
   sanitizeStoreIds,
 } from './src/lib/firestoreValidation.ts';
 import type {
+  AppModuleId,
   AppNotification,
   Assignment,
   ConfirmationStatus,
@@ -51,9 +57,9 @@ function readServerAppVersion(): string {
   try {
     const pkgRaw = fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8');
     const parsed = JSON.parse(pkgRaw) as { version?: string };
-    return typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '3.0.0';
+    return typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '3.2.0';
   } catch {
-    return '3.0.0';
+    return '3.2.0';
   }
 }
 
@@ -81,10 +87,14 @@ interface MemberAccessContext {
   role: UserRole;
   canScheduleOpenings: boolean;
   canEditGoOpening: boolean;
+  canCreateStaff: boolean;
+  canApproveGoogleLink: boolean;
   canManageTakeawayChain: boolean;
   canManageAssignedKiosks: boolean;
   assignedStoreIds: string[];
   assignedKioskIds: string[];
+  allowedWorkspaces: AppModuleId[];
+  defaultWorkspace: AppModuleId;
   staffId: string | null;
 }
 
@@ -216,6 +226,8 @@ async function resolveMemberAccess(
           canScheduleOpenings?: { booleanValue?: boolean };
           assignedStoreIds?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
           assignedKioskIds?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
+          allowedWorkspaces?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
+          defaultWorkspace?: { stringValue?: string };
           staffId?: { stringValue?: string };
         };
       };
@@ -228,6 +240,15 @@ async function resolveMemberAccess(
       );
       const assignedKioskIds = sanitizeKioskIds(
         docJson.fields?.assignedKioskIds?.arrayValue?.values?.map((v) => v.stringValue || '') || []
+      );
+      const hasAllowedWorkspacesField = docJson.fields?.allowedWorkspaces !== undefined;
+      const rawAllowedWorkspaces = hasAllowedWorkspacesField
+        ? docJson.fields?.allowedWorkspaces?.arrayValue?.values?.map((v) => v.stringValue || '') || []
+        : undefined;
+      const allowedWorkspaces = resolveAllowedWorkspaces(rawAllowedWorkspaces);
+      const defaultWorkspace = resolveDefaultWorkspace(
+        docJson.fields?.defaultWorkspace?.stringValue,
+        allowedWorkspaces
       );
       docStaffId = docJson.fields?.staffId?.stringValue || null;
 
@@ -252,6 +273,8 @@ async function resolveMemberAccess(
         ? true
         : resolveCanScheduleOpenings(role, rawCanSchedule);
       const canEditGoOpening = isBootstrap || role === 'admin' || role === 'chain_manager';
+      const canCreateStaff = isBootstrap || (isActive && canCreateStaffRole(role));
+      const canApproveGoogleLink = isBootstrap || (isActive && canApproveGoogleLinkRole(role));
       const canManageTakeawayChain = isBootstrap || isChainOperatorRole(role);
       const canManageAssignedKiosks =
         canManageTakeawayChain ||
@@ -264,10 +287,14 @@ async function resolveMemberAccess(
             role: 'admin',
             canScheduleOpenings: true,
             canEditGoOpening: true,
+            canCreateStaff: true,
+            canApproveGoogleLink: true,
             canManageTakeawayChain: true,
             canManageAssignedKiosks: true,
             assignedStoreIds: [],
             assignedKioskIds: [],
+            allowedWorkspaces,
+            defaultWorkspace,
             staffId: docStaffId,
           }
         : {
@@ -275,10 +302,14 @@ async function resolveMemberAccess(
             role,
             canScheduleOpenings,
             canEditGoOpening,
+            canCreateStaff,
+            canApproveGoogleLink,
             canManageTakeawayChain,
             canManageAssignedKiosks,
             assignedStoreIds: role === 'store_manager' ? assignedStoreIds : [],
             assignedKioskIds: role === 'store_manager' ? assignedKioskIds : [],
+            allowedWorkspaces,
+            defaultWorkspace,
             staffId: docStaffId,
           };
       memberAccessCache.set(claims.uid, { access, expiresAt: Date.now() + 15_000 });
@@ -292,10 +323,14 @@ async function resolveMemberAccess(
             role: 'admin',
             canScheduleOpenings: true,
             canEditGoOpening: true,
+            canCreateStaff: true,
+            canApproveGoogleLink: true,
             canManageTakeawayChain: true,
             canManageAssignedKiosks: true,
             assignedStoreIds: [],
             assignedKioskIds: [],
+            allowedWorkspaces: ['opening'],
+            defaultWorkspace: 'opening',
             staffId: null,
           }
         : {
@@ -303,10 +338,14 @@ async function resolveMemberAccess(
             role: 'staff',
             canScheduleOpenings: false,
             canEditGoOpening: false,
+            canCreateStaff: false,
+            canApproveGoogleLink: false,
             canManageTakeawayChain: false,
             canManageAssignedKiosks: false,
             assignedStoreIds: [],
             assignedKioskIds: [],
+            allowedWorkspaces: ['opening'],
+            defaultWorkspace: 'opening',
             staffId: null,
           };
       memberAccessCache.set(claims.uid, { access, expiresAt: Date.now() + 15_000 });
@@ -322,10 +361,14 @@ async function resolveMemberAccess(
       role: 'admin',
       canScheduleOpenings: true,
       canEditGoOpening: true,
+      canCreateStaff: true,
+      canApproveGoogleLink: true,
       canManageTakeawayChain: true,
       canManageAssignedKiosks: true,
       assignedStoreIds: [],
       assignedKioskIds: [],
+      allowedWorkspaces: ['opening'],
+      defaultWorkspace: 'opening',
       staffId: docStaffId,
     };
     memberAccessCache.set(claims.uid, { access: fallback, expiresAt: Date.now() + 15_000 });
@@ -1746,17 +1789,30 @@ async function startServer(): Promise<void> {
           (assignedKioskIds.length > 0 || assignedStoreIds.length > 0))
     );
 
+    const allowedWorkspaces = access?.allowedWorkspaces ?? ['opening'];
+    const defaultWorkspace = resolveDefaultWorkspace(access?.defaultWorkspace, allowedWorkspaces);
+    const canAccessConfigTab = Boolean(
+      isActiveMemberSession && canAccessConfigTabRole(accessRole)
+    );
+
     const payload: SessionCapabilities = {
       isActive: isActiveMemberSession,
       role: accessRole,
       canManageSchedule,
       canScheduleOpenings: Boolean(isActiveMemberSession && access?.canScheduleOpenings),
       canEditGoOpening: Boolean(isActiveMemberSession && access?.canEditGoOpening),
+      canCreateStaff: Boolean(isActiveMemberSession && (access?.canCreateStaff ?? canCreateStaffRole(accessRole))),
+      canApproveGoogleLink: Boolean(
+        isActiveMemberSession && (access?.canApproveGoogleLink ?? canApproveGoogleLinkRole(accessRole))
+      ),
       canManageUsers: Boolean(isActiveMemberSession && accessRole === 'admin'),
+      canAccessConfigTab,
       canManageTakeawayChain,
       canManageAssignedKiosks,
       assignedStoreIds,
       assignedKioskIds,
+      allowedWorkspaces,
+      defaultWorkspace,
       isBootstrapSession,
       staffId: access?.staffId || null,
     };
@@ -1930,7 +1986,10 @@ async function startServer(): Promise<void> {
         };
         const isActive = json.fields?.isActive?.booleanValue === true;
         const role = normalizeUserRole(json.fields?.role?.stringValue);
-        if (isActive && (isChainOperatorRole(role) || role === 'store_manager')) {
+        if (
+          isActive &&
+          (isChainOperatorRole(role) || role === 'store_manager' || role === 'shop_manager')
+        ) {
           return staffId;
         }
         return null;

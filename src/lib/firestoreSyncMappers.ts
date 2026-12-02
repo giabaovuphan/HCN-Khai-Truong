@@ -1,13 +1,17 @@
 import type { WriteBatch } from 'firebase/firestore';
 import {
   clampRadiusMeters,
+  normalizeUnitType,
   normalizeUserRole,
+  resolveAllowedWorkspaces,
   resolveCanGoOpening,
   resolveCanScheduleOpenings,
+  resolveDefaultWorkspace,
   sanitizeKioskIds,
   sanitizeStoreIds,
   sanitizeSafeHttpUrl,
   sanitizeShiftTemplates,
+  VALID_AUDIT_ACTION_TYPES,
   VALID_FEEDBACK_CATEGORIES,
   VALID_FEEDBACK_PRIORITIES,
   VALID_FEEDBACK_STATUSES,
@@ -15,8 +19,11 @@ import {
   VALID_SESSIONS,
 } from './firestoreValidation';
 import type {
+  AppModuleId,
   AppNotification,
   Assignment,
+  AuditLogActionType,
+  AuditLogEntry,
   ConfirmationStatus,
   JoinRequestItem,
   KioskAttendance,
@@ -45,12 +52,15 @@ export interface RawStaffProfile {
   role: UserRole;
   canScheduleOpenings: boolean;
   canGoOpening: boolean;
+  allowedWorkspaces: AppModuleId[];
+  defaultWorkspace: AppModuleId;
   storeId: string;
   assignedStoreIds: string[];
   assignedKioskIds: string[];
   department: string;
   isActive: boolean;
   linkedUid: string;
+  createdByUid: string;
   teamUids: string[];
   createdAt: string;
 }
@@ -152,6 +162,7 @@ export function normalizeStaffScheduleEntries(
 export function mapStaffProfileDoc(d: FirestoreDocLike): RawStaffProfile {
   const data = d.data();
   const role = normalizeUserRole(data.role);
+  const allowedWorkspaces = resolveAllowedWorkspaces(data.allowedWorkspaces);
   return {
     id: d.id,
     internalName: String(data.internalName || ''),
@@ -159,12 +170,15 @@ export function mapStaffProfileDoc(d: FirestoreDocLike): RawStaffProfile {
     role,
     canScheduleOpenings: resolveCanScheduleOpenings(role, data.canScheduleOpenings),
     canGoOpening: resolveCanGoOpening(data.canGoOpening),
+    allowedWorkspaces,
+    defaultWorkspace: resolveDefaultWorkspace(data.defaultWorkspace, allowedWorkspaces),
     storeId: String(data.storeId || ''),
     assignedStoreIds: sanitizeStoreIds(data.assignedStoreIds),
     assignedKioskIds: sanitizeKioskIds(data.assignedKioskIds),
     department: String(data.department || ''),
     isActive: Boolean(data.isActive),
     linkedUid: String(data.linkedUid || ''),
+    createdByUid: String(data.createdByUid || ''),
     teamUids: Array.isArray(data.teamUids) ? (data.teamUids as string[]) : [],
     createdAt: tsToIso(data.createdAt),
   };
@@ -254,6 +268,7 @@ export function mapStoreDoc(d: FirestoreDocLike): TakeawayStore {
     id: d.id,
     code: String(data.code || ''),
     name: String(data.name || ''),
+    unitType: normalizeUnitType(data.unitType),
     address: String(data.address || ''),
     notes: String(data.notes || ''),
     isActive: data.isActive !== false,
@@ -445,5 +460,32 @@ export function sortKioskFeedbacksList(list: KioskFeedback[]): KioskFeedback[] {
       statusWeight[a.status] - statusWeight[b.status] ||
       b.createdAt.localeCompare(a.createdAt)
   );
+}
+
+export function mapAuditLogDoc(d: FirestoreDocLike): AuditLogEntry {
+  const data = d.data();
+  const rawAction = String(data.actionType || 'user_update') as AuditLogActionType;
+  const rawTargetType = String(data.targetType || 'system');
+  const targetType: AuditLogEntry['targetType'] =
+    rawTargetType === 'user' || rawTargetType === 'unit' || rawTargetType === 'google_request'
+      ? rawTargetType
+      : 'system';
+  return {
+    id: d.id,
+    actorUid: String(data.actorUid || ''),
+    actorUserId: String(data.actorUserId || ''),
+    actorName: String(data.actorName || ''),
+    actorRole: normalizeUserRole(data.actorRole),
+    actionType: VALID_AUDIT_ACTION_TYPES.includes(rawAction) ? rawAction : 'user_update',
+    targetType,
+    targetId: String(data.targetId || ''),
+    targetLabel: String(data.targetLabel || ''),
+    summary: String(data.summary || ''),
+    createdAt: tsToIso(data.createdAt),
+  };
+}
+
+export function sortAuditLogsList(list: AuditLogEntry[], maxItems = 120): AuditLogEntry[] {
+  return [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, maxItems);
 }
 

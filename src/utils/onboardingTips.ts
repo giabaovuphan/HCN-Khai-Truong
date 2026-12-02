@@ -1,12 +1,25 @@
+import type { AppModuleId, TopWorkspace, UserRole } from '../shared/types.ts';
+import { normalizeUserRole } from '../lib/firestoreValidation.ts';
+import { roleLabel } from './scheduleUtils.ts';
+
 export type OnboardingRoleGroup = 'staff' | 'manager' | 'admin';
 
 export type OnboardingAppTab = 'schedule' | 'map' | 'notifications' | 'admin';
+
+export type OnboardingTakeawayTab =
+  | 'tk_attendance'
+  | 'tk_kiosks'
+  | 'tk_map'
+  | 'tk_feedback'
+  | 'notifications';
 
 export interface OnboardingTipStep {
   id: string;
   targetId: string;
   fallbackTargetId?: string;
+  requiredWorkspace?: TopWorkspace;
   requiredTab: OnboardingAppTab;
+  requiredTakeawayTab?: OnboardingTakeawayTab;
   title: string;
   description: string;
   actionHint: string;
@@ -222,12 +235,13 @@ const ALL_ONBOARDING_STEPS: OnboardingTipStep[] = [
   },
   {
     id: 'admin-users',
-    targetId: 'nav-admin',
-    requiredTab: 'admin',
-    title: 'Quản trị nhân sự & khóa an toàn',
+    targetId: 'workspace-config-tab',
+    fallbackTargetId: 'nav-schedule',
+    requiredTab: 'schedule',
+    title: 'Tab Cấu hình, phân quyền phân hệ & đơn vị',
     description:
-      'Duyệt yêu cầu tham gia, liên kết Gmail nhân viên, phân quyền Quản lý / Nhân viên. Khi khóa tài khoản đang có lịch khai trương sắp tới, app sẽ cảnh báo danh sách lịch trước khi xác nhận.',
-    actionHint: 'Chỉ tài khoản Quản trị viên mới thấy và thao tác được mục Tài khoản này.',
+      'Tab Cấu hình ở thanh phân hệ trên cùng tập trung quản lý Người dùng (cấp quyền Khai Trương / Quầy Takeaway và phân hệ mặc định), Danh mục Quán/Cửa hàng/Bộ phận, Duyệt Google, Nhật ký thao tác và Sao lưu dữ liệu.',
+    actionHint: 'Bấm tab Cấu hình bên phải thanh phân hệ để quản trị người dùng, đơn vị và hệ thống.',
     roles: ['admin'],
   },
 ];
@@ -253,3 +267,267 @@ export function buildOnboardingStepsForRole(
     return step;
   });
 }
+
+export interface InteractiveTourConfig {
+  role: UserRole;
+  canScheduleOpenings: boolean;
+  allowedWorkspaces: AppModuleId[];
+  canAccessConfigTab: boolean;
+}
+
+export function onboardingExactRoleTitle(role: UserRole | string | null | undefined): string {
+  return roleLabel(normalizeUserRole(role));
+}
+
+export function buildInteractiveTourSteps(config: InteractiveTourConfig): OnboardingTipStep[] {
+  const role = normalizeUserRole(config.role);
+  const roleGroup: OnboardingRoleGroup =
+    role === 'admin'
+      ? 'admin'
+      : role === 'staff'
+      ? 'staff'
+      : 'manager';
+  const hasOpening = config.allowedWorkspaces.includes('opening');
+  const hasTakeaway = config.allowedWorkspaces.includes('takeaway');
+  const canConfig = config.canAccessConfigTab;
+
+  const steps: OnboardingTipStep[] = [];
+
+  if (hasOpening) {
+    const roleWelcomeMap: Record<UserRole, { title: string; description: string; hint: string }> = {
+      staff: {
+        title: 'Chào mừng Nhân viên đến Khai Trương',
+        description:
+          'Bạn xem được lịch các điểm khai trương mình tham gia, đồng đội cùng điểm, bản đồ chỉ đường và tự quản lý lịch nghỉ (OFF) cá nhân.',
+        hint: 'Thanh điều hướng giúp chuyển nhanh giữa Lịch trình, Bản đồ và Thông báo.',
+      },
+      shop_manager: {
+        title: 'Chào mừng Quản lý quán',
+        description: config.canScheduleOpenings
+          ? 'Bạn quản lý đội ngũ khai trương theo Bộ phận/người tạo, có quyền tạo & xếp lịch khai trương, báo off hộ nhân sự và tạo hồ sơ nhân viên trong Cấu hình.'
+          : 'Bạn theo dõi toàn bộ lịch khai trương, báo/sửa lịch off hộ nhân sự và tạo mới/quản lý nhân viên thuộc Bộ phận trong tab Cấu hình.',
+        hint: 'Quản lý quán không gán quầy Takeaway mà tập trung điều phối nhân sự khai trương của mình.',
+      },
+      store_manager: {
+        title: 'Chào mừng Quản lý cửa hàng',
+        description: config.canScheduleOpenings
+          ? 'Bạn phụ trách nhân sự và các Quầy thuộc Cửa hàng được gán, đồng thời có quyền điều phối điểm khai trương và báo lịch off hộ.'
+          : 'Bạn theo dõi toàn bộ lịch khai trương, báo lịch off hộ và quản lý nhân viên/quầy thuộc các Cửa hàng được Admin giao.',
+        hint: 'Phạm vi nhân sự và quầy của bạn tự động lọc theo các Cửa hàng được phân công.',
+      },
+      chain_manager: {
+        title: 'Chào mừng Quản lý chuỗi',
+        description:
+          'Bạn điều phối toàn chuỗi trên Khai Trương & Quầy Takeaway, quản lý danh mục Đơn vị (Cửa hàng/Quán/Bộ phận) và bật/tắt quyền "Có thể đi khai trương" của nhân sự.',
+        hint: 'Mọi điểm khai trương, quầy Takeaway và cảnh báo trùng ca toàn chuỗi đều hiển thị đầy đủ.',
+      },
+      owner: {
+        title: 'Chào mừng Owner',
+        description:
+          'Bạn giám sát và điều hành toàn chuỗi Khai Trương & Quầy Takeaway (xếp lịch, nhắc lịch 24h, xuất báo cáo Excel/PDF, xem mọi quầy và phản hồi).',
+        hint: 'Tùy chỉnh giao diện, thông báo đẩy và phân hệ mặc định nằm ngay trong tab Thông báo.',
+      },
+      admin: {
+        title: 'Chào mừng Quản trị viên',
+        description:
+          'Bạn có toàn quyền điều phối Khai Trương, Quầy Takeaway và toàn bộ tab Cấu hình (cấp phân hệ cho tài khoản, duyệt liên kết Google, Đơn vị, Nhật ký và Sao lưu).',
+        hint: 'Chuyển nhanh giữa 3 không gian làm việc ngay trên thanh phân hệ ở đầu ứng dụng.',
+      },
+    };
+
+    const intro = roleWelcomeMap[role];
+    steps.push({
+      id: `welcome-${role}`,
+      targetId: 'nav-schedule',
+      fallbackTargetId: 'workspace-opening-tab',
+      requiredWorkspace: 'opening',
+      requiredTab: 'schedule',
+      title: intro.title,
+      description: intro.description,
+      actionHint: intro.hint,
+      roles: [roleGroup],
+    });
+
+    steps.push({
+      id: 'opening-toolbar',
+      targetId: 'gantt-toolbar',
+      requiredWorkspace: 'opening',
+      requiredTab: 'schedule',
+      title: 'Tìm kiếm, khung Tuần/Tháng & Lọc của tôi',
+      description:
+        'Chuyển khung Tuần (-3 / +4 ngày) hoặc Tháng, nhảy về Hôm nay, tìm theo điểm/nhân sự và bật "Chỉ lịch của tôi" đồng bộ với xuất Excel/PDF.',
+      actionHint: 'Thử bấm Tuần / Tháng hoặc gõ tên cửa hàng, nhân sự vào ô tìm kiếm.',
+      roles: [roleGroup],
+    });
+
+    if (config.canScheduleOpenings) {
+      steps.push({
+        id: 'opening-create',
+        targetId: 'create-opening-btn',
+        fallbackTargetId: 'gantt-toolbar',
+        requiredWorkspace: 'opening',
+        requiredTab: 'schedule',
+        title: 'Tạo & điều phối điểm khai trương',
+        description:
+          'Dán link Google Maps, chọn từng ngày rời rạc trên lịch rồi gán nhân sự có cờ "Có thể đi khai trương" theo từng buổi. Hệ thống tự cảnh báo trùng ca Takeaway hoặc ngày nghỉ.',
+        actionHint: 'Bấm "Tạo lịch khai trương" bất cứ khi nào phát sinh điểm mới.',
+        roles: [roleGroup],
+      });
+    }
+
+    steps.push({
+      id: 'opening-gantt',
+      targetId: 'gantt-board',
+      requiredWorkspace: 'opening',
+      requiredTab: 'schedule',
+      title: 'Bảng Gantt & Xác nhận từng ngày',
+      description:
+        'Chạm thanh sự kiện để mở Google Maps, xem đồng đội và Xác nhận / Báo bận theo từng ngày hoặc cả đợt. Nhân sự đã hết lịch từ hôm nay trở đi được gom gọn xuống cuối bảng.',
+      actionHint: 'Chạm trực tiếp vào ô "OFF" bất kỳ để xem buổi nghỉ và lý do.',
+      roles: [roleGroup],
+    });
+
+    steps.push({
+      id: 'opening-dayoff',
+      targetId: 'dayoff-btn',
+      fallbackTargetId: 'gantt-toolbar',
+      requiredWorkspace: 'opening',
+      requiredTab: 'schedule',
+      title: 'Báo lịch off theo buổi',
+      description:
+        'Đăng ký nghỉ theo ngày và từng buổi (Sáng, Chiều, Tối, Cả ngày). Các buổi cùng ngày được tự gộp và có thể sửa lại trực tiếp.',
+      actionHint:
+        role === 'staff'
+          ? 'Đăng ký sớm ngày nghỉ để Quản lý nắm thông tin khi xếp lịch.'
+          : 'Các cấp Quản lý và Admin có thể chọn báo/sửa lịch off hộ nhân sự khác.',
+      roles: [roleGroup],
+    });
+
+    if (config.canScheduleOpenings) {
+      steps.push({
+        id: 'opening-remind-24h',
+        targetId: 'remind-24h-btn',
+        fallbackTargetId: 'remind-24h-btn-mobile',
+        requiredWorkspace: 'opening',
+        requiredTab: 'schedule',
+        title: 'Nhắc xác nhận ca trong 24 giờ tới',
+        description:
+          'Quét toàn bộ ca đang diễn ra hoặc bắt đầu trong 24 giờ tới chưa được xác nhận, xem trước danh sách rồi gửi thông báo đẩy Web Push đồng loạt.',
+        actionHint: 'Dùng nút Nhắc lịch trước giờ chốt quân đi điểm.',
+        roles: [roleGroup],
+      });
+    }
+
+    steps.push({
+      id: 'opening-map',
+      targetId: 'nav-map',
+      requiredWorkspace: 'opening',
+      requiredTab: 'map',
+      title: 'Bản đồ các điểm khai trương sắp tới',
+      description:
+        'Quan sát phân bố các điểm đang hoạt động từ hôm nay trở đi (lịch đã qua tự ẩn), tự tách cụm khi điểm gần nhau và mở chỉ đường 1 chạm.',
+      actionHint: 'Chạm vào điểm ghim để xem nhanh danh sách ngày và nhân sự phụ trách.',
+      roles: [roleGroup],
+    });
+
+    steps.push({
+      id: 'opening-notifications',
+      targetId: 'replay-tips-card',
+      fallbackTargetId: 'nav-notifications',
+      requiredWorkspace: 'opening',
+      requiredTab: 'notifications',
+      title: 'Thông báo, Giao diện & Cẩm nang',
+      description:
+        'Bật thông báo nền 18:00, cấu hình chuông/pop-up riêng từng máy, đổi giao diện Sáng/Tối, chọn phân hệ mặc định và mở lại Tips hoặc Cẩm nang 6 vai trò.',
+      actionHint: 'Nếu dùng iPhone/iPad, nhớ Thêm app vào Màn hình chính từ Safari trước.',
+      roles: [roleGroup],
+    });
+  }
+
+  if (hasTakeaway) {
+    steps.push({
+      id: 'takeaway-workspace',
+      targetId: 'workspace-takeaway-tab',
+      requiredWorkspace: 'takeaway',
+      requiredTab: 'schedule',
+      requiredTakeawayTab: 'tk_attendance',
+      title: 'Phân hệ Quầy Takeaway — Chấm công & Ca',
+      description:
+        role === 'staff'
+          ? 'Xem ca làm tại quầy, đọc & xác nhận Lưu ý điểm bán bắt buộc trước khi Check-in và đối chiếu vị trí GPS trong bán kính quầy.'
+          : 'Xếp ca nhân sự theo khung ca từng quầy (tự cảnh báo trùng lịch Khai Trương), theo dõi giờ Check-in/Check-out thực tế và cờ cảnh báo ngoài vùng GPS.',
+      actionHint: 'Luôn đứng gần quầy và bật quyền Định vị trước khi chấm công.',
+      roles: [roleGroup],
+    });
+
+    steps.push({
+      id: 'takeaway-kiosks',
+      targetId: 'nav-tk_kiosks',
+      requiredWorkspace: 'takeaway',
+      requiredTab: 'schedule',
+      requiredTakeawayTab: 'tk_kiosks',
+      title: 'Quản lý quầy & Lưu ý điểm bán',
+      description:
+        role === 'staff'
+          ? 'Tra cứu thông tin các Quầy thuộc phạm vi tham gia, khung giờ ca, địa chỉ và quy định Lưu ý điểm bán.'
+          : role === 'store_manager'
+          ? 'Tạo/chỉnh sửa các Quầy thuộc Cửa hàng được giao, cấu hình bán kính GPS (10m–5.000m), khung ca mẫu và Lưu ý điểm bán.'
+          : 'Quản trị danh sách Quầy gom theo từng Cửa hàng, thiết lập tọa độ GPS, khung ca mẫu và nội dung Lưu ý điểm bán.',
+      actionHint: 'Bán kính GPS linh hoạt giúp nhận biết chấm công đúng vị trí quầy.',
+      roles: [roleGroup],
+    });
+
+    steps.push({
+      id: 'takeaway-feedback',
+      targetId: 'nav-tk_feedback',
+      requiredWorkspace: 'takeaway',
+      requiredTab: 'schedule',
+      requiredTakeawayTab: 'tk_feedback',
+      title: 'Phản hồi điểm bán theo quy trình',
+      description:
+        role === 'staff'
+          ? 'Gửi nhanh sự cố thiếu vật tư hoặc hỏng thiết bị tại quầy để Quản lý nắm thông tin kịp thời.'
+          : 'Tiếp nhận phản hồi từ nhân viên tại quầy và cập nhật trạng thái xử lý (Mới gửi → Đang xử lý → Đã giải quyết).',
+      actionHint: 'Mỗi phản hồi luôn gắn rõ Quầy để dễ truy vết và tổng hợp.',
+      roles: [roleGroup],
+    });
+  }
+
+  if (canConfig) {
+    steps.push({
+      id: 'config-workspace',
+      targetId: 'workspace-config-tab',
+      requiredWorkspace: 'config',
+      requiredTab: 'schedule',
+      title: 'Tab Cấu hình theo đúng phạm vi vai trò',
+      description:
+        role === 'admin'
+          ? 'Quản trị toàn hệ thống: cấp quyền đa phân hệ (Khai Trương / Takeaway) cho từng người, quản lý Đơn vị (Cửa hàng/Quán/Bộ phận), Duyệt Google, Nhật ký thao tác và Sao lưu JSON.'
+          : role === 'chain_manager'
+          ? 'Quản lý danh mục Đơn vị (Cửa hàng/Quán/Bộ phận), bật/tắt quyền "Có thể đi khai trương" cho nhân sự, tạo/sửa nhân viên và xem Nhật ký thao tác của bạn.'
+          : role === 'store_manager'
+          ? 'Tạo mới, sửa thông tin cơ bản và khóa/mở khóa nhân viên thuộc các Cửa hàng bạn quản lý; xem Nhật ký thao tác của bạn và chỉnh Thông báo/Giao diện.'
+          : 'Tạo mới, sửa thông tin cơ bản và khóa/mở khóa nhân viên thuộc Bộ phận của bạn hoặc do bạn khởi tạo; xem Nhật ký thao tác và chỉnh giao diện cá nhân.',
+      actionHint:
+        role === 'admin'
+          ? 'Nhớ tích chọn phân hệ "Quầy Takeaway" cho những nhân sự cần chấm công tại quầy.'
+          : 'Tài khoản nhân viên do Quản lý tạo sẽ cần Admin duyệt gắn Google để đăng nhập.',
+      roles: [roleGroup],
+    });
+  }
+
+  steps.push({
+    id: 'help-guide-btn-step',
+    targetId: 'help-guide-btn',
+    requiredWorkspace: hasOpening ? 'opening' : hasTakeaway ? 'takeaway' : 'config',
+    requiredTab: 'schedule',
+    title: 'Mở Cẩm nang 6 vai trò bất cứ lúc nào',
+    description:
+      'Bấm nút Trợ giúp ở thanh trên cùng để mở Cẩm nang chi tiết cho cả 3 phân hệ (Khai Trương, Quầy Takeaway, Cấu hình), mặc định đúng vai trò bạn và cho phép tra cứu chéo sang vai trò khác.',
+    actionHint: 'Có ô tìm kiếm từ khóa giúp tra nhanh quy trình khi cần.',
+    roles: [roleGroup],
+  });
+
+  return steps;
+}
+

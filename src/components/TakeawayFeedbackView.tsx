@@ -353,7 +353,9 @@ export const TakeawayFeedbackView: React.FC<TakeawayFeedbackViewProps> = ({
               const canResolve = canUserManageKiosk(
                 sessionCapabilities.role,
                 sessionCapabilities.assignedKioskIds,
-                fb.kioskId
+                fb.kioskId,
+                sessionCapabilities.assignedStoreIds,
+                kiosk?.storeId
               );
               const draft = resolutionDrafts[fb.id] || {
                 status: fb.status,

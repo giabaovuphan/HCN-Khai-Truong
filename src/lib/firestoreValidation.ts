@@ -1,4 +1,6 @@
 import type {
+  AppModuleId,
+  AuditLogActionType,
   ConfirmationStatus,
   KioskFeedbackCategory,
   KioskFeedbackPriority,
@@ -8,6 +10,7 @@ import type {
   NotificationType,
   OpeningStatus,
   TakeawayShiftTemplate,
+  UnitType,
   UserRole,
   WorkSession,
 } from '../shared/types';
@@ -22,6 +25,7 @@ export const VALID_ROLES: UserRole[] = [
   'owner',
   'chain_manager',
   'store_manager',
+  'shop_manager',
   'staff',
 ];
 export const VALID_SESSIONS: WorkSession[] = ['morning', 'afternoon', 'evening', 'full_day'];
@@ -47,6 +51,43 @@ export const VALID_FEEDBACK_CATEGORIES: KioskFeedbackCategory[] = [
 export const VALID_FEEDBACK_PRIORITIES: KioskFeedbackPriority[] = ['low', 'medium', 'high'];
 export const VALID_FEEDBACK_STATUSES: KioskFeedbackStatus[] = ['open', 'in_progress', 'resolved'];
 
+export const APP_MODULES: Array<{
+  id: AppModuleId;
+  label: string;
+  shortLabel: string;
+  description: string;
+}> = [
+  {
+    id: 'opening',
+    label: 'Khai Trương',
+    shortLabel: 'Khai Trương',
+    description: 'Lịch trình, bản đồ điểm khai trương & báo lịch off',
+  },
+  {
+    id: 'takeaway',
+    label: 'Quầy Takeaway',
+    shortLabel: 'Takeaway',
+    description: 'Quản lý quầy, xếp ca, chấm công GPS & phản hồi điểm bán',
+  },
+];
+
+export const VALID_APP_MODULES: AppModuleId[] = ['opening', 'takeaway'];
+export const VALID_UNIT_TYPES: UnitType[] = ['store', 'shop', 'department'];
+export const VALID_AUDIT_ACTION_TYPES: AuditLogActionType[] = [
+  'user_create',
+  'user_update',
+  'user_lock_toggle',
+  'user_delete',
+  'google_approve',
+  'google_dismiss',
+  'unit_create',
+  'unit_update',
+  'unit_toggle',
+  'unit_delete',
+  'system_sync',
+  'system_import',
+];
+
 export const DEFAULT_KIOSK_RADIUS_METERS = 150;
 export const MIN_KIOSK_RADIUS_METERS = 10;
 export const MAX_KIOSK_RADIUS_METERS = 5000;
@@ -57,6 +98,7 @@ export function normalizeUserRole(raw: unknown): UserRole {
   if (val === 'owner') return 'owner';
   if (val === 'chain_manager' || val === 'manager') return 'chain_manager';
   if (val === 'store_manager') return 'store_manager';
+  if (val === 'shop_manager') return 'shop_manager';
   return 'staff';
 }
 
@@ -73,6 +115,110 @@ export function isChainOperatorRole(raw: unknown): boolean {
 export function canManageAnyTakeawayRole(raw: unknown): boolean {
   const role = normalizeUserRole(raw);
   return role === 'admin' || role === 'owner' || role === 'chain_manager' || role === 'store_manager';
+}
+
+export function canCreateStaffRole(raw: unknown): boolean {
+  const role = normalizeUserRole(raw);
+  return (
+    role === 'admin' ||
+    role === 'chain_manager' ||
+    role === 'store_manager' ||
+    role === 'shop_manager'
+  );
+}
+
+export function canApproveGoogleLinkRole(raw: unknown): boolean {
+  return normalizeUserRole(raw) === 'admin';
+}
+
+export function canAccessUsersTabRole(raw: unknown): boolean {
+  return canCreateStaffRole(raw);
+}
+
+export function canAccessConfigTabRole(raw: unknown): boolean {
+  return canCreateStaffRole(raw);
+}
+
+export function normalizeUnitType(raw: unknown): UnitType {
+  const val = String(raw ?? '').trim().toLowerCase();
+  if (val === 'shop') return 'shop';
+  if (val === 'department') return 'department';
+  return 'store';
+}
+
+export function unitTypeLabel(raw: unknown): string {
+  const normalized = normalizeUnitType(raw);
+  if (normalized === 'shop') return 'Quán';
+  if (normalized === 'department') return 'Bộ phận';
+  return 'Cửa hàng';
+}
+
+export function sanitizeAllowedWorkspaces(raw: unknown): AppModuleId[] {
+  if (!Array.isArray(raw)) return [];
+  const rawSet = new Set(
+    raw
+      .map((item) => String(item ?? '').trim().toLowerCase())
+      .filter((item): item is AppModuleId => VALID_APP_MODULES.includes(item as AppModuleId))
+  );
+  return VALID_APP_MODULES.filter((mod) => rawSet.has(mod));
+}
+
+export function resolveAllowedWorkspaces(raw?: unknown): AppModuleId[] {
+  if (Array.isArray(raw)) {
+    return sanitizeAllowedWorkspaces(raw);
+  }
+  return ['opening'];
+}
+
+export function resolveDefaultWorkspace(
+  rawDefault: unknown,
+  allowedWorkspaces: AppModuleId[]
+): AppModuleId {
+  const clean = String(rawDefault ?? '').trim().toLowerCase() as AppModuleId;
+  if (VALID_APP_MODULES.includes(clean) && allowedWorkspaces.includes(clean)) {
+    return clean;
+  }
+  return allowedWorkspaces[0] || 'opening';
+}
+
+export function canManagerManageStaff(params: {
+  actorRole: LegacyUserRole;
+  actorUid?: string;
+  actorStoreId?: string;
+  actorDepartment?: string;
+  actorAssignedStoreIds?: string[];
+  target: {
+    role: LegacyUserRole;
+    storeId?: string;
+    department?: string;
+    createdByUid?: string;
+  };
+}): boolean {
+  const actorRole = normalizeUserRole(params.actorRole);
+  if (actorRole === 'admin' || actorRole === 'chain_manager') return true;
+  const targetRole = normalizeUserRole(params.target.role);
+  if (targetRole !== 'staff') return false;
+  const actorUid = String(params.actorUid || '').trim();
+  if (actorUid && params.target.createdByUid && params.target.createdByUid === actorUid) {
+    return true;
+  }
+  if (actorRole === 'store_manager') {
+    const allowedStores = sanitizeStoreIds(params.actorAssignedStoreIds ?? []);
+    return Boolean(params.target.storeId && allowedStores.includes(params.target.storeId));
+  }
+  if (actorRole === 'shop_manager') {
+    if (
+      params.actorStoreId &&
+      params.target.storeId &&
+      params.actorStoreId === params.target.storeId
+    ) {
+      return true;
+    }
+    const actorDeptKey = normalizeStoreNameKey(params.actorDepartment);
+    const targetDeptKey = normalizeStoreNameKey(params.target.department);
+    return Boolean(actorDeptKey && targetDeptKey && actorDeptKey === targetDeptKey);
+  }
+  return false;
 }
 
 export function clampString(value: unknown, maxLength: number): string {
@@ -267,6 +413,10 @@ export function resolveUserAccessSyncPlan(params: {
   nextAssignedStoreIds?: string[];
   previousAssignedKioskIds?: string[];
   nextAssignedKioskIds?: string[];
+  previousAllowedWorkspaces?: AppModuleId[];
+  nextAllowedWorkspaces?: AppModuleId[];
+  previousDefaultWorkspace?: AppModuleId;
+  nextDefaultWorkspace?: AppModuleId;
 }): UserAccessSyncPlan {
   const uid = params.linkedUid.trim();
   if (!uid) {
@@ -295,8 +445,37 @@ export function resolveUserAccessSyncPlan(params: {
   const nextKiosks = sanitizeKioskIds(params.nextAssignedKioskIds ?? []).sort().join(',');
   const kiosksChanged = prevKiosks !== nextKiosks;
 
+  const prevWorkspaces = resolveAllowedWorkspaces(params.previousAllowedWorkspaces).join(',');
+  const nextWorkspaces =
+    params.nextAllowedWorkspaces !== undefined
+      ? resolveAllowedWorkspaces(params.nextAllowedWorkspaces).join(',')
+      : prevWorkspaces;
+  const workspacesChanged = prevWorkspaces !== nextWorkspaces;
+
+  const prevDefault = resolveDefaultWorkspace(
+    params.previousDefaultWorkspace,
+    resolveAllowedWorkspaces(params.previousAllowedWorkspaces)
+  );
+  const nextDefault =
+    params.nextDefaultWorkspace !== undefined
+      ? resolveDefaultWorkspace(
+          params.nextDefaultWorkspace,
+          params.nextAllowedWorkspaces !== undefined
+            ? resolveAllowedWorkspaces(params.nextAllowedWorkspaces)
+            : resolveAllowedWorkspaces(params.previousAllowedWorkspaces)
+        )
+      : prevDefault;
+  const defaultChanged =
+    (params.nextDefaultWorkspace !== undefined || workspacesChanged) && prevDefault !== nextDefault;
+
   const syncMemberDoc =
-    roleChanged || activeChanged || schedulePermChanged || storesChanged || kiosksChanged;
+    roleChanged ||
+    activeChanged ||
+    schedulePermChanged ||
+    storesChanged ||
+    kiosksChanged ||
+    workspacesChanged ||
+    defaultChanged;
 
   let adminGrantAction: UserAccessSyncPlan['adminGrantAction'] = 'none';
   if (nextRole === 'admin' && prevRole !== 'admin') {

@@ -1,14 +1,25 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, Compass, X } from 'lucide-react';
-import type { OnboardingAppTab, OnboardingRoleGroup, OnboardingTipStep } from '../utils/onboardingTips';
+import { BookOpen, Check, ChevronLeft, ChevronRight, Compass, X } from 'lucide-react';
+import type { TopWorkspace } from '../shared/types';
+import type {
+  OnboardingAppTab,
+  OnboardingRoleGroup,
+  OnboardingTakeawayTab,
+  OnboardingTipStep,
+} from '../utils/onboardingTips';
 import { onboardingRoleLabel } from '../utils/onboardingTips';
 
 interface OnboardingTourOverlayProps {
   isOpen: boolean;
   steps: OnboardingTipStep[];
   roleGroup: OnboardingRoleGroup;
+  tourRoleTitle?: string;
+  activeWorkspace?: TopWorkspace;
   activeTab: OnboardingAppTab;
+  onRequestWorkspace?: (workspace: TopWorkspace) => void;
   onRequestTab: (tab: OnboardingAppTab) => void;
+  onRequestTakeawayTab?: (tab: OnboardingTakeawayTab) => void;
+  onOpenUserGuide?: () => void;
   onSkip: () => void;
   onComplete: () => void;
 }
@@ -38,8 +49,13 @@ export const OnboardingTourOverlay: React.FC<OnboardingTourOverlayProps> = ({
   isOpen,
   steps,
   roleGroup,
+  tourRoleTitle,
+  activeWorkspace,
   activeTab,
+  onRequestWorkspace,
   onRequestTab,
+  onRequestTakeawayTab,
+  onOpenUserGuide,
   onSkip,
   onComplete,
 }) => {
@@ -69,13 +85,38 @@ export const OnboardingTourOverlay: React.FC<OnboardingTourOverlayProps> = ({
     }
   }, [stepIndex, steps.length]);
 
-  // Switch app tab automatically when a step requires a different tab
+  // Switch workspace & tab automatically when a step requires a different workspace/tab
   useEffect(() => {
     if (!isOpen || !currentStep) return;
-    if (activeTab !== currentStep.requiredTab) {
+    if (
+      currentStep.requiredWorkspace &&
+      activeWorkspace &&
+      activeWorkspace !== currentStep.requiredWorkspace &&
+      onRequestWorkspace
+    ) {
+      onRequestWorkspace(currentStep.requiredWorkspace);
+    }
+    if (
+      currentStep.requiredWorkspace === 'takeaway' &&
+      currentStep.requiredTakeawayTab &&
+      onRequestTakeawayTab
+    ) {
+      onRequestTakeawayTab(currentStep.requiredTakeawayTab);
+    } else if (
+      (!currentStep.requiredWorkspace || currentStep.requiredWorkspace === 'opening') &&
+      activeTab !== currentStep.requiredTab
+    ) {
       onRequestTab(currentStep.requiredTab);
     }
-  }, [isOpen, currentStep, activeTab, onRequestTab]);
+  }, [
+    isOpen,
+    currentStep,
+    activeWorkspace,
+    activeTab,
+    onRequestWorkspace,
+    onRequestTab,
+    onRequestTakeawayTab,
+  ]);
 
   const measureCurrentTarget = useCallback(
     (shouldScrollIntoView: boolean) => {
@@ -296,7 +337,7 @@ export const OnboardingTourOverlay: React.FC<OnboardingTourOverlayProps> = ({
 
   const isFirst = stepIndex === 0;
   const isLast = stepIndex === steps.length - 1;
-  const roleTitle = onboardingRoleLabel(roleGroup);
+  const roleTitle = tourRoleTitle || onboardingRoleLabel(roleGroup);
 
   return (
     <div
@@ -401,13 +442,28 @@ export const OnboardingTourOverlay: React.FC<OnboardingTourOverlayProps> = ({
 
         {/* Controls */}
         <div className="mt-4 flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={onSkip}
-            className="min-h-[44px] px-3 rounded-xl text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer touch-manipulation whitespace-nowrap"
-          >
-            Bỏ qua
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={onSkip}
+              className="min-h-[44px] px-3 rounded-xl text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer touch-manipulation whitespace-nowrap"
+            >
+              Bỏ qua
+            </button>
+            {onOpenUserGuide && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSkip();
+                  onOpenUserGuide();
+                }}
+                className="min-h-[44px] px-2.5 rounded-xl text-xs font-medium text-orange-600 dark:text-orange-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 inline-flex items-center gap-1 cursor-pointer touch-manipulation whitespace-nowrap"
+              >
+                <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                <span>Cẩm nang</span>
+              </button>
+            )}
+          </div>
 
           <div className="flex items-center gap-2">
             {!isFirst && (
