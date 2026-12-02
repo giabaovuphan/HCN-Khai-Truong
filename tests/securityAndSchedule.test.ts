@@ -181,6 +181,16 @@ import {
   formatWorkedDuration,
   groupKiosksByStore,
 } from '../src/utils/takeawayUtils.ts';
+import {
+  extractVerifiedTokenClaims,
+  isConfiguredFirebaseProjectId,
+  verifyFirebaseIdTokenWithProject,
+} from '../src/server/firebaseAuth.ts';
+import {
+  extractFirebaseAuthErrorCode,
+  fetchWithFreshIdTokenRetry,
+  mapFirebaseAuthErrorToVietnamese,
+} from '../src/lib/authHelpers.ts';
 import type {
   Assignment,
   KioskShift,
@@ -4457,4 +4467,153 @@ test('Multi-store RBAC & Chain Manager <-> Store Manager hierarchy: scoping, int
 
   const attendanceSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TakeawayAttendanceView.tsx'), 'utf8');
   assert.equal(attendanceSrc.includes('hasGlobalTakeawayAccessRole'), true);
+});
+
+test('Firebase Auth Hardening: ID token verification, error mapping, 401 refresh retry, and wiring', async () => {
+  // 1. Project ID configuration checks
+  assert.equal(isConfiguredFirebaseProjectId('gen-lang-client-0084300572'), true);
+  assert.equal(isConfiguredFirebaseProjectId('remixed-project-id'), false);
+  assert.equal(isConfiguredFirebaseProjectId(''), false);
+  assert.equal(isConfiguredFirebaseProjectId(null), false);
+
+  const projectId = 'gen-lang-client-0084300572';
+  const validDecoded = {
+    uid: 'uid_abc_123',
+    sub: 'uid_abc_123',
+    email: 'User.Test@Example.COM',
+    email_verified: true,
+    aud: projectId,
+    iss: `https://securetoken.google.com/${projectId}`,
+    exp: 2000000000,
+    iat: 1999996400,
+  };
+
+  // Valid verified claims normalize email to lowercase
+  const validClaims = extractVerifiedTokenClaims(validDecoded, projectId);
+  assert.deepEqual(validClaims, {
+    sub: 'uid_abc_123',
+    uid: 'uid_abc_123',
+    email: 'user.test@example.com',
+    email_verified: true,
+    aud: projectId,
+    iss: `https://securetoken.google.com/${projectId}`,
+    exp: 2000000000,
+    iat: 1999996400,
+  });
+
+  // Unverified email, missing email, or mismatched aud/iss are strictly rejected
+  assert.equal(extractVerifiedTokenClaims({ ...validDecoded, email_verified: false }, projectId), null);
+  assert.equal(extractVerifiedTokenClaims({ ...validDecoded, email: '' }, projectId), null);
+  assert.equal(extractVerifiedTokenClaims({ ...validDecoded, aud: 'other-project' }, projectId), null);
+  assert.equal(
+    extractVerifiedTokenClaims({ ...validDecoded, iss: 'https://securetoken.google.com/other-project' }, projectId),
+    null
+  );
+  assert.equal(extractVerifiedTokenClaims(validDecoded, 'remixed-project-id'), null);
+
+  // verifyFirebaseIdTokenWithProject verifies valid tokens and catches verifier errors cleanly
+  const verifiedViaMock = await verifyFirebaseIdTokenWithProject(
+    'mock-jwt-token',
+    projectId,
+    async () => validDecoded as never
+  );
+  assert.equal(verifiedViaMock?.uid, 'uid_abc_123');
+  assert.equal(verifiedViaMock?.email, 'user.test@example.com');
+
+  const rejectedOnThrow = await verifyFirebaseIdTokenWithProject(
+    'bad-jwt-token',
+    projectId,
+    async () => {
+      throw new Error('Firebase ID token has expired');
+    }
+  );
+  assert.equal(rejectedOnThrow, null);
+  assert.equal(await verifyFirebaseIdTokenWithProject('', projectId), null);
+
+  // 2. Client Firebase Auth Vietnamese error mapping
+  assert.equal(extractFirebaseAuthErrorCode({ code: 'auth/popup-blocked' }), 'auth/popup-blocked');
+  assert.equal(
+    extractFirebaseAuthErrorCode(new Error('Firebase: Error (auth/network-request-failed).')),
+    'auth/network-request-failed'
+  );
+  assert.match(mapFirebaseAuthErrorToVietnamese({ code: 'auth/popup-blocked' }), /chặn cửa sổ đăng nhập Google/);
+  assert.match(mapFirebaseAuthErrorToVietnamese({ code: 'auth/popup-closed-by-user' }), /đóng cửa sổ đăng nhập Google/);
+  assert.match(mapFirebaseAuthErrorToVietnamese({ code: 'auth/cancelled-popup-request' }), /đóng cửa sổ đăng nhập Google/);
+  assert.match(mapFirebaseAuthErrorToVietnamese({ code: 'auth/unauthorized-domain' }), /Authorized domains/);
+  assert.match(mapFirebaseAuthErrorToVietnamese({ code: 'auth/network-request-failed' }), /kết nối mạng/);
+  assert.match(mapFirebaseAuthErrorToVietnamese({ code: 'auth/user-disabled' }), /tạm khóa/);
+  assert.match(mapFirebaseAuthErrorToVietnamese({ code: 'auth/account-exists-with-different-credential' }), /phương thức đăng nhập khác/);
+  assert.match(mapFirebaseAuthErrorToVietnamese({ code: 'auth/too-many-requests' }), /quá nhiều lần/);
+  assert.match(mapFirebaseAuthErrorToVietnamese({ code: 'auth/user-token-expired' }), /hết hạn/);
+
+  // 3. 401 automatic fresh ID token retry (forceRefresh = true once)
+  const seenRefreshFlags: boolean[] = [];
+  const seenAuthHeaders: string[] = [];
+  let attempt = 0;
+  const retriedResp = await fetchWithFreshIdTokenRetry(
+    '/api/test',
+    { method: 'POST', body: JSON.stringify({ ok: true }) },
+    async (forceRefresh) => {
+      seenRefreshFlags.push(Boolean(forceRefresh));
+      return forceRefresh ? 'fresh-token-2' : 'stale-token-1';
+    },
+    (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      attempt += 1;
+      const headers = new Headers(init?.headers);
+      seenAuthHeaders.push(headers.get('Authorization') || '');
+      return new Response(JSON.stringify({ attempt }), {
+        status: attempt === 1 ? 401 : 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch
+  );
+  assert.equal(retriedResp.status, 200);
+  assert.deepEqual(seenRefreshFlags, [false, true, true]);
+  assert.deepEqual(seenAuthHeaders, ['Bearer stale-token-1', 'Bearer fresh-token-2']);
+
+  // Non-401 (403) does not force-refresh or retry
+  let forbiddenCalls = 0;
+  const forbiddenResp = await fetchWithFreshIdTokenRetry(
+    '/api/forbidden',
+    {},
+    async () => 'token-1',
+    (async () => {
+      forbiddenCalls += 1;
+      return new Response('{}', { status: 403 });
+    }) as typeof fetch
+  );
+  assert.equal(forbiddenResp.status, 403);
+  assert.equal(forbiddenCalls, 1);
+
+  // 4. Installed Firebase agent skills & code wiring verification
+  assert.equal(
+    fs.existsSync(path.resolve(process.cwd(), '.agents/skills/firebase-auth-basics/SKILL.md')),
+    true
+  );
+  assert.equal(
+    fs.existsSync(path.resolve(process.cwd(), '.agents/skills/firebase-security-rules-auditor/SKILL.md')),
+    true
+  );
+
+  const serverAuthSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/server/firebaseAuth.ts'), 'utf8');
+  assert.equal(serverAuthSrc.includes("from 'firebase-admin/app'"), true);
+  assert.equal(serverAuthSrc.includes("from 'firebase-admin/auth'"), true);
+  assert.equal(serverAuthSrc.includes('verifyIdToken('), true);
+  assert.equal(serverAuthSrc.includes('checkRevoked'), false);
+
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.equal(serverSrc.includes('verifyFirebaseIdTokenWithProject'), true);
+
+  const firebaseClientSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/firebase.ts'), 'utf8');
+  assert.equal(firebaseClientSrc.includes('browserLocalPersistence'), true);
+  assert.equal(firebaseClientSrc.includes('setPersistence'), true);
+
+  const realtimeSyncSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useRealtimeSync.ts'), 'utf8');
+  assert.equal(realtimeSyncSrc.includes('fetchWithFreshIdTokenRetry'), true);
+  assert.equal(realtimeSyncSrc.includes('claimPendingEmailInvite'), true);
+  assert.equal(realtimeSyncSrc.includes("deleteDoc(doc(db, 'joinRequests', user.uid))"), true);
+  assert.equal(realtimeSyncSrc.includes("authGateState !== 'needs-link'"), true);
+
+  const loginViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/LoginView.tsx'), 'utf8');
+  assert.equal(loginViewSrc.includes('mapFirebaseAuthErrorToVietnamese'), true);
 });

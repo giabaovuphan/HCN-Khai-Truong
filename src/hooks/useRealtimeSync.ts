@@ -98,6 +98,7 @@ import {
   validateDateYMD,
   validateUsername,
 } from '../lib/firestoreValidation';
+import { fetchWithFreshIdTokenRetry } from '../lib/authHelpers';
 import { getOrCreatePushDeviceId } from '../lib/pushDevice';
 import type {
   AppModuleId,
@@ -245,6 +246,7 @@ export function useRealtimeSync() {
 
   const initialNotifLoadedRef = useRef(false);
   const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const claimingInviteRef = useRef<string | null>(null);
 
   const pushToast = useCallback((toast: Omit<ToastAlert, 'id'>) => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -483,15 +485,11 @@ export function useRealtimeSync() {
 
   const apiFetch = useCallback(
     async <T = unknown>(url: string, options: RequestInit = {}): Promise<T> => {
-      const headers = new Headers(options.headers || {});
-      if (!headers.has('Content-Type') && options.body) {
-        headers.set('Content-Type', 'application/json');
-      }
-      if (auth.currentUser) {
-        const idToken = await auth.currentUser.getIdToken();
-        headers.set('Authorization', `Bearer ${idToken}`);
-      }
-      const res = await fetch(url, { ...options, headers });
+      const res = await fetchWithFreshIdTokenRetry(
+        url,
+        options,
+        async (forceRefresh) => auth.currentUser?.getIdToken(Boolean(forceRefresh)) ?? null
+      );
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (!contentType.includes('application/json')) {
         throw new Error('Tính năng API máy chủ chưa khả dụng trên phiên bản web tĩnh.');
@@ -821,6 +819,334 @@ export function useRealtimeSync() {
     return sanitizeId(primaryAdmin.id, 'usr');
   }, []);
 
+  const resolveSessionFromFirestore = useCallback(
+    async (user: FirebaseUser): Promise<SessionCapabilities> => {
+      const [adminSnap, memberSnap] = await Promise.all([
+        getDoc(doc(db, 'admins', user.uid)).catch(() => null),
+        getDoc(doc(db, 'members', user.uid)).catch(() => null),
+      ]);
+      const memberData = memberSnap?.exists() ? memberSnap.data() : null;
+      const staffId =
+        memberData && typeof memberData.staffId === 'string' && memberData.staffId.trim()
+          ? memberData.staffId.trim()
+          : null;
+      const allowedWorkspaces = resolveAllowedWorkspaces(memberData?.allowedWorkspaces);
+      const defaultWorkspace = resolveDefaultWorkspace(
+        memberData?.defaultWorkspace,
+        allowedWorkspaces
+      );
+
+      if (adminSnap?.exists()) {
+        return {
+          isActive: true,
+          role: 'admin',
+          allowedWorkspaces,
+          defaultWorkspace,
+          canAccessConfigTab: true,
+          canManageSchedule: true,
+          canScheduleOpenings: true,
+          canManageTakeawayChain: true,
+          canManageAssignedKiosks: true,
+          assignedStoreIds: [],
+          assignedKioskIds: [],
+          canManageUsers: true,
+          canCreateStaff: true,
+          canApproveGoogleLink: true,
+          canEditGoOpening: true,
+          isBootstrapSession: true,
+          staffId,
+        };
+      }
+
+      if (memberData) {
+        const isActive = memberData.isActive === true;
+        const role = normalizeUserRole(memberData.role as LegacyUserRole);
+        const assignedStoreIds =
+          isActive && canSelectMultipleStoresRole(role)
+            ? sanitizeStoreIds(memberData.assignedStoreIds)
+            : [];
+        const assignedKioskIds =
+          isActive && (role === 'chain_manager' || role === 'store_manager')
+            ? sanitizeKioskIds(memberData.assignedKioskIds)
+            : [];
+        const canManageChain = isActive && isChainOperatorRole(role);
+        const canManageGlobalTakeaway = isActive && hasGlobalTakeawayAccessRole(role);
+        const canCreateStaff = isActive && canCreateStaffRole(role);
+        const canApproveGoogleLink = isActive && canApproveGoogleLinkRole(role);
+        const canEditGoOpening = isActive && canEditGoOpeningRole(role);
+        return {
+          isActive,
+          role,
+          allowedWorkspaces,
+          defaultWorkspace,
+          canAccessConfigTab: isActive && canAccessConfigTabRole(role),
+          canManageSchedule: canManageChain,
+          canScheduleOpenings: Boolean(
+            isActive && resolveCanScheduleOpenings(role, memberData.canScheduleOpenings)
+          ),
+          canManageTakeawayChain: canManageGlobalTakeaway,
+          canManageAssignedKiosks:
+            canManageGlobalTakeaway ||
+            Boolean(
+              isActive &&
+                (role === 'chain_manager' || role === 'store_manager') &&
+                (assignedKioskIds.length > 0 || assignedStoreIds.length > 0)
+            ),
+          assignedStoreIds,
+          assignedKioskIds,
+          canManageUsers: Boolean(isActive && role === 'admin'),
+          canCreateStaff,
+          canApproveGoogleLink,
+          canEditGoOpening,
+          isBootstrapSession: false,
+          staffId,
+        };
+      }
+
+      // First-time bootstrap admin check enforced strictly by Firestore Security Rules
+      try {
+        await setDoc(doc(db, 'admins', user.uid), {
+          uid: user.uid,
+          createdBy: user.uid,
+          createdAt: serverTimestamp(),
+        });
+        return {
+          isActive: true,
+          role: 'admin',
+          allowedWorkspaces: ['opening'],
+          defaultWorkspace: 'opening',
+          canAccessConfigTab: true,
+          canManageSchedule: true,
+          canScheduleOpenings: true,
+          canManageTakeawayChain: true,
+          canManageAssignedKiosks: true,
+          assignedStoreIds: [],
+          assignedKioskIds: [],
+          canManageUsers: true,
+          canCreateStaff: true,
+          canApproveGoogleLink: true,
+          canEditGoOpening: true,
+          isBootstrapSession: true,
+          staffId,
+        };
+      } catch {
+        return DEFAULT_CAPABILITIES;
+      }
+    },
+    []
+  );
+
+  const resolveSessionForUser = useCallback(
+    async (user: FirebaseUser, refresh = false): Promise<SessionCapabilities> => {
+      try {
+        const resp = await fetchWithFreshIdTokenRetry(
+          `/api/auth/session-context${refresh ? '?refresh=1' : ''}`,
+          {},
+          async (forceRefresh) => user.getIdToken(Boolean(forceRefresh))
+        );
+        const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+        if (resp.ok && contentType.includes('application/json')) {
+          const serverCaps = (await resp.json()) as Partial<SessionCapabilities>;
+          const isActive = Boolean(serverCaps.isActive);
+          const role = normalizeUserRole(serverCaps.role);
+          const allowedWorkspaces = resolveAllowedWorkspaces(serverCaps.allowedWorkspaces);
+          const defaultWorkspace = resolveDefaultWorkspace(
+            serverCaps.defaultWorkspace,
+            allowedWorkspaces
+          );
+          const assignedStoreIds =
+            isActive && canSelectMultipleStoresRole(role)
+              ? sanitizeStoreIds(serverCaps.assignedStoreIds)
+              : [];
+          const assignedKioskIds =
+            isActive && (role === 'chain_manager' || role === 'store_manager')
+              ? sanitizeKioskIds(serverCaps.assignedKioskIds)
+              : [];
+          const isGlobalTakeawayFallback = isActive && hasGlobalTakeawayAccessRole(role);
+          return {
+            isActive,
+            role,
+            allowedWorkspaces,
+            defaultWorkspace,
+            canAccessConfigTab: Boolean(
+              serverCaps.canAccessConfigTab ?? (isActive && canAccessConfigTabRole(role))
+            ),
+            canManageSchedule: Boolean(serverCaps.canManageSchedule),
+            canScheduleOpenings: Boolean(serverCaps.canScheduleOpenings),
+            canManageTakeawayChain: Boolean(
+              serverCaps.canManageTakeawayChain ?? isGlobalTakeawayFallback
+            ),
+            canManageAssignedKiosks: Boolean(
+              serverCaps.canManageAssignedKiosks ??
+                (isGlobalTakeawayFallback ||
+                  (isActive &&
+                    (role === 'chain_manager' || role === 'store_manager') &&
+                    (assignedKioskIds.length > 0 || assignedStoreIds.length > 0)))
+            ),
+            assignedStoreIds,
+            assignedKioskIds,
+            canManageUsers: Boolean(serverCaps.canManageUsers),
+            canCreateStaff: Boolean(
+              serverCaps.canCreateStaff ?? (isActive && canCreateStaffRole(role))
+            ),
+            canApproveGoogleLink: Boolean(
+              serverCaps.canApproveGoogleLink ?? (isActive && canApproveGoogleLinkRole(role))
+            ),
+            canEditGoOpening: Boolean(
+              serverCaps.canEditGoOpening ?? (isActive && canEditGoOpeningRole(role))
+            ),
+            isBootstrapSession: Boolean(serverCaps.isBootstrapSession),
+            staffId: serverCaps.staffId ?? null,
+          };
+        }
+        // Static hosting (.ai.studio) serves index.html or 404 for /api/* -> resolve via Firestore + Rules
+        if (!contentType.includes('application/json') || resp.status === 404 || resp.status === 405) {
+          return await resolveSessionFromFirestore(user);
+        }
+      } catch {
+        // Network/proxy error on /api/auth/session-context -> fall back cleanly to Firestore + Rules
+      }
+      return await resolveSessionFromFirestore(user);
+    },
+    [resolveSessionFromFirestore]
+  );
+
+  const claimPendingEmailInvite = useCallback(
+    async (user: FirebaseUser, emailLower: string): Promise<boolean> => {
+      if (!emailLower || claimingInviteRef.current === user.uid) {
+        return false;
+      }
+      claimingInviteRef.current = user.uid;
+      try {
+        const inviteSnap = await getDocs(
+          query(collection(db, 'emailInvites'), where('email', '==', emailLower), limit(1))
+        );
+        if (inviteSnap.empty) {
+          return false;
+        }
+        const inviteDoc = inviteSnap.docs[0];
+        const inviteData = inviteDoc.data();
+        const targetStaffId = String(inviteData.staffId || '');
+        const inviteRole = normalizeUserRole(inviteData.role);
+        const inviteCanSchedule = resolveCanScheduleOpenings(
+          inviteRole,
+          inviteData.canScheduleOpenings
+        );
+        const inviteAssignedStoreIds = canSelectMultipleStoresRole(inviteRole)
+          ? sanitizeStoreIds(inviteData.assignedStoreIds)
+          : [];
+        const inviteAssignedKioskIds =
+          inviteRole === 'chain_manager' || inviteRole === 'store_manager'
+            ? sanitizeKioskIds(inviteData.assignedKioskIds)
+            : [];
+        const inviteAllowedWorkspaces = resolveAllowedWorkspaces(inviteData.allowedWorkspaces);
+        const inviteDefaultWorkspace = resolveDefaultWorkspace(
+          inviteData.defaultWorkspace,
+          inviteAllowedWorkspaces
+        );
+
+        await setDoc(doc(db, 'members', user.uid), {
+          uid: user.uid,
+          staffId: targetStaffId,
+          role: inviteRole,
+          canScheduleOpenings: inviteCanSchedule,
+          assignedStoreIds: inviteAssignedStoreIds,
+          assignedKioskIds: inviteAssignedKioskIds,
+          allowedWorkspaces: inviteAllowedWorkspaces,
+          defaultWorkspace: inviteDefaultWorkspace,
+          isActive: true,
+          inviteId: inviteDoc.id,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        try {
+          const staffSnap = await getDoc(doc(db, 'staffProfiles', targetStaffId));
+          const claimBatch = writeBatch(db);
+          if (staffSnap.exists() && !staffSnap.data().linkedUid) {
+            const existingTeam = Array.isArray(staffSnap.data().teamUids)
+              ? (staffSnap.data().teamUids as string[])
+              : [];
+            claimBatch.update(doc(db, 'staffProfiles', targetStaffId), {
+              linkedUid: user.uid,
+              teamUids: boundTeamUids([...existingTeam, user.uid]),
+              updatedAt: serverTimestamp(),
+            });
+            claimBatch.update(doc(db, 'staffPrivate', targetStaffId), {
+              linkedUid: user.uid,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          claimBatch.delete(doc(db, 'emailInvites', inviteDoc.id));
+          await claimBatch.commit();
+        } catch {
+          await deleteDoc(doc(db, 'emailInvites', inviteDoc.id)).catch(() => {});
+        }
+
+        // Remove any stale self-service joinRequest so it doesn't linger in Admin queue
+        await deleteDoc(doc(db, 'joinRequests', user.uid)).catch(() => {});
+
+        // Backfill pre-assigned assignments, kiosk shifts & notifications owned by this invited staffId
+        if (targetStaffId) {
+          try {
+            const [myAsgSnap, myNotifSnap, myKioskShiftSnap] = await Promise.all([
+              getDocs(query(collection(db, 'assignments'), where('userId', '==', targetStaffId))),
+              getDocs(query(collection(db, 'notifications'), where('recipientUserId', '==', targetStaffId))),
+              getDocs(query(collection(db, 'kioskShifts'), where('userId', '==', targetStaffId))).catch(() => null),
+            ]);
+            const claimBackfillOps: Array<(batch: WriteBatch) => void> = [];
+            for (const d of myAsgSnap.docs) {
+              const data = d.data();
+              const existingTeam = Array.isArray(data.teamUids) ? (data.teamUids as string[]) : [];
+              if (data.assigneeUid !== user.uid || !existingTeam.includes(user.uid)) {
+                claimBackfillOps.push((batch) =>
+                  batch.update(d.ref, {
+                    assigneeUid: user.uid,
+                    teamUids: boundTeamUids([...existingTeam, user.uid]),
+                    updatedAt: serverTimestamp(),
+                  })
+                );
+              }
+            }
+            if (myKioskShiftSnap) {
+              for (const d of myKioskShiftSnap.docs) {
+                const data = d.data();
+                if (data.assigneeUid !== user.uid) {
+                  claimBackfillOps.push((batch) =>
+                    batch.update(d.ref, {
+                      assigneeUid: user.uid,
+                      updatedAt: serverTimestamp(),
+                    })
+                  );
+                }
+              }
+            }
+            for (const d of myNotifSnap.docs) {
+              const data = d.data();
+              if (data.recipientUid !== user.uid) {
+                claimBackfillOps.push((batch) =>
+                  batch.update(d.ref, {
+                    recipientUid: user.uid,
+                    updatedAt: serverTimestamp(),
+                  })
+                );
+              }
+            }
+            await commitInChunks(claimBackfillOps);
+          } catch {
+            // Best-effort backfill; client listeners also hydrate by staffId
+          }
+        }
+        return true;
+      } finally {
+        if (claimingInviteRef.current === user.uid) {
+          claimingInviteRef.current = null;
+        }
+      }
+    },
+    []
+  );
+
   // Auth state listener & server-authoritative RBAC resolution
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
@@ -831,6 +1157,7 @@ export function useRealtimeSync() {
         setMyStaffId(null);
         setSessionCapabilities(DEFAULT_CAPABILITIES);
         setAdminDirectoryActive(false);
+        setJoinRequestStatus('none');
         setStaffProfilesRaw([]);
         setStaffPrivateMap({});
         setOpenings([]);
@@ -863,193 +1190,8 @@ export function useRealtimeSync() {
       setIsBooting(true);
       const email = user.email.toLowerCase();
 
-      const resolveSessionFromFirestore = async (): Promise<SessionCapabilities> => {
-        const [adminSnap, memberSnap] = await Promise.all([
-          getDoc(doc(db, 'admins', user.uid)).catch(() => null),
-          getDoc(doc(db, 'members', user.uid)).catch(() => null),
-        ]);
-        const memberData = memberSnap?.exists() ? memberSnap.data() : null;
-        const staffId =
-          memberData && typeof memberData.staffId === 'string' && memberData.staffId.trim()
-            ? memberData.staffId.trim()
-            : null;
-        const allowedWorkspaces = resolveAllowedWorkspaces(memberData?.allowedWorkspaces);
-        const defaultWorkspace = resolveDefaultWorkspace(
-          memberData?.defaultWorkspace,
-          allowedWorkspaces
-        );
-
-        if (adminSnap?.exists()) {
-          return {
-            isActive: true,
-            role: 'admin',
-            allowedWorkspaces,
-            defaultWorkspace,
-            canAccessConfigTab: true,
-            canManageSchedule: true,
-            canScheduleOpenings: true,
-            canManageTakeawayChain: true,
-            canManageAssignedKiosks: true,
-            assignedStoreIds: [],
-            assignedKioskIds: [],
-            canManageUsers: true,
-            canCreateStaff: true,
-            canApproveGoogleLink: true,
-            canEditGoOpening: true,
-            isBootstrapSession: true,
-            staffId,
-          };
-        }
-
-        if (memberData) {
-          const isActive = memberData.isActive === true;
-          const role = normalizeUserRole(memberData.role as LegacyUserRole);
-          const assignedStoreIds =
-            isActive && canSelectMultipleStoresRole(role)
-              ? sanitizeStoreIds(memberData.assignedStoreIds)
-              : [];
-          const assignedKioskIds =
-            isActive && (role === 'chain_manager' || role === 'store_manager')
-              ? sanitizeKioskIds(memberData.assignedKioskIds)
-              : [];
-          const canManageChain = isActive && isChainOperatorRole(role);
-          const canManageGlobalTakeaway = isActive && hasGlobalTakeawayAccessRole(role);
-          const canCreateStaff = isActive && canCreateStaffRole(role);
-          const canApproveGoogleLink = isActive && canApproveGoogleLinkRole(role);
-          const canEditGoOpening = isActive && canEditGoOpeningRole(role);
-          return {
-            isActive,
-            role,
-            allowedWorkspaces,
-            defaultWorkspace,
-            canAccessConfigTab: isActive && canAccessConfigTabRole(role),
-            canManageSchedule: canManageChain,
-            canScheduleOpenings: Boolean(
-              isActive && resolveCanScheduleOpenings(role, memberData.canScheduleOpenings)
-            ),
-            canManageTakeawayChain: canManageGlobalTakeaway,
-            canManageAssignedKiosks:
-              canManageGlobalTakeaway ||
-              Boolean(
-                isActive &&
-                  (role === 'chain_manager' || role === 'store_manager') &&
-                  (assignedKioskIds.length > 0 || assignedStoreIds.length > 0)
-              ),
-            assignedStoreIds,
-            assignedKioskIds,
-            canManageUsers: Boolean(isActive && role === 'admin'),
-            canCreateStaff,
-            canApproveGoogleLink,
-            canEditGoOpening,
-            isBootstrapSession: false,
-            staffId,
-          };
-        }
-
-        // First-time bootstrap admin check enforced strictly by Firestore Security Rules
-        try {
-          await setDoc(doc(db, 'admins', user.uid), {
-            uid: user.uid,
-            createdBy: user.uid,
-            createdAt: serverTimestamp(),
-          });
-          return {
-            isActive: true,
-            role: 'admin',
-            allowedWorkspaces: ['opening'],
-            defaultWorkspace: 'opening',
-            canAccessConfigTab: true,
-            canManageSchedule: true,
-            canScheduleOpenings: true,
-            canManageTakeawayChain: true,
-            canManageAssignedKiosks: true,
-            assignedStoreIds: [],
-            assignedKioskIds: [],
-            canManageUsers: true,
-            canCreateStaff: true,
-            canApproveGoogleLink: true,
-            canEditGoOpening: true,
-            isBootstrapSession: true,
-            staffId,
-          };
-        } catch {
-          return DEFAULT_CAPABILITIES;
-        }
-      };
-
-      const fetchServerSession = async (refresh = false): Promise<SessionCapabilities> => {
-        try {
-          const idToken = await user.getIdToken();
-          const resp = await fetch(`/api/auth/session-context${refresh ? '?refresh=1' : ''}`, {
-            headers: { Authorization: `Bearer ${idToken}` },
-          });
-          const contentType = (resp.headers.get('content-type') || '').toLowerCase();
-          if (resp.ok && contentType.includes('application/json')) {
-            const serverCaps = (await resp.json()) as Partial<SessionCapabilities>;
-            const isActive = Boolean(serverCaps.isActive);
-            const role = normalizeUserRole(serverCaps.role);
-            const allowedWorkspaces = resolveAllowedWorkspaces(serverCaps.allowedWorkspaces);
-            const defaultWorkspace = resolveDefaultWorkspace(
-              serverCaps.defaultWorkspace,
-              allowedWorkspaces
-            );
-            const assignedStoreIds =
-              isActive && canSelectMultipleStoresRole(role)
-                ? sanitizeStoreIds(serverCaps.assignedStoreIds)
-                : [];
-            const assignedKioskIds =
-              isActive && (role === 'chain_manager' || role === 'store_manager')
-                ? sanitizeKioskIds(serverCaps.assignedKioskIds)
-                : [];
-            const isGlobalTakeawayFallback = isActive && hasGlobalTakeawayAccessRole(role);
-            return {
-              isActive,
-              role,
-              allowedWorkspaces,
-              defaultWorkspace,
-              canAccessConfigTab: Boolean(
-                serverCaps.canAccessConfigTab ?? (isActive && canAccessConfigTabRole(role))
-              ),
-              canManageSchedule: Boolean(serverCaps.canManageSchedule),
-              canScheduleOpenings: Boolean(serverCaps.canScheduleOpenings),
-              canManageTakeawayChain: Boolean(
-                serverCaps.canManageTakeawayChain ?? isGlobalTakeawayFallback
-              ),
-              canManageAssignedKiosks: Boolean(
-                serverCaps.canManageAssignedKiosks ??
-                  (isGlobalTakeawayFallback ||
-                    (isActive &&
-                      (role === 'chain_manager' || role === 'store_manager') &&
-                      (assignedKioskIds.length > 0 || assignedStoreIds.length > 0)))
-              ),
-              assignedStoreIds,
-              assignedKioskIds,
-              canManageUsers: Boolean(serverCaps.canManageUsers),
-              canCreateStaff: Boolean(
-                serverCaps.canCreateStaff ?? (isActive && canCreateStaffRole(role))
-              ),
-              canApproveGoogleLink: Boolean(
-                serverCaps.canApproveGoogleLink ?? (isActive && canApproveGoogleLinkRole(role))
-              ),
-              canEditGoOpening: Boolean(
-                serverCaps.canEditGoOpening ?? (isActive && canEditGoOpeningRole(role))
-              ),
-              isBootstrapSession: Boolean(serverCaps.isBootstrapSession),
-              staffId: serverCaps.staffId ?? null,
-            };
-          }
-          // Static hosting (.ai.studio) serves index.html or 404 for /api/* -> resolve via Firestore + Rules
-          if (!contentType.includes('application/json') || resp.status === 404 || resp.status === 405) {
-            return await resolveSessionFromFirestore();
-          }
-        } catch {
-          // Network/proxy error on /api/auth/session-context -> fall back cleanly to Firestore + Rules
-        }
-        return await resolveSessionFromFirestore();
-      };
-
       try {
-        let caps = await fetchServerSession(true);
+        let caps = await resolveSessionForUser(user, true);
 
         if (caps.isBootstrapSession) {
           const staffId = await runInitialLegacyMigration(user);
@@ -1083,6 +1225,7 @@ export function useRealtimeSync() {
           };
           setSessionCapabilities(nextCaps);
           setMyStaffId(staffId);
+          setJoinRequestStatus('none');
           setAuthGateState('ready');
           setIsBooting(false);
           return;
@@ -1091,127 +1234,17 @@ export function useRealtimeSync() {
         // Standard staff/manager: check members/{uid} or claim pre-issued emailInvite
         let memberSnap = await getDoc(doc(db, 'members', user.uid)).catch(() => null);
         if (!memberSnap?.exists()) {
-          const inviteSnap = await getDocs(
-            query(collection(db, 'emailInvites'), where('email', '==', email), limit(1))
-          );
-          if (!inviteSnap.empty) {
-            const inviteDoc = inviteSnap.docs[0];
-            const inviteData = inviteDoc.data();
-            const targetStaffId = String(inviteData.staffId || '');
-            const inviteRole = normalizeUserRole(inviteData.role);
-            const inviteCanSchedule = resolveCanScheduleOpenings(
-              inviteRole,
-              inviteData.canScheduleOpenings
-            );
-            const inviteAssignedStoreIds = canSelectMultipleStoresRole(inviteRole)
-              ? sanitizeStoreIds(inviteData.assignedStoreIds)
-              : [];
-            const inviteAssignedKioskIds =
-              inviteRole === 'chain_manager' || inviteRole === 'store_manager'
-                ? sanitizeKioskIds(inviteData.assignedKioskIds)
-                : [];
-            const inviteAllowedWorkspaces = resolveAllowedWorkspaces(inviteData.allowedWorkspaces);
-            const inviteDefaultWorkspace = resolveDefaultWorkspace(
-              inviteData.defaultWorkspace,
-              inviteAllowedWorkspaces
-            );
-            await setDoc(doc(db, 'members', user.uid), {
-              uid: user.uid,
-              staffId: targetStaffId,
-              role: inviteRole,
-              canScheduleOpenings: inviteCanSchedule,
-              assignedStoreIds: inviteAssignedStoreIds,
-              assignedKioskIds: inviteAssignedKioskIds,
-              allowedWorkspaces: inviteAllowedWorkspaces,
-              defaultWorkspace: inviteDefaultWorkspace,
-              isActive: true,
-              inviteId: inviteDoc.id,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-            try {
-              const staffSnap = await getDoc(doc(db, 'staffProfiles', targetStaffId));
-              const claimBatch = writeBatch(db);
-              if (staffSnap.exists() && !staffSnap.data().linkedUid) {
-                const existingTeam = Array.isArray(staffSnap.data().teamUids)
-                  ? (staffSnap.data().teamUids as string[])
-                  : [];
-                claimBatch.update(doc(db, 'staffProfiles', targetStaffId), {
-                  linkedUid: user.uid,
-                  teamUids: boundTeamUids([...existingTeam, user.uid]),
-                  updatedAt: serverTimestamp(),
-                });
-                claimBatch.update(doc(db, 'staffPrivate', targetStaffId), {
-                  linkedUid: user.uid,
-                  updatedAt: serverTimestamp(),
-                });
-              }
-              claimBatch.delete(doc(db, 'emailInvites', inviteDoc.id));
-              await claimBatch.commit();
-            } catch {
-              await deleteDoc(doc(db, 'emailInvites', inviteDoc.id)).catch(() => {});
-            }
-
-            // Backfill pre-assigned assignments, kiosk shifts & notifications owned by this invited staffId
-            if (targetStaffId) {
-              try {
-                const [myAsgSnap, myNotifSnap, myKioskShiftSnap] = await Promise.all([
-                  getDocs(query(collection(db, 'assignments'), where('userId', '==', targetStaffId))),
-                  getDocs(query(collection(db, 'notifications'), where('recipientUserId', '==', targetStaffId))),
-                  getDocs(query(collection(db, 'kioskShifts'), where('userId', '==', targetStaffId))).catch(() => null),
-                ]);
-                const claimBackfillOps: Array<(batch: WriteBatch) => void> = [];
-                for (const d of myAsgSnap.docs) {
-                  const data = d.data();
-                  const existingTeam = Array.isArray(data.teamUids) ? (data.teamUids as string[]) : [];
-                  if (data.assigneeUid !== user.uid || !existingTeam.includes(user.uid)) {
-                    claimBackfillOps.push((batch) =>
-                      batch.update(d.ref, {
-                        assigneeUid: user.uid,
-                        teamUids: boundTeamUids([...existingTeam, user.uid]),
-                        updatedAt: serverTimestamp(),
-                      })
-                    );
-                  }
-                }
-                if (myKioskShiftSnap) {
-                  for (const d of myKioskShiftSnap.docs) {
-                    const data = d.data();
-                    if (data.assigneeUid !== user.uid) {
-                      claimBackfillOps.push((batch) =>
-                        batch.update(d.ref, {
-                          assigneeUid: user.uid,
-                          updatedAt: serverTimestamp(),
-                        })
-                      );
-                    }
-                  }
-                }
-                for (const d of myNotifSnap.docs) {
-                  const data = d.data();
-                  if (data.recipientUid !== user.uid) {
-                    claimBackfillOps.push((batch) =>
-                      batch.update(d.ref, {
-                        recipientUid: user.uid,
-                        updatedAt: serverTimestamp(),
-                      })
-                    );
-                  }
-                }
-                await commitInChunks(claimBackfillOps);
-              } catch {
-                // Best-effort backfill; client listeners also hydrate by staffId
-              }
-            }
-
-            memberSnap = await getDoc(doc(db, 'members', user.uid));
-            caps = await fetchServerSession(true);
+          const claimed = await claimPendingEmailInvite(user, email);
+          if (claimed) {
+            memberSnap = await getDoc(doc(db, 'members', user.uid)).catch(() => null);
+            caps = await resolveSessionForUser(user, true);
           }
         }
 
         if (caps.isActive && caps.staffId) {
           setSessionCapabilities(caps);
           setMyStaffId(caps.staffId);
+          setJoinRequestStatus('none');
           setAuthGateState('ready');
         } else if (memberSnap?.exists()) {
           const data = memberSnap.data();
@@ -1219,15 +1252,18 @@ export function useRealtimeSync() {
             setSessionCapabilities(DEFAULT_CAPABILITIES);
             setAuthGateState('inactive');
           } else {
-            const refreshedCaps = await fetchServerSession(true);
+            const refreshedCaps = await resolveSessionForUser(user, true);
             setSessionCapabilities(refreshedCaps);
             setMyStaffId(String(data.staffId));
+            setJoinRequestStatus('none');
             setAuthGateState('ready');
           }
         } else {
           setSessionCapabilities(DEFAULT_CAPABILITIES);
           const reqSnap = await getDoc(doc(db, 'joinRequests', user.uid)).catch(() => null);
-          setJoinRequestStatus(reqSnap?.exists() ? 'pending' : 'none');
+          setJoinRequestStatus(
+            reqSnap?.exists() && reqSnap.data()?.status === 'pending' ? 'pending' : 'none'
+          );
           setAuthGateState('needs-link');
         }
       } catch (err) {
@@ -1238,7 +1274,79 @@ export function useRealtimeSync() {
     });
 
     return () => unsubscribe();
-  }, [runInitialLegacyMigration]);
+  }, [runInitialLegacyMigration, resolveSessionForUser, claimPendingEmailInvite]);
+
+  // Real-time watcher while waiting in needs-link state for Admin approval or invite
+  useEffect(() => {
+    const verifiedEmail = firebaseUser?.emailVerified ? firebaseUser.email : null;
+    if (authGateState !== 'needs-link' || !firebaseUser || !verifiedEmail) {
+      return;
+    }
+
+    const user = firebaseUser;
+    const uid = user.uid;
+    const emailLower = verifiedEmail.toLowerCase();
+    let disposed = false;
+
+    const activateApprovedMember = async (memberData: Record<string, unknown>) => {
+      if (disposed) return;
+      if (memberData.isActive !== true) {
+        setSessionCapabilities(DEFAULT_CAPABILITIES);
+        setAuthGateState('inactive');
+        return;
+      }
+      const staffId = typeof memberData.staffId === 'string' ? memberData.staffId.trim() : '';
+      if (!staffId) return;
+      const refreshedCaps = await resolveSessionForUser(user, true);
+      if (disposed) return;
+      setSessionCapabilities(refreshedCaps);
+      setMyStaffId(refreshedCaps.staffId || staffId);
+      setJoinRequestStatus('none');
+      setAuthGateState('ready');
+    };
+
+    const unsubMember = onSnapshot(
+      doc(db, 'members', uid),
+      (snap) => {
+        if (disposed || !snap.exists()) return;
+        void activateApprovedMember(snap.data());
+      },
+      () => {}
+    );
+
+    const unsubJoinReq = onSnapshot(
+      doc(db, 'joinRequests', uid),
+      (snap) => {
+        if (disposed) return;
+        setJoinRequestStatus(
+          snap.exists() && snap.data()?.status === 'pending' ? 'pending' : 'none'
+        );
+      },
+      () => {}
+    );
+
+    const unsubInvite = onSnapshot(
+      query(collection(db, 'emailInvites'), where('email', '==', emailLower), limit(1)),
+      (snap) => {
+        if (disposed || snap.empty) return;
+        void claimPendingEmailInvite(user, emailLower).then(async (claimed) => {
+          if (!claimed || disposed) return;
+          const freshMember = await getDoc(doc(db, 'members', uid)).catch(() => null);
+          if (freshMember?.exists() && !disposed) {
+            await activateApprovedMember(freshMember.data());
+          }
+        });
+      },
+      () => {}
+    );
+
+    return () => {
+      disposed = true;
+      unsubMember();
+      unsubJoinReq();
+      unsubInvite();
+    };
+  }, [authGateState, firebaseUser, resolveSessionForUser, claimPendingEmailInvite]);
 
   // Real-time Firestore onSnapshot listeners once authenticated & authorized
   useEffect(() => {

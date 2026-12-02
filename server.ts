@@ -2,7 +2,6 @@ import 'dotenv/config';
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
-import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
@@ -22,6 +21,10 @@ import {
 } from './src/lib/securityUtils.ts';
 import { normalizeVapidSubject } from './src/server/pushConfig.ts';
 import { verifyCronSecret } from './src/server/cronAuth.ts';
+import {
+  type FirebaseTokenClaims,
+  verifyFirebaseIdTokenWithProject,
+} from './src/server/firebaseAuth.ts';
 import { FALLBACK_APP_VERSION } from './src/shared/appVersion.ts';
 import {
   canAccessConfigTabRole,
@@ -74,17 +77,6 @@ const BOOTSTRAP_ADMIN_EMAIL = (
   .trim()
   .toLowerCase();
 
-interface FirebaseTokenClaims {
-  sub: string;
-  uid: string;
-  email: string;
-  email_verified: boolean;
-  aud: string;
-  iss: string;
-  exp: number;
-  iat: number;
-}
-
 interface MemberAccessContext {
   isActive: boolean;
   role: UserRole;
@@ -107,90 +99,8 @@ interface AuthedRequest extends Request {
   memberAccess?: MemberAccessContext;
 }
 
-let cachedCerts: Record<string, string> = {};
-let certsExpiresAt = 0;
-
-async function getFirebasePublicCerts(): Promise<Record<string, string>> {
-  const now = Date.now();
-  if (now < certsExpiresAt && Object.keys(cachedCerts).length > 0) {
-    return cachedCerts;
-  }
-
-  const resp = await fetch(
-    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
-  );
-  if (!resp.ok) {
-    throw new Error('Failed to fetch Firebase public keys');
-  }
-  const certs = (await resp.json()) as Record<string, string>;
-  const cacheControl = resp.headers.get('cache-control') || '';
-  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
-  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
-  cachedCerts = certs;
-  certsExpiresAt = now + maxAgeSec * 1000;
-  return certs;
-}
-
-function base64UrlDecode(segment: string): Buffer {
-  const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
-  const pad = normalized.length % 4;
-  const padded = pad === 0 ? normalized : normalized + '='.repeat(4 - pad);
-  return Buffer.from(padded, 'base64');
-}
-
 async function verifyFirebaseIdToken(token: string): Promise<FirebaseTokenClaims | null> {
-  const parts = token.split('.');
-  if (parts.length !== 3) return null;
-
-  try {
-    const [headerB64, payloadB64, sigB64] = parts;
-    const header = JSON.parse(base64UrlDecode(headerB64).toString('utf8')) as {
-      alg?: string;
-      kid?: string;
-    };
-    if (header.alg !== 'RS256' || !header.kid) return null;
-
-    const certs = await getFirebasePublicCerts();
-    const cert = certs[header.kid];
-    if (!cert) return null;
-
-    const verifier = crypto.createVerify('RSA-SHA256');
-    verifier.update(`${headerB64}.${payloadB64}`);
-    verifier.end();
-    const validSig = verifier.verify(cert, base64UrlDecode(sigB64));
-    if (!validSig) return null;
-
-    const claims = JSON.parse(base64UrlDecode(payloadB64).toString('utf8')) as Partial<FirebaseTokenClaims>;
-    const nowSec = Math.floor(Date.now() / 1000);
-    const projectId = firebaseConfig.projectId;
-
-    if (
-      !claims.sub ||
-      claims.aud !== projectId ||
-      claims.iss !== `https://securetoken.google.com/${projectId}` ||
-      !claims.exp ||
-      claims.exp <= nowSec ||
-      !claims.iat ||
-      claims.iat > nowSec + 300 ||
-      claims.email_verified !== true ||
-      !claims.email
-    ) {
-      return null;
-    }
-
-    return {
-      sub: claims.sub,
-      uid: claims.sub,
-      email: String(claims.email).toLowerCase(),
-      email_verified: true,
-      aud: claims.aud,
-      iss: claims.iss,
-      exp: claims.exp,
-      iat: claims.iat,
-    };
-  } catch {
-    return null;
-  }
+  return verifyFirebaseIdTokenWithProject(token, firebaseConfig.projectId);
 }
 
 const memberAccessCache = new Map<string, { access: MemberAccessContext; expiresAt: number }>();

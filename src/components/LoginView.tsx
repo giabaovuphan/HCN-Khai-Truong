@@ -5,6 +5,7 @@ import type { AuthGateState } from '../hooks/useRealtimeSync';
 import { PWAInstallButton } from './PWAInstallButton';
 import { APP_VERSION_DISPLAY_TAG } from '../shared/appVersion';
 import { ClearableInput } from './ClearableFields';
+import { mapFirebaseAuthErrorToVietnamese } from '../lib/authHelpers';
 
 interface LoginViewProps {
   authGateState: AuthGateState;
@@ -44,12 +45,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     try {
       await onGoogleLogin();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Đăng nhập Google thất bại.';
-      if (msg.includes('popup-closed-by-user') || msg.includes('cancelled-popup-request')) {
-        setError('Bạn đã đóng cửa sổ đăng nhập Google. Vui lòng thử lại.');
-      } else {
-        setError(msg);
-      }
+      setError(mapFirebaseAuthErrorToVietnamese(err));
     } finally {
       setSubmitting(false);
     }
@@ -143,7 +139,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   <span>Tài khoản đang chờ Quản trị viên duyệt & cấp vai trò</span>
                 </div>
                 <p className="text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
-                  Tài khoản Google hiện tại chưa được gắn hồ sơ nhân sự. Gửi yêu cầu để Quản trị viên kích hoạt hồ sơ và phân quyền truy cập cho bạn.
+                  Tài khoản Google <span className="font-mono font-semibold">{firebaseUser.email}</span> hiện chưa được gắn hồ sơ nhân sự. Gửi yêu cầu để Quản trị viên kích hoạt — màn hình sẽ tự động mở khóa ngay khi được duyệt.
                 </p>
               </div>
 
@@ -157,7 +153,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-500/40 flex items-center gap-2.5 text-xs text-emerald-800 dark:text-emerald-200">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                   <span>
-                    Đã gửi yêu cầu kích hoạt. Sau khi Quản trị viên duyệt và cấp vai trò, hãy tải lại trang để vào lịch trình.
+                    Đã gửi yêu cầu kích hoạt. Màn hình sẽ tự động mở khóa ngay khi Quản trị viên duyệt và cấp vai trò.
                   </span>
                 </div>
               ) : (

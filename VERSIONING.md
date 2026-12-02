@@ -1,7 +1,7 @@
 # Quy chuẩn Tự động Đánh giá & Cập nhật Phiên bản — HCN Khai Trương
 
 ## 1. Chuẩn đánh số & Nguồn dữ liệu duy nhất
-- Ứng dụng sử dụng **Semantic Versioning (`MAJOR.MINOR.PATCH`)**, mốc chuẩn hiện tại là **`3.4.0`** (`v3.4.0 Beta`).
+- Ứng dụng sử dụng **Semantic Versioning (`MAJOR.MINOR.PATCH`)**, mốc chuẩn hiện tại là **`3.4.1`** (`v3.4.1 Beta`).
 - **Nguồn dữ liệu duy nhất (Single Source of Truth)**: trường `"version"` trong `package.json`.
 - Khi đóng gói/chạy phát triển (`vite.config.ts`), giá trị này tự động truyền qua `__APP_VERSION__` để hiển thị bên dưới tiêu đề **HCN Khai Trương** và cập nhật gói PWA/Service Worker.
 
@@ -60,3 +60,4 @@ Trước khi hoàn tất bất kỳ đợt cập nhật mã nguồn nào cho ứ
 - **`v3.2.0`**: Đưa mục **Cấu hình** lên thanh phân hệ trên cùng bên phải **Khai Trương** và **Quầy Takeaway** (gỡ tab Tài khoản trùng lặp trong hai phân hệ tác nghiệp), hiển thị đúng phần được phép cho `Quản trị viên` và các cấp `Quản lý`; bổ sung cơ chế **phân quyền truy cập đa phân hệ (`allowedWorkspaces`)** và **phân hệ mặc định (`defaultWorkspace`)** do Admin cấu hình (tài khoản cũ mặc định chỉ bật **Khai Trương**, phân hệ chưa cấp quyền bị ẩn hoàn toàn ở UI và chặn trên máy chủ/Firestore Rules); hợp nhất danh mục **Đơn vị (`Cửa hàng / Quán / Bộ phận`)**, gom **Duyệt liên kết Google** kèm **Nhật ký thao tác bất biến (`auditLogs`)**, **Sao lưu/Đồng bộ**, và tùy chỉnh thông báo đẩy, chuông báo, giao diện Sáng/Tối.
 - **`v3.3.0`** (2026-12-01): Bổ sung Cẩm nang chi tiết 6 vai trò (Quản trị viên, Owner, Quản lý chuỗi, Quản lý cửa hàng, Quản lý quán, Nhân viên) kèm Tips hướng dẫn tương tác đa phân hệ (Khai Trương, Quầy Takeaway, Cấu hình) có lọc theo quyền và tìm kiếm từ khóa; đồng thời tự động hóa quy trình đánh giá, nâng số và đồng bộ phiên bản cho các đợt cập nhật tiếp theo.
 - **`v3.4.0`** (2026-12-02): Phân quyền đa cửa hàng cho Quản lý & Nhân viên, thiết lập phân cấp Quản lý chuỗi – Quản lý cửa hàng
+- **`v3.4.1`** (2026-12-02): Cài đặt Firebase Agent Skills và tăng cường bảo mật xác thực Google Auth + verifyIdToken
