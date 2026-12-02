@@ -155,3 +155,43 @@
   background: #60626a;
 }
 
+@keyframes hcn-halo-breathe {
+  0%, 100% {
+    transform: scale(0.96);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.14);
+    opacity: 0.9;
+  }
+}
+
+@keyframes hcn-halo-ring {
+  0% {
+    transform: scale(0.94);
+    opacity: 0.65;
+  }
+  70% {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+}
+
+.hcn-logo-halo-breathe {
+  animation: hcn-halo-breathe 2.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.hcn-logo-halo-ring {
+  animation: hcn-halo-ring 2.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hcn-logo-halo-breathe,
+  .hcn-logo-halo-ring {
+    animation: none;
+  }
+}

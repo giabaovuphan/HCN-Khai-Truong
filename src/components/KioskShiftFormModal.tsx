@@ -26,6 +26,10 @@ import {
 } from '../utils/takeawayUtils';
 import { ClearableInput } from './ClearableFields';
 import { MultiDateSelectInput } from './MultiDateSelectInput';
+import {
+  compareUsersByRoleAndVietnameseName,
+  sortTakeawayKiosksList,
+} from '../lib/firestoreSyncMappers';
 
 interface KioskShiftFormModalProps {
   isOpen: boolean;
@@ -52,12 +56,15 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
   onClose,
   onSubmit,
 }) => {
-  const activeKiosks = useMemo(() => kiosks.filter((k) => k.isActive), [kiosks]);
+  const activeKiosks = useMemo(
+    () => sortTakeawayKiosksList(kiosks.filter((k) => k.isActive)),
+    [kiosks]
+  );
   const activeUsers = useMemo(
     () =>
       users
         .filter((u) => u.isActive)
-        .sort((a, b) => a.internalName.localeCompare(b.internalName, 'vi')),
+        .sort(compareUsersByRoleAndVietnameseName),
     [users]
   );
 

@@ -17,6 +17,7 @@ import type {
   WorkSession,
 } from '../shared/types';
 import { sanitizeSafeHttpUrl } from '../lib/securityUtils';
+import { compareUsersByRoleAndVietnameseName } from '../lib/firestoreSyncMappers';
 
 export const SESSION_ORDER: WorkSession[] = ['morning', 'afternoon', 'evening', 'full_day'];
 
@@ -1274,10 +1275,7 @@ export function partitionGanttPersonnelRows(params: {
     if (b.user.id === currentUserId) return 1;
     if (a.windowDaysCount !== b.windowDaysCount) return b.windowDaysCount - a.windowDaysCount;
     if (a.upcomingDaysCount !== b.upcomingDaysCount) return b.upcomingDaysCount - a.upcomingDaysCount;
-    return (
-      (a.user.department || '').localeCompare(b.user.department || '') ||
-      a.user.internalName.localeCompare(b.user.internalName)
-    );
+    return compareUsersByRoleAndVietnameseName(a.user, b.user);
   });
 
   collapsedRows.sort((a, b) => {
@@ -1286,10 +1284,7 @@ export function partitionGanttPersonnelRows(params: {
     const aEnded = a.systemDaysCount > 0 ? 1 : 0;
     const bEnded = b.systemDaysCount > 0 ? 1 : 0;
     if (aEnded !== bEnded) return bEnded - aEnded;
-    return (
-      (a.user.department || '').localeCompare(b.user.department || '') ||
-      a.user.internalName.localeCompare(b.user.internalName)
-    );
+    return compareUsersByRoleAndVietnameseName(a.user, b.user);
   });
 
   const endedScheduleCount = collapsedRows.filter((r) => r.systemDaysCount > 0).length;
@@ -1760,7 +1755,7 @@ export function collectUpcoming24hPendingReminders(input: {
       });
     }
 
-    recipients.sort((a, b) => a.user.internalName.localeCompare(b.user.internalName));
+    recipients.sort((a, b) => compareUsersByRoleAndVietnameseName(a.user, b.user));
 
     openingGroups.push({
       opening,

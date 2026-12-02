@@ -16,6 +16,7 @@ import {
 } from '../utils/scheduleUtils';
 import { DateRangeInput } from './DateRangeInput';
 import { ClearableInput } from './ClearableFields';
+import { compareUsersByRoleAndVietnameseName } from '../lib/firestoreSyncMappers';
 
 interface DayOffDrawerProps {
   isOpen: boolean;
@@ -80,7 +81,7 @@ export const DayOffDrawer: React.FC<DayOffDrawerProps> = ({
     () =>
       users
         .filter((u) => u.isActive)
-        .sort((a, b) => a.internalName.localeCompare(b.internalName)),
+        .sort(compareUsersByRoleAndVietnameseName),
     [users]
   );
 

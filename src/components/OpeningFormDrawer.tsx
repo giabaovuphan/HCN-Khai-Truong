@@ -29,6 +29,7 @@ import { LocationPicker } from './LocationPicker';
 import { MultiDateSelectInput } from './MultiDateSelectInput';
 import { ClearableInput, ClearableTextarea } from './ClearableFields';
 import { sanitizeSafeHttpUrl } from '../lib/securityUtils';
+import { compareUsersByRoleAndVietnameseName } from '../lib/firestoreSyncMappers';
 
 interface OpeningFormDrawerProps {
   isOpen: boolean;
@@ -105,10 +106,7 @@ export const OpeningFormDrawer: React.FC<OpeningFormDrawerProps> = ({
   defaultSessionsRef.current = defaultSessions;
 
   const assignableUsers = useMemo(
-    () =>
-      filterOpeningEligibleUsers(users).sort((a, b) =>
-        a.internalName.localeCompare(b.internalName)
-      ),
+    () => filterOpeningEligibleUsers(users).sort(compareUsersByRoleAndVietnameseName),
     [users]
   );
 

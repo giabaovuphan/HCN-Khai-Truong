@@ -812,37 +812,37 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
     <div className="space-y-4">
       {/* Top Summary Metrics Strip (Unfinished / Upcoming Openings Only) */}
       <div className="space-y-1.5">
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3">
-          <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 py-2 sm:px-4 sm:py-3">
-            <div className="text-[11px] sm:text-xs text-zinc-500 dark:text-zinc-400">Điểm khai trương</div>
-            <div className="text-lg sm:text-xl font-bold text-zinc-900 dark:text-zinc-100 tabular-nums mt-0.5">
+        <div className="grid grid-cols-4 gap-1.5 sm:gap-3">
+          <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl px-2 py-2 sm:px-4 sm:py-3 flex flex-col justify-between min-w-0">
+            <div className="text-[10px] sm:text-xs leading-tight text-zinc-500 dark:text-zinc-400">Điểm khai trương</div>
+            <div className="text-base sm:text-xl font-bold text-zinc-900 dark:text-zinc-100 tabular-nums mt-1">
               {summaryStats.activeOps}
             </div>
           </div>
-          <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 py-2 sm:px-4 sm:py-3">
-            <div className="text-[11px] sm:text-xs text-zinc-500 dark:text-zinc-400">Lượt chờ xác nhận</div>
-            <div className="text-lg sm:text-xl font-bold text-orange-600 dark:text-orange-400 tabular-nums mt-0.5">
+          <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl px-2 py-2 sm:px-4 sm:py-3 flex flex-col justify-between min-w-0">
+            <div className="text-[10px] sm:text-xs leading-tight text-zinc-500 dark:text-zinc-400">Lượt chờ xác nhận</div>
+            <div className="text-base sm:text-xl font-bold text-orange-600 dark:text-orange-400 tabular-nums mt-1">
               {summaryStats.pendingConfirmations}
             </div>
           </div>
-          <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 py-2 sm:px-4 sm:py-3">
-            <div className="text-[11px] sm:text-xs text-zinc-500 dark:text-zinc-400">Lượt báo bận</div>
-            <div className="text-lg sm:text-xl font-bold text-zinc-900 dark:text-zinc-100 tabular-nums mt-0.5">
+          <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl px-2 py-2 sm:px-4 sm:py-3 flex flex-col justify-between min-w-0">
+            <div className="text-[10px] sm:text-xs leading-tight text-zinc-500 dark:text-zinc-400">Lượt báo bận</div>
+            <div className="text-base sm:text-xl font-bold text-zinc-900 dark:text-zinc-100 tabular-nums mt-1">
               {summaryStats.busyCount}
             </div>
           </div>
           <div
-            className={`border rounded-xl px-3 py-2 sm:px-4 sm:py-3 ${
+            className={`border rounded-xl px-2 py-2 sm:px-4 sm:py-3 flex flex-col justify-between min-w-0 ${
               summaryStats.conflictCount > 0
                 ? 'bg-red-50 dark:bg-red-950/35 border-red-200 dark:border-red-500/40'
                 : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800'
             }`}
           >
-            <div className={`text-[11px] sm:text-xs ${summaryStats.conflictCount > 0 ? 'text-red-700 dark:text-red-300 font-medium' : 'text-zinc-500 dark:text-zinc-400'}`}>
+            <div className={`text-[10px] sm:text-xs leading-tight ${summaryStats.conflictCount > 0 ? 'text-red-700 dark:text-red-300 font-medium' : 'text-zinc-500 dark:text-zinc-400'}`}>
               Cảnh báo trùng lịch
             </div>
             <div
-              className={`text-lg sm:text-xl font-bold tabular-nums mt-0.5 ${
+              className={`text-base sm:text-xl font-bold tabular-nums mt-1 ${
                 summaryStats.conflictCount > 0 ? 'text-red-700 dark:text-red-400' : 'text-emerald-700 dark:text-emerald-400'
               }`}
             >
@@ -913,8 +913,8 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           {/* Date navigation */}
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            <div className="inline-flex items-center border border-zinc-200 dark:border-zinc-700 rounded-lg bg-zinc-50 dark:bg-zinc-800 p-0.5">
+          <div className="w-full sm:w-auto flex items-center justify-between sm:justify-start gap-1.5 sm:gap-2">
+            <div className="inline-flex items-center border border-zinc-200 dark:border-zinc-700 rounded-lg bg-zinc-50 dark:bg-zinc-800 p-0.5 shrink-0">
               <button
                 type="button"
                 onClick={() =>
@@ -961,10 +961,13 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
                 }
               }}
               aria-label="Chọn ngày mốc"
-              className="h-9 px-2 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600 max-w-[132px] sm:max-w-none"
+              className="h-9 px-2 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600 max-w-[144px] sm:max-w-none shrink-0"
             />
+          </div>
 
-            <div className="inline-flex items-center p-0.5 bg-zinc-100 dark:bg-zinc-800 rounded-lg">
+          {/* Scale toggle (left) + View toggle & Desktop Exports (right) */}
+          <div className="w-full sm:w-auto sm:flex-1 flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
+            <div className="inline-flex items-center p-0.5 bg-zinc-100 dark:bg-zinc-800 rounded-lg shrink-0">
               {(
                 [
                   { id: 'week', label: 'Tuần' },
@@ -988,37 +991,36 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
                 </button>
               ))}
             </div>
-          </div>
 
-          {/* Right actions: View toggle & Desktop Exports */}
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            <div className="inline-flex items-center p-0.5 bg-zinc-100 dark:bg-zinc-800 rounded-lg">
-              <button
-                type="button"
-                onClick={() => setViewMode('gantt')}
-                className={`h-8 px-2.5 sm:px-3 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                  viewMode === 'gantt'
-                    ? 'bg-orange-600 text-white shadow-sm'
-                    : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
-                }`}
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>Nhân sự</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('events')}
-                className={`h-8 px-2.5 sm:px-3 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                  viewMode === 'events'
-                    ? 'bg-orange-600 text-white shadow-sm'
-                    : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
-                }`}
-              >
-                <List className="w-3.5 h-3.5" />
-                <span className="sm:hidden">Sự kiện</span>
-                <span className="hidden sm:inline">Danh sách sự kiện</span>
-              </button>
-            </div>
+            {/* Right actions: View toggle & Desktop Exports */}
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <div className="inline-flex items-center p-0.5 bg-zinc-100 dark:bg-zinc-800 rounded-lg shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('gantt')}
+                  className={`h-8 px-2.5 sm:px-3 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                    viewMode === 'gantt'
+                      ? 'bg-orange-600 text-white shadow-sm'
+                      : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Nhân sự</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('events')}
+                  className={`h-8 px-2.5 sm:px-3 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                    viewMode === 'events'
+                      ? 'bg-orange-600 text-white shadow-sm'
+                      : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
+                  }`}
+                >
+                  <List className="w-3.5 h-3.5" />
+                  <span className="sm:hidden">Sự kiện</span>
+                  <span className="hidden sm:inline">Danh sách sự kiện</span>
+                </button>
+              </div>
 
             {onOpenDayOff && (
               <button
@@ -1063,15 +1065,16 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
               <span>{exportingExcel ? 'Đang xuất...' : 'Xuất Excel'}</span>
             </button>
 
-            <button
-              type="button"
-              disabled={exportingPdf}
-              onClick={handleExportPdf}
-              className="hidden sm:inline-flex h-9 px-3 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-100 text-xs font-medium rounded-lg items-center gap-1.5 whitespace-nowrap cursor-pointer"
-            >
-              <FileText className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
-              <span>{exportingPdf ? 'Đang xuất...' : 'Xuất PDF'}</span>
-            </button>
+              <button
+                type="button"
+                disabled={exportingPdf}
+                onClick={handleExportPdf}
+                className="hidden sm:inline-flex h-9 px-3 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-100 text-xs font-medium rounded-lg items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
+                <span>{exportingPdf ? 'Đang xuất...' : 'Xuất PDF'}</span>
+              </button>
+            </div>
           </div>
         </div>
 

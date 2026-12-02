@@ -39,6 +39,7 @@ import type {
   StaffDayOff,
   TakeawayKiosk,
   TakeawayStore,
+  UserProfile,
   UserRole,
   WorkSession,
 } from '../shared/types';
@@ -429,12 +430,93 @@ export function sortDayOffsList(list: StaffDayOff[]): StaffDayOff[] {
   );
 }
 
+export const USER_ROLE_SORT_RANK: Record<UserRole, number> = {
+  admin: 0,
+  owner: 1,
+  chain_manager: 2,
+  store_manager: 3,
+  shop_manager: 4,
+  staff: 5,
+};
+
+export function getUserRoleSortRank(role: unknown): number {
+  return USER_ROLE_SORT_RANK[normalizeUserRole(role)] ?? 99;
+}
+
+export function splitVietnameseNameParts(fullName: string): {
+  givenName: string;
+  familyAndMiddle: string;
+  fullNormalized: string;
+} {
+  const fullNormalized = String(fullName || '').replace(/\s+/g, ' ').trim();
+  if (!fullNormalized) {
+    return { givenName: '', familyAndMiddle: '', fullNormalized: '' };
+  }
+  const tokens = fullNormalized.split(' ');
+  if (tokens.length === 1) {
+    return {
+      givenName: tokens[0],
+      familyAndMiddle: '',
+      fullNormalized,
+    };
+  }
+  return {
+    givenName: tokens[tokens.length - 1],
+    familyAndMiddle: tokens.slice(0, -1).join(' '),
+    fullNormalized,
+  };
+}
+
+export function compareVietnameseNames(nameA: string, nameB: string): number {
+  const a = splitVietnameseNameParts(nameA);
+  const b = splitVietnameseNameParts(nameB);
+  return (
+    a.givenName.localeCompare(b.givenName, 'vi', { sensitivity: 'base', numeric: true }) ||
+    a.givenName.localeCompare(b.givenName, 'vi', { numeric: true }) ||
+    a.familyAndMiddle.localeCompare(b.familyAndMiddle, 'vi', { sensitivity: 'base', numeric: true }) ||
+    a.familyAndMiddle.localeCompare(b.familyAndMiddle, 'vi', { numeric: true }) ||
+    a.fullNormalized.localeCompare(b.fullNormalized, 'vi', { numeric: true })
+  );
+}
+
+export function compareUsersByRoleAndVietnameseName(
+  a: Pick<UserProfile | RawStaffProfile, 'role' | 'internalName'>,
+  b: Pick<UserProfile | RawStaffProfile, 'role' | 'internalName'>
+): number {
+  const roleDiff = getUserRoleSortRank(a.role) - getUserRoleSortRank(b.role);
+  if (roleDiff !== 0) return roleDiff;
+  return compareVietnameseNames(a.internalName, b.internalName);
+}
+
+export function sortUsersList<
+  T extends Pick<UserProfile | RawStaffProfile, 'role' | 'internalName'>,
+>(list: T[]): T[] {
+  return [...list].sort(compareUsersByRoleAndVietnameseName);
+}
+
+function compareNaturalCodeOrName(
+  codeA: string,
+  codeB: string,
+  nameA: string,
+  nameB: string
+): number {
+  const ca = String(codeA || '').trim();
+  const cb = String(codeB || '').trim();
+  const hasCodeDiff = (ca ? 0 : 1) - (cb ? 0 : 1);
+  if (hasCodeDiff !== 0) return hasCodeDiff;
+  return (
+    ca.localeCompare(cb, 'vi', { numeric: true, sensitivity: 'base' }) ||
+    ca.localeCompare(cb, 'vi', { numeric: true }) ||
+    nameA.localeCompare(nameB, 'vi', { numeric: true, sensitivity: 'base' }) ||
+    nameA.localeCompare(nameB, 'vi', { numeric: true })
+  );
+}
+
 export function sortStoresList(list: TakeawayStore[]): TakeawayStore[] {
   return [...list].sort(
     (a, b) =>
       Number(b.isActive) - Number(a.isActive) ||
-      a.name.localeCompare(b.name, 'vi') ||
-      a.code.localeCompare(b.code)
+      compareNaturalCodeOrName(a.code, b.code, a.name, b.name)
   );
 }
 
@@ -442,8 +524,7 @@ export function sortTakeawayKiosksList(list: TakeawayKiosk[]): TakeawayKiosk[] {
   return [...list].sort(
     (a, b) =>
       Number(b.isActive) - Number(a.isActive) ||
-      a.name.localeCompare(b.name, 'vi') ||
-      a.code.localeCompare(b.code)
+      compareNaturalCodeOrName(a.code, b.code, a.name, b.name)
   );
 }
 

@@ -18,6 +18,7 @@ import {
   normalizeUserRole,
   resolveEffectiveUserStoreIds,
 } from '../lib/firestoreValidation';
+import { sortStoresList, sortTakeawayKiosksList } from '../lib/firestoreSyncMappers';
 import { getOpeningEffectiveDates, sessionsOverlap, sessionLabel } from './scheduleUtils';
 
 export function calculateDistanceMeters(
@@ -270,9 +271,11 @@ export function groupKiosksByStore(
   kiosks: TakeawayKiosk[],
   stores: TakeawayStore[]
 ): StoreKioskGroup[] {
-  const storeMap = new Map(stores.map((s) => [s.id, s]));
+  const orderedStores = sortStoresList(stores);
+  const orderedKiosks = sortTakeawayKiosksList(kiosks);
+  const storeMap = new Map(orderedStores.map((s) => [s.id, s]));
   const buckets = new Map<string, TakeawayKiosk[]>();
-  for (const k of kiosks) {
+  for (const k of orderedKiosks) {
     const key = k.storeId && storeMap.has(k.storeId) ? k.storeId : '__unassigned__';
     const list = buckets.get(key) || [];
     list.push(k);
@@ -280,13 +283,13 @@ export function groupKiosksByStore(
   }
 
   const groups: StoreKioskGroup[] = [];
-  for (const s of stores) {
+  for (const s of orderedStores) {
     const items = buckets.get(s.id);
     if (items && items.length > 0) {
       groups.push({
         store: s,
         storeId: s.id,
-        storeLabel: s.code ? `${s.name} (${s.code})` : s.name,
+        storeLabel: s.code ? `${s.code} · ${s.name}` : s.name,
         kiosks: items,
       });
     }

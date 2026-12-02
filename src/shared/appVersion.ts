@@ -21,7 +21,7 @@ export interface SemVerParts {
 }
 
 export const APP_RELEASE_STAGE = 'Beta';
-export const FALLBACK_APP_VERSION = '3.5.0';
+export const FALLBACK_APP_VERSION = '3.6.1';
 
 export function formatAppVersionTag(rawVersion?: string): string {
   const clean = String(rawVersion ?? '').trim().replace(/^v/i, '');

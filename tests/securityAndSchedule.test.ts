@@ -156,6 +156,8 @@ import {
   unprojectWorldPxToLatLng,
 } from '../src/utils/mapClustering.ts';
 import {
+  compareUsersByRoleAndVietnameseName,
+  compareVietnameseNames,
   mapAssignmentDoc,
   mapAuditLogDoc,
   mapKioskAttendanceDoc,
@@ -169,6 +171,9 @@ import {
   sortAuditLogsList,
   sortOpeningsList,
   sortStoresList,
+  sortTakeawayKiosksList,
+  sortUsersList,
+  splitVietnameseNameParts,
 } from '../src/lib/firestoreSyncMappers.ts';
 import {
   calculateDistanceMeters,
@@ -4842,4 +4847,129 @@ test('Opening Notes Change Notification & Re-Confirmation: planner, mappers, rul
   assert.equal(drawerSrc.includes('Xác nhận đã nắm lưu ý mới'), true);
   assert.equal(drawerSrc.includes('Chờ xác nhận lưu ý mới'), true);
 });
+
+test('Unit code sorting, Vietnamese role+name sorting, mobile toolbar layout & branded loading screen', () => {
+  // 1. Units/Stores & Kiosks: active first, then natural numeric code order
+  const unsortedStores: TakeawayStore[] = [
+    mapStoreDoc({ id: 's_off', data: () => ({ code: 'CH01', name: 'Cửa hàng 1 (tắt)', unitType: 'store', isActive: false }) }),
+    mapStoreDoc({ id: 's_10', data: () => ({ code: 'CH10', name: 'Cửa hàng 10', unitType: 'store', isActive: true }) }),
+    mapStoreDoc({ id: 's_2', data: () => ({ code: 'CH2', name: 'Cửa hàng 2', unitType: 'store', isActive: true }) }),
+    mapStoreDoc({ id: 's_qn', data: () => ({ code: 'QN01', name: 'Quán 1', unitType: 'shop', isActive: true }) }),
+    mapStoreDoc({ id: 's_bp', data: () => ({ code: 'BP01', name: 'Bộ phận vận hành', unitType: 'department', isActive: true }) }),
+  ];
+  const sortedStores = sortStoresList(unsortedStores);
+  assert.deepEqual(
+    sortedStores.map((s) => s.id),
+    ['s_bp', 's_2', 's_10', 's_qn', 's_off']
+  );
+
+  const unsortedKiosks: TakeawayKiosk[] = [
+    mapTakeawayKioskDoc({ id: 'k_off', data: () => ({ code: 'Q01', name: 'Quầy tắt', isActive: false }) }),
+    mapTakeawayKioskDoc({ id: 'k_12', data: () => ({ code: 'Q12', name: 'Quầy 12', isActive: true }) }),
+    mapTakeawayKioskDoc({ id: 'k_3', data: () => ({ code: 'Q3', name: 'Quầy 3', isActive: true }) }),
+  ];
+  assert.deepEqual(
+    sortTakeawayKiosksList(unsortedKiosks).map((k) => k.id),
+    ['k_3', 'k_12', 'k_off']
+  );
+
+  // 2. Vietnamese "Họ Đệm Tên" splitting & sorting
+  assert.deepEqual(splitVietnameseNameParts('  Vũ   Phan Gia   Bảo '), {
+    givenName: 'Bảo',
+    familyAndMiddle: 'Vũ Phan Gia',
+    fullNormalized: 'Vũ Phan Gia Bảo',
+  });
+  assert.deepEqual(splitVietnameseNameParts('Linh'), {
+    givenName: 'Linh',
+    familyAndMiddle: '',
+    fullNormalized: 'Linh',
+  });
+
+  const names = ['Trần Minh Bình', 'Nguyễn Văn An', 'Lê Thị Bình', 'Phạm Quốc Bảo'];
+  const sortedNames = [...names].sort(compareVietnameseNames);
+  assert.deepEqual(sortedNames, [
+    'Nguyễn Văn An',
+    'Phạm Quốc Bảo',
+    'Lê Thị Bình',
+    'Trần Minh Bình',
+  ]);
+
+  // 3. Role hierarchy (admin -> owner -> chain_manager -> store_manager -> shop_manager -> staff) + Vietnamese given name
+  const roleSample: UserProfile[] = [
+    { ...makeUser('u_st_2', 'Nguyễn Văn Dũng'), role: 'staff' },
+    { ...makeUser('u_st_1', 'Trần Thị Anh'), role: 'staff' },
+    { ...makeUser('u_shp', 'Phạm Quán'), role: 'shop_manager' },
+    { ...makeUser('u_str', 'Lê Cửa Hàng'), role: 'store_manager' },
+    { ...makeUser('u_chn', 'Hoàng Chuỗi'), role: 'chain_manager' },
+    { ...makeUser('u_own', 'Đặng Chủ'), role: 'owner' },
+    { ...makeUser('u_adm', 'Vũ Admin'), role: 'admin' },
+  ];
+  assert.deepEqual(
+    sortUsersList(roleSample).map((u) => u.id),
+    ['u_adm', 'u_own', 'u_chn', 'u_str', 'u_shp', 'u_st_1', 'u_st_2']
+  );
+  assert.ok(
+    compareUsersByRoleAndVietnameseName(
+      { role: 'admin', internalName: 'Zed' },
+      { role: 'staff', internalName: 'An' }
+    ) < 0
+  );
+
+  // 4. Gantt keeps schedule-presence priority while tie-breaking by role -> Vietnamese name
+  const op = makeOpening({ id: 'op_g', startDate: '2026-12-01', endDate: '2026-12-02' });
+  const uStaffAn: UserProfile = { ...makeUser('u_staff_an', 'Trần Thị An'), role: 'staff' };
+  const uMgrZed: UserProfile = { ...makeUser('u_mgr_zed', 'Nguyễn Văn Xuân'), role: 'store_manager' };
+  const uStaffBinh: UserProfile = { ...makeUser('u_staff_binh', 'Nguyễn Văn Bình'), role: 'staff' };
+  const partition = partitionGanttPersonnelRows({
+    personnelRows: [uStaffBinh, uMgrZed, uStaffAn],
+    visibleDates: ['2026-12-01', '2026-12-02'],
+    todayYMD: '2026-12-01',
+    exportAssignmentsByUser: new Map([
+      [
+        'u_staff_binh',
+        [makeAssignment({ id: 'a_binh', openingId: 'op_g', userId: 'u_staff_binh', workDate: '2026-12-01' })],
+      ],
+    ]),
+    filteredOpenings: [op],
+    filteredOpeningMap: new Map([[op.id, op]]),
+    filteredOpeningIdSet: new Set([op.id]),
+    conflictedAssignmentIds: new Set(),
+    showCancelled: false,
+    currentUserId: 'other_user',
+  });
+  assert.deepEqual(
+    partition.scheduledRows.map((r) => r.user.id),
+    ['u_staff_binh']
+  );
+  // Unscheduled rows tie-break by role (store_manager before staff)
+  assert.deepEqual(
+    partition.collapsedRows.map((r) => r.user.id),
+    ['u_mgr_zed', 'u_staff_an']
+  );
+
+  // 5. Wiring checks for sync, 1-row KPI cards, toolbar alignment, and circular logo splash
+  const syncSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useRealtimeSync.ts'), 'utf8');
+  assert.equal(syncSrc.includes('.sort(compareUsersByRoleAndVietnameseName)'), true);
+
+  const ganttSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/GanttTimelineView.tsx'), 'utf8');
+  assert.equal(ganttSrc.includes('grid-cols-4 gap-1.5 sm:gap-3'), true);
+  assert.equal(ganttSrc.includes('grid-cols-2 lg:grid-cols-4'), false);
+
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.equal(appSrc.includes('/assets/aistudio/Logo_HCN_Coffee_94717708.png'), true);
+  assert.equal(appSrc.includes('hcn-logo-halo-ring'), true);
+  assert.equal(appSrc.includes('hcn-logo-halo-breathe'), true);
+  assert.equal(appSrc.includes('bootLogoFailed'), true);
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'public/assets/aistudio/Logo_HCN_Coffee_94717708.png')), true);
+
+  const loginSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/LoginView.tsx'), 'utf8');
+  assert.equal(loginSrc.includes('/assets/aistudio/Logo_HCN_Coffee_94717708.png'), true);
+  assert.equal(loginSrc.includes('referrerPolicy="no-referrer"'), true);
+  assert.equal(loginSrc.includes('logoFailed'), true);
+
+  const cssSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf8');
+  assert.equal(cssSrc.includes('@keyframes hcn-halo-breathe'), true);
+  assert.equal(cssSrc.includes('@keyframes hcn-halo-ring'), true);
+});
+
 

@@ -36,6 +36,7 @@ import {
   isUserPendingOpeningNoteConfirmation,
   sessionLabel,
 } from '../utils/scheduleUtils';
+import { compareUsersByRoleAndVietnameseName } from '../lib/firestoreSyncMappers';
 import { ClearableInput } from './ClearableFields';
 
 interface OpeningDetailDrawerProps {
@@ -203,7 +204,12 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
         needsNoteConfirmation,
         hasConfirmedNote,
       };
-    });
+    }).sort((a, b) =>
+      compareUsersByRoleAndVietnameseName(
+        { role: a.user?.role || 'staff', internalName: a.user?.internalName || a.userId },
+        { role: b.user?.role || 'staff', internalName: b.user?.internalName || b.userId }
+      )
+    );
   }, [openingAssignments, userMap, conflicts, opening]);
 
   if (!opening) return null;

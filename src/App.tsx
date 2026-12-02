@@ -227,6 +227,7 @@ export default function App() {
   });
 
   const [userGuideOpen, setUserGuideOpen] = useState(false);
+  const [bootLogoFailed, setBootLogoFailed] = useState(false);
 
   const pushState = usePushNotifications({
     uid: firebaseUser?.uid || null,
@@ -479,8 +480,36 @@ export default function App() {
   if (isBooting) {
     return (
       <div className="min-h-[100dvh] pt-safe pb-safe bg-zinc-50 dark:bg-zinc-950 flex items-center justify-center p-6">
-        <div className="text-center space-y-2">
-          <div className="w-8 h-8 border-2 border-orange-600 border-t-transparent rounded-full animate-spin mx-auto" />
+        <div className="text-center flex flex-col items-center gap-5">
+          <div
+            role="status"
+            aria-label="Đang đồng bộ dữ liệu lịch trình"
+            className="relative flex items-center justify-center w-32 h-32"
+          >
+            <span
+              aria-hidden="true"
+              className="hcn-logo-halo-ring absolute inset-1 rounded-full border-2 border-orange-500/45 dark:border-orange-400/45 pointer-events-none"
+            />
+            <span
+              aria-hidden="true"
+              className="hcn-logo-halo-breathe absolute inset-2 rounded-full bg-orange-500/15 dark:bg-orange-400/15 pointer-events-none"
+            />
+            <div className="relative w-24 h-24 rounded-full bg-white shadow-md ring-2 ring-orange-500/30 dark:ring-orange-400/35 overflow-hidden flex items-center justify-center">
+              {!bootLogoFailed ? (
+                <img
+                  src="/assets/aistudio/Logo_HCN_Coffee_94717708.png"
+                  alt="Logo Hương Cao Nguyên Coffee"
+                  referrerPolicy="no-referrer"
+                  onError={() => setBootLogoFailed(true)}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <div className="w-full h-full bg-orange-50 flex items-center justify-center text-orange-600">
+                  <CalendarRange className="w-10 h-10" />
+                </div>
+              )}
+            </div>
+          </div>
           <p className="text-sm font-medium text-zinc-600 dark:text-zinc-400">
             Đang đồng bộ dữ liệu lịch trình...
           </p>
@@ -623,14 +652,26 @@ export default function App() {
       {/* Desktop Sidebar — Black Brand Chrome */}
       <aside className="hidden lg:flex w-64 shrink-0 bg-zinc-950 text-white border-r border-zinc-800 flex-col justify-between sticky top-0 h-[100dvh]">
         <div>
-          <div className="h-14 px-5 border-b border-zinc-800 flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-orange-600 text-white flex items-center justify-center shrink-0">
-              {activeWorkspace === 'config' ? (
-                <Settings className="w-4 h-4" />
-              ) : activeWorkspace === 'opening' ? (
-                <CalendarRange className="w-4 h-4" />
+          <div className="h-14 px-4 border-b border-zinc-800 flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-full bg-white ring-1 ring-orange-500/40 overflow-hidden flex items-center justify-center shrink-0">
+              {!bootLogoFailed ? (
+                <img
+                  src="/assets/aistudio/Logo_HCN_Coffee_94717708.png"
+                  alt="Logo Hương Cao Nguyên Coffee"
+                  referrerPolicy="no-referrer"
+                  onError={() => setBootLogoFailed(true)}
+                  className="w-full h-full object-cover"
+                />
               ) : (
-                <Store className="w-4 h-4" />
+                <div className="w-full h-full bg-orange-600 text-white flex items-center justify-center">
+                  {activeWorkspace === 'config' ? (
+                    <Settings className="w-4 h-4" />
+                  ) : activeWorkspace === 'opening' ? (
+                    <CalendarRange className="w-4 h-4" />
+                  ) : (
+                    <Store className="w-4 h-4" />
+                  )}
+                </div>
               )}
             </div>
             <span className="inline-flex flex-col leading-tight min-w-0">
@@ -803,22 +844,34 @@ export default function App() {
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Bar — Black Header with iOS Safe-Area Top Clearance & 44px Touch Targets */}
         <header className="bg-zinc-950 text-white border-b border-zinc-800 pt-safe sticky top-0 z-30">
-          <div className="h-14 px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2 sm:gap-4">
-            <div className="flex items-center gap-2 min-w-0">
-              <div className="lg:hidden w-7 h-7 rounded-lg bg-orange-600 text-white flex items-center justify-center shrink-0">
-                {activeWorkspace === 'config' ? (
-                  <Settings className="w-3.5 h-3.5" />
-                ) : activeWorkspace === 'opening' ? (
-                  <CalendarRange className="w-3.5 h-3.5" />
+          <div className="h-14 px-2 sm:px-4 lg:px-6 flex items-center justify-between gap-1 sm:gap-4">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+              <div className="lg:hidden w-7 h-7 rounded-full bg-white ring-1 ring-orange-500/40 overflow-hidden flex items-center justify-center shrink-0">
+                {!bootLogoFailed ? (
+                  <img
+                    src="/assets/aistudio/Logo_HCN_Coffee_94717708.png"
+                    alt="Logo Hương Cao Nguyên Coffee"
+                    referrerPolicy="no-referrer"
+                    onError={() => setBootLogoFailed(true)}
+                    className="w-full h-full object-cover"
+                  />
                 ) : (
-                  <Store className="w-3.5 h-3.5" />
+                  <div className="w-full h-full bg-orange-600 text-white flex items-center justify-center">
+                    {activeWorkspace === 'config' ? (
+                      <Settings className="w-3.5 h-3.5" />
+                    ) : activeWorkspace === 'opening' ? (
+                      <CalendarRange className="w-3.5 h-3.5" />
+                    ) : (
+                      <Store className="w-3.5 h-3.5" />
+                    )}
+                  </div>
                 )}
               </div>
               <div className="min-w-0">
-                <h1 className="text-sm lg:text-base font-bold text-white dark:text-zinc-100 truncate">
+                <h1 className="text-[12px] min-[390px]:text-[13px] sm:text-sm lg:text-base font-bold tracking-tight text-white dark:text-zinc-100 truncate">
                   <span className="lg:hidden inline-flex flex-col leading-tight">
-                    <span>{brandTitle}</span>
-                    <span className="self-end text-[10px] font-mono font-normal text-zinc-400/85 tabular-nums leading-none mt-0.5 select-none whitespace-nowrap">
+                    <span className="whitespace-nowrap">{brandTitle}</span>
+                    <span className="self-end text-[9.5px] min-[390px]:text-[10px] font-mono font-normal text-zinc-400/85 tabular-nums leading-none mt-0.5 select-none whitespace-nowrap">
                       {APP_VERSION_DISPLAY_TAG}
                     </span>
                   </span>
@@ -827,11 +880,7 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              <span className="lg:hidden inline-flex items-center gap-1 text-[11px] text-zinc-400">
-                <span className={`w-2 h-2 rounded-full ${wsConnected ? 'bg-emerald-500' : 'bg-orange-500'}`} />
-              </span>
-
+            <div className="flex items-center gap-1 sm:gap-2 shrink-0">
               <PWAInstallButton variant="mobile-header" />
 
               {activeWorkspace === 'opening' && canAccessOpening && canScheduleOpenings && (
@@ -842,9 +891,9 @@ export default function App() {
                     setEditingOpening(null);
                     setFormOpen(true);
                   }}
-                  className="min-h-[44px] h-11 lg:h-9 lg:min-h-0 px-3 sm:px-3.5 bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors touch-manipulation"
+                  className="min-h-[40px] h-10 lg:h-9 lg:min-h-0 px-2 sm:px-3.5 bg-orange-600 hover:bg-orange-700 text-white text-[11px] sm:text-xs font-semibold rounded-xl inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap cursor-pointer transition-colors touch-manipulation"
                 >
-                  <Plus className="w-4 h-4 shrink-0" />
+                  <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                   <span className="sm:hidden">Tạo lịch</span>
                   <span className="hidden sm:inline">Tạo lịch khai trương</span>
                 </button>
@@ -856,7 +905,7 @@ export default function App() {
                 onClick={() => setUserGuideOpen(true)}
                 aria-label="Mở Cẩm nang hướng dẫn sử dụng"
                 title="Cẩm nang hướng dẫn sử dụng theo vai trò"
-                className="min-w-[44px] min-h-[44px] w-11 h-11 lg:w-auto lg:min-w-0 lg:min-h-0 lg:h-9 lg:px-3 rounded-xl border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 flex items-center justify-center gap-1.5 text-zinc-200 hover:text-white text-xs font-semibold cursor-pointer touch-manipulation shrink-0 whitespace-nowrap"
+                className="min-w-[40px] min-h-[40px] w-10 h-10 lg:w-auto lg:min-w-0 lg:min-h-0 lg:h-9 lg:px-3 rounded-xl border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 flex items-center justify-center gap-1.5 text-zinc-200 hover:text-white text-xs font-semibold cursor-pointer touch-manipulation shrink-0 whitespace-nowrap"
               >
                 <HelpCircle className="w-4 h-4 text-orange-400 shrink-0" />
                 <span className="hidden lg:inline">Hướng dẫn</span>
@@ -876,7 +925,7 @@ export default function App() {
                     onClick={() => setThemePreference(nextTheme)}
                     aria-label={`Giao diện hiện tại: ${themePreferenceLabel(themePreference)}. Bấm để chuyển sang ${themePreferenceLabel(nextTheme)}`}
                     title={`Giao diện: ${themePreferenceLabel(themePreference)} (bấm để đổi)`}
-                    className="lg:hidden min-w-[44px] min-h-[44px] w-11 h-11 rounded-xl border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 flex items-center justify-center text-zinc-200 cursor-pointer touch-manipulation shrink-0"
+                    className="lg:hidden min-w-[40px] min-h-[40px] w-10 h-10 rounded-xl border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 flex items-center justify-center text-zinc-200 cursor-pointer touch-manipulation shrink-0"
                   >
                     <ThemeIcon className="w-4 h-4 text-orange-400" />
                   </button>
@@ -888,7 +937,7 @@ export default function App() {
                 onClick={logout}
                 aria-label="Đăng xuất"
                 title="Đăng xuất"
-                className="lg:hidden min-w-[44px] min-h-[44px] w-11 h-11 rounded-xl border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 flex items-center justify-center text-zinc-200 cursor-pointer touch-manipulation shrink-0"
+                className="lg:hidden min-w-[40px] min-h-[40px] w-10 h-10 rounded-xl border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 flex items-center justify-center text-zinc-200 cursor-pointer touch-manipulation shrink-0"
               >
                 <LogOut className="w-4 h-4" />
               </button>

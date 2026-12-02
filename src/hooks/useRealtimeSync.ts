@@ -18,6 +18,7 @@ import {
 } from 'firebase/firestore';
 import {
   commitBatchInChunks,
+  compareUsersByRoleAndVietnameseName,
   mapAssignmentDoc,
   mapAuditLogDoc,
   mapDayOffDoc,
@@ -341,7 +342,7 @@ export function useRealtimeSync() {
           createdAt: p.createdAt,
         };
       })
-      .sort((a, b) => a.internalName.localeCompare(b.internalName));
+      .sort(compareUsersByRoleAndVietnameseName);
   }, [
     staffProfilesRaw,
     sessionCapabilities.canManageSchedule,
@@ -385,7 +386,7 @@ export function useRealtimeSync() {
           linkedEmail: canViewPrivate ? priv?.email || '' : '',
         };
       })
-      .sort((a, b) => a.role.localeCompare(b.role) || a.internalName.localeCompare(b.internalName));
+      .sort(compareUsersByRoleAndVietnameseName);
   }, [
     sessionCapabilities.canCreateStaff,
     sessionCapabilities.role,
