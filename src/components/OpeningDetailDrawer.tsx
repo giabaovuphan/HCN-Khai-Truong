@@ -15,6 +15,7 @@ import {
   RefreshCw,
   RotateCcw,
   Trash2,
+  UserCheck,
   X,
   XCircle,
 } from 'lucide-react';
@@ -39,6 +40,7 @@ import {
   getGoogleMapsOpenUrl,
   getOpeningEffectiveDates,
   isUserPendingOpeningNoteConfirmation,
+  roleLabel,
   sessionLabel,
 } from '../utils/scheduleUtils';
 import {
@@ -53,6 +55,7 @@ interface OpeningDetailDrawerProps {
   currentUser: UserProfile;
   canManageSchedule: boolean;
   canScheduleOpenings?: boolean;
+  canSelectPic?: boolean;
   users: UserProfile[];
   allOpenings?: OpeningEvent[];
   assignments: Assignment[];
@@ -60,6 +63,7 @@ interface OpeningDetailDrawerProps {
   conflicts: ScheduleConflict[];
   auditLogs?: AuditLogEntry[];
   onLoadOpeningHistory?: (openingId: string) => Promise<AuditLogEntry[]>;
+  onUpdatePic?: (openingId: string, picUserId: string) => Promise<void>;
   onClose: () => void;
   onEdit: (opening: OpeningEvent) => void;
   onCancelOpening: (openingId: string) => Promise<void>;
@@ -79,6 +83,7 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
   currentUser,
   canManageSchedule,
   canScheduleOpenings,
+  canSelectPic = false,
   users,
   allOpenings,
   assignments,
@@ -86,6 +91,7 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
   conflicts,
   auditLogs = [],
   onLoadOpeningHistory,
+  onUpdatePic,
   onClose,
   onEdit,
   onCancelOpening,
@@ -101,6 +107,7 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
   const [confirmRestoreStep, setConfirmRestoreStep] = useState(false);
   const [confirmDeleteStep, setConfirmDeleteStep] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [picSaving, setPicSaving] = useState(false);
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [fetchedHistoryLogs, setFetchedHistoryLogs] = useState<AuditLogEntry[]>([]);
@@ -159,6 +166,38 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
   }, [opening, canViewOpeningHistory, fetchedHistoryLogs, auditLogs]);
 
   const userMap = useMemo(() => new Map(users.map((u) => [u.id, u])), [users]);
+
+  const activePicUsers = useMemo(
+    () =>
+      users
+        .filter((u) => u.isActive && u.role === 'owner')
+        .sort(compareUsersByRoleAndVietnameseName),
+    [users]
+  );
+
+  const resolvedPicName = useMemo(() => {
+    if (!opening) return '';
+    if (opening.picUserId) {
+      return userMap.get(opening.picUserId)?.internalName || opening.picName || opening.picUserId;
+    }
+    return opening.picName || '';
+  }, [opening, userMap]);
+
+  const legacySelectedPic = useMemo(() => {
+    const pid = opening?.picUserId || '';
+    if (!pid || activePicUsers.some((u) => u.id === pid)) return null;
+    const matched = users.find((u) => u.id === pid);
+    const statusSuffix = matched
+      ? !matched.isActive
+        ? 'Ngưng hoạt động'
+        : 'Không còn vai trò Owner'
+      : 'Hồ sơ cũ';
+    return {
+      id: pid,
+      name: resolvedPicName || pid,
+      statusSuffix,
+    };
+  }, [opening?.picUserId, activePicUsers, users, resolvedPicName]);
 
   const openingAssignments = useMemo(() => {
     if (!opening) return [];
@@ -405,6 +444,62 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
                 {opening.lat !== null && opening.lng !== null && (
                   <div className="text-xs font-mono text-zinc-500 dark:text-zinc-400 mt-0.5 tabular-nums">
                     {opening.lat.toFixed(5)}, {opening.lng.toFixed(5)}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-start gap-2.5 text-sm text-zinc-800 dark:text-zinc-200">
+              <UserCheck className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0 mt-1" />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
+                    Người phụ trách (PIC)
+                  </span>
+                  {picSaving && (
+                    <span className="text-[11px] text-orange-600 dark:text-orange-400">
+                      Đang lưu...
+                    </span>
+                  )}
+                </div>
+                {canSelectPic &&
+                onUpdatePic &&
+                (opening.status === 'active' || currentUser.role === 'admin') ? (
+                  <select
+                    aria-label="Người phụ trách (PIC)"
+                    value={opening.picUserId || ''}
+                    disabled={picSaving || submitting}
+                    onChange={async (e) => {
+                      const nextPicId = e.target.value;
+                      setPicSaving(true);
+                      try {
+                        await onUpdatePic(opening.id, nextPicId);
+                      } finally {
+                        setPicSaving(false);
+                      }
+                    }}
+                    className="mt-1 w-full min-h-[44px] h-10 px-2.5 text-xs sm:text-sm font-medium bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-600"
+                  >
+                    <option value="">-- Chưa chỉ định PIC --</option>
+                    {legacySelectedPic && (
+                      <option value={legacySelectedPic.id}>
+                        {legacySelectedPic.name} ({legacySelectedPic.statusSuffix})
+                      </option>
+                    )}
+                    {activePicUsers.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.internalName} · {roleLabel(u.role)}
+                        {u.department ? ` (${u.department})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100 mt-0.5">
+                    {resolvedPicName || (
+                      <span className="text-zinc-500 dark:text-zinc-400 font-normal">
+                        Chưa chỉ định
+                      </span>
+                    )}
                   </div>
                 )}
               </div>

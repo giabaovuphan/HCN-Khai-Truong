@@ -210,6 +210,8 @@ export function mapOpeningDoc(d: FirestoreDocLike): OpeningEvent {
       typeof data.notesRevision === 'number' && Number.isFinite(data.notesRevision)
         ? Math.max(0, Math.floor(data.notesRevision))
         : 0,
+    picUserId: String(data.picUserId || ''),
+    picName: String(data.picName || ''),
     status: (data.status as OpeningStatus) || 'active',
     createdBy: String(data.createdBy || ''),
     createdAt: tsToIso(data.createdAt),

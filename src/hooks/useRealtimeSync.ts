@@ -3254,6 +3254,18 @@ export function useRealtimeSync() {
 
       const openingId = `op_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
       const staffLookup = new Map(staffProfilesRaw.map((u) => [u.id, u]));
+      const requestedPicId = clampString(payload.picUserId || '', 128);
+      let picUserId = '';
+      let picName = '';
+      if (requestedPicId) {
+        assertValidId(requestedPicId, 'ID người phụ trách');
+        const picStaff = staffLookup.get(requestedPicId);
+        if (!picStaff || !picStaff.isActive || normalizeUserRole(picStaff.role) !== 'owner') {
+          throw new Error('Người phụ trách (PIC) được chọn phải là tài khoản vai trò Owner đang hoạt động.');
+        }
+        picUserId = picStaff.id;
+        picName = clampString(picStaff.internalName, 120);
+      }
 
       const initialNotesRevision = notes.trim() ? 1 : 0;
       const noteSnippet = formatOpeningNotesNotificationSnippet(notes, 260);
@@ -3273,6 +3285,8 @@ export function useRealtimeSync() {
               endDate,
               notes,
               notesRevision: initialNotesRevision,
+              picUserId,
+              picName,
               status: 'active',
               createdBy: currentUser.id,
               createdByUid: firebaseUser.uid,
@@ -3357,6 +3371,7 @@ export function useRealtimeSync() {
             '',
             `${formatDisplayDate(startDate)} – ${formatDisplayDate(endDate)}`
           ),
+          picName ? createAuditChange('picUserId', 'Người phụ trách (PIC)', '', picName) : null,
           createAuditChange(
             'assignments',
             'Nhân sự phân công',
@@ -3431,6 +3446,36 @@ export function useRealtimeSync() {
       const staffLookup = new Map(staffProfilesRaw.map((u) => [u.id, u]));
       const validSchedule = staffSchedule.filter((entry) => staffLookup.has(entry.userId));
 
+      const existingPicId = clampString(existingOp.picUserId || '', 128);
+      const existingPicName = clampString(existingOp.picName || '', 120);
+      let nextPicUserId = existingPicId;
+      let nextPicName = existingPicName;
+      let picExplicitlyEditable = false;
+
+      if (payload.picUserId !== undefined) {
+        const requestedPicId = clampString(payload.picUserId, 128);
+        picExplicitlyEditable = true;
+        if (!requestedPicId) {
+          nextPicUserId = '';
+          nextPicName = '';
+        } else if (requestedPicId === existingPicId) {
+          const existingStaff = staffLookup.get(requestedPicId);
+          nextPicUserId = existingPicId;
+          nextPicName =
+            existingStaff && existingStaff.isActive && normalizeUserRole(existingStaff.role) === 'owner'
+              ? clampString(existingStaff.internalName, 120)
+              : existingPicName;
+        } else {
+          assertValidId(requestedPicId, 'ID người phụ trách');
+          const picStaff = staffLookup.get(requestedPicId);
+          if (!picStaff || !picStaff.isActive || normalizeUserRole(picStaff.role) !== 'owner') {
+            throw new Error('Người phụ trách (PIC) được chọn phải là tài khoản vai trò Owner đang hoạt động.');
+          }
+          nextPicUserId = picStaff.id;
+          nextPicName = clampString(picStaff.internalName, 120);
+        }
+      }
+
       const plan = resolveOpeningUpdatePlan(
         existingOp,
         {
@@ -3458,22 +3503,27 @@ export function useRealtimeSync() {
       }> = [];
 
       try {
+        const openingUpdateFields: Record<string, unknown> = {
+          customerName,
+          locationName,
+          address,
+          lat,
+          lng,
+          mapsUrl,
+          startDate,
+          endDate,
+          notes,
+          notesRevision: plan.nextNotesRevision,
+          teamUids: activeTeamUids,
+          updatedAt: serverTimestamp(),
+        };
+        if (picExplicitlyEditable) {
+          openingUpdateFields.picUserId = nextPicUserId;
+          openingUpdateFields.picName = nextPicName;
+        }
+
         const ops: Array<(batch: WriteBatch) => void> = [
-          (batch) =>
-            batch.update(doc(db, 'openings', id), {
-              customerName,
-              locationName,
-              address,
-              lat,
-              lng,
-              mapsUrl,
-              startDate,
-              endDate,
-              notes,
-              notesRevision: plan.nextNotesRevision,
-              teamUids: activeTeamUids,
-              updatedAt: serverTimestamp(),
-            }),
+          (batch) => batch.update(doc(db, 'openings', id), openingUpdateFields),
         ];
 
         const oldAssignmentIds = new Set(oldAssignments.map((a) => a.id));
@@ -3641,6 +3691,7 @@ export function useRealtimeSync() {
           startDate,
           endDate,
           notes,
+          picName: picExplicitlyEditable ? nextPicName : undefined,
           assignmentSummaryBefore: summarizeAssignmentsForAudit(oldAssignments, staffLookup),
           assignmentSummaryAfter: summarizeAssignmentsForAudit(plan.assignments, staffLookup),
         });
@@ -3677,6 +3728,92 @@ export function useRealtimeSync() {
       staffProfilesRaw,
       activeTeamUids,
       dispatchPush,
+      recordAuditLog,
+      pushToast,
+    ]
+  );
+
+  const updateOpeningPic = useCallback(
+    async (id: string, picUserIdInput: string) => {
+      if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      if (!sessionCapabilities.canScheduleOpenings) {
+        throw new Error('Chỉ tài khoản có quyền tạo và sửa lịch mới được chọn hoặc thay đổi người phụ trách (PIC).');
+      }
+      assertValidId(id, 'ID sự kiện');
+      const existingOp = openings.find((o) => o.id === id);
+      if (!existingOp) throw new Error('Không tìm thấy lịch khai trương.');
+      if (
+        existingOp.status !== 'active' &&
+        currentUser.role !== 'admin' &&
+        !sessionCapabilities.isBootstrapSession
+      ) {
+        throw new Error('Chỉ có thể cập nhật người phụ trách cho lịch đang hoạt động.');
+      }
+
+      const requestedPicId = clampString(picUserIdInput || '', 128);
+      const staffLookup = new Map(staffProfilesRaw.map((u) => [u.id, u]));
+      let nextPicUserId = '';
+      let nextPicName = '';
+      if (requestedPicId) {
+        assertValidId(requestedPicId, 'ID người phụ trách');
+        const picStaff = staffLookup.get(requestedPicId);
+        if (!picStaff || !picStaff.isActive || normalizeUserRole(picStaff.role) !== 'owner') {
+          throw new Error('Người phụ trách (PIC) được chọn phải là tài khoản vai trò Owner đang hoạt động.');
+        }
+        nextPicUserId = picStaff.id;
+        nextPicName = clampString(picStaff.internalName, 120);
+      }
+
+      const prevPicId = clampString(existingOp.picUserId || '', 128);
+      const prevPicName = clampString(existingOp.picName || '', 120);
+      if (prevPicId === nextPicUserId && prevPicName === nextPicName) {
+        return;
+      }
+
+      try {
+        await updateDoc(doc(db, 'openings', id), {
+          picUserId: nextPicUserId,
+          picName: nextPicName,
+          updatedAt: serverTimestamp(),
+        });
+
+        const picChange = createAuditChange(
+          'picUserId',
+          'Người phụ trách (PIC)',
+          prevPicName,
+          nextPicName
+        );
+        void recordAuditLog({
+          module: 'opening',
+          actionType: 'opening_update',
+          targetType: 'opening',
+          targetId: id,
+          openingId: id,
+          targetLabel: `${existingOp.customerName} · ${existingOp.locationName}`,
+          changes: picChange ? [picChange] : [],
+          summary: nextPicName
+            ? `Chỉ định PIC lịch ${existingOp.locationName}: ${nextPicName}`
+            : `Gỡ người phụ trách (PIC) lịch ${existingOp.locationName}`,
+        });
+
+        pushToast({
+          title: nextPicName ? 'Đã cập nhật người phụ trách' : 'Đã gỡ người phụ trách (PIC)',
+          message: nextPicName
+            ? `PIC của ${existingOp.locationName}: ${nextPicName}.`
+            : `Đã bỏ chọn PIC tại ${existingOp.locationName}.`,
+          tone: 'success',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `openings/${id}`);
+      }
+    },
+    [
+      firebaseUser,
+      currentUser,
+      sessionCapabilities.canScheduleOpenings,
+      sessionCapabilities.isBootstrapSession,
+      openings,
+      staffProfilesRaw,
       recordAuditLog,
       pushToast,
     ]
@@ -7580,6 +7717,8 @@ export function useRealtimeSync() {
           const openingId = sanitizeId(op.id, 'op');
           const startDate = validateDateYMD(op.startDate);
           const endDate = op.endDate >= startDate ? validateDateYMD(op.endDate) : startDate;
+          const picUserId = clampString(op.picUserId || '', 128);
+          const picName = picUserId ? clampString(op.picName || '', 120) : '';
           return (batch) => {
             if (existingOpSet.has(openingId)) {
               batch.update(doc(db, 'openings', openingId), {
@@ -7592,6 +7731,8 @@ export function useRealtimeSync() {
                 startDate,
                 endDate,
                 notes: clampString(op.notes, 2000),
+                picUserId,
+                picName,
                 teamUids,
                 updatedAt: serverTimestamp(),
               });
@@ -7607,6 +7748,8 @@ export function useRealtimeSync() {
                 startDate,
                 endDate,
                 notes: clampString(op.notes, 2000),
+                picUserId,
+                picName,
                 status: VALID_OPENING_STATUSES.includes(op.status) ? op.status : 'active',
                 createdBy: clampString(op.createdBy || currentUser?.id || 'usr_admin_1', 128),
                 createdByUid: firebaseUser.uid,
@@ -7844,6 +7987,7 @@ export function useRealtimeSync() {
     updateSelfDefaultWorkspace,
     createOpening,
     updateOpening,
+    updateOpeningPic,
     cancelOpening,
     restoreOpening,
     deleteOpening,

@@ -154,6 +154,7 @@ export function computeOpeningChanges(
     startDate: string;
     endDate: string;
     notes: string;
+    picName?: string;
     assignmentSummaryBefore?: string;
     assignmentSummaryAfter?: string;
   }
@@ -170,6 +171,11 @@ export function computeOpeningChanges(
     ),
     createAuditChange('notes', 'Ghi chú cho nhân sự', prev.notes, next.notes),
   ];
+  if (next.picName !== undefined) {
+    candidates.push(
+      createAuditChange('picUserId', 'Người phụ trách (PIC)', prev.picName || '', next.picName)
+    );
+  }
   if (
     next.assignmentSummaryBefore !== undefined &&
     next.assignmentSummaryAfter !== undefined

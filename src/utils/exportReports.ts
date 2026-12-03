@@ -117,6 +117,7 @@ export async function exportScheduleToExcel({
       'Ngày khai trương': formatDateRunsSummary(effectiveDates, true),
       'Số ngày hoạt động': uniqueDays,
       'Trạng thái': op.status === 'active' ? 'Đang hoạt động' : 'Đã hủy',
+      'Người phụ trách (PIC)': neutralizeSpreadsheetCell(op.picName || ''),
       'Nhân sự phân công': neutralizeSpreadsheetCell(uniqueUsers || 'Chưa phân công'),
       'Link Google Maps': neutralizeSpreadsheetCell(getGoogleMapsOpenUrl(op)),
       'Ghi chú': neutralizeSpreadsheetCell(op.notes || ''),

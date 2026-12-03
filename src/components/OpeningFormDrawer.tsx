@@ -15,6 +15,7 @@ import {
   evaluateStaffSchedulingStatus,
   formatDisplayDate,
   formatYMD,
+  isOpeningOverlapExemptRole,
   sessionLabel,
   sessionsOverlap,
   sortSessions,
@@ -24,6 +25,7 @@ import {
   type ExistingScheduleSlot,
   type SubmissionOverlapConflict,
 } from '../utils/scheduleUtils';
+import { roleLabel } from '../utils/scheduleUtils';
 import { filterOpeningEligibleUsers } from '../utils/takeawayUtils';
 import { LocationPicker } from './LocationPicker';
 import { MultiDateSelectInput } from './MultiDateSelectInput';
@@ -34,6 +36,7 @@ import { compareUsersByRoleAndVietnameseName } from '../lib/firestoreSyncMappers
 interface OpeningFormDrawerProps {
   isOpen: boolean;
   editingOpening: OpeningEvent | null;
+  canSelectPic?: boolean;
   users: UserProfile[];
   allOpenings: OpeningEvent[];
   allAssignments: Assignment[];
@@ -64,6 +67,7 @@ function toggleSessionInList(current: WorkSession[], clicked: WorkSession): Work
 export const OpeningFormDrawer: React.FC<OpeningFormDrawerProps> = ({
   isOpen,
   editingOpening,
+  canSelectPic = false,
   users,
   allOpenings,
   allAssignments,
@@ -82,6 +86,7 @@ export const OpeningFormDrawer: React.FC<OpeningFormDrawerProps> = ({
   const [mapsUrl, setMapsUrl] = useState('');
   const [selectedDates, setSelectedDates] = useState<string[]>(() => [todayYMD]);
   const [notes, setNotes] = useState('');
+  const [picUserId, setPicUserId] = useState('');
   const [defaultSessions, setDefaultSessions] = useState<WorkSession[]>(['full_day']);
 
   // Map<userId, Record<workDate, WorkSession[]>>
@@ -110,6 +115,29 @@ export const OpeningFormDrawer: React.FC<OpeningFormDrawerProps> = ({
     [users]
   );
 
+  const activePicUsers = useMemo(
+    () =>
+      users
+        .filter((u) => u.isActive && u.role === 'owner')
+        .sort(compareUsersByRoleAndVietnameseName),
+    [users]
+  );
+
+  const legacySelectedPic = useMemo(() => {
+    if (!picUserId || activePicUsers.some((u) => u.id === picUserId)) return null;
+    const matched = users.find((u) => u.id === picUserId);
+    const statusSuffix = matched
+      ? !matched.isActive
+        ? 'Ngưng hoạt động'
+        : 'Không còn vai trò Owner'
+      : 'Hồ sơ cũ';
+    return {
+      id: picUserId,
+      name: matched?.internalName || editingOpening?.picName || picUserId,
+      statusSuffix,
+    };
+  }, [picUserId, activePicUsers, users, editingOpening?.picName]);
+
   const dateSequence = useMemo(() => sortUniqueDates(selectedDates), [selectedDates]);
 
   useEffect(() => {
@@ -135,6 +163,7 @@ export const OpeningFormDrawer: React.FC<OpeningFormDrawerProps> = ({
       setLng(activeEditing.lng);
       setMapsUrl(activeEditing.mapsUrl);
       setNotes(activeEditing.notes);
+      setPicUserId(activeEditing.picUserId || '');
 
       const opAssignments = allAssignmentsRef.current.filter(
         (a) => a.openingId === activeEditing.id
@@ -175,6 +204,7 @@ export const OpeningFormDrawer: React.FC<OpeningFormDrawerProps> = ({
       setMapsUrl('');
       setSelectedDates([todayYMD]);
       setNotes('');
+      setPicUserId('');
       setDefaultSessions(['full_day']);
       setSelectedStaffIds([]);
       setPerDaySessions({});
@@ -355,6 +385,7 @@ export const OpeningFormDrawer: React.FC<OpeningFormDrawerProps> = ({
       startDate: sortedDates[0],
       endDate: sortedDates[sortedDates.length - 1],
       notes: notes.trim(),
+      ...(canSelectPic ? { picUserId } : {}),
       staffSchedule,
     };
 
@@ -443,6 +474,41 @@ export const OpeningFormDrawer: React.FC<OpeningFormDrawerProps> = ({
             </div>
           </div>
 
+          {/* Person in Charge (PIC) - Owner candidates only */}
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label
+                htmlFor="opening-pic-select"
+                className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
+              >
+                Người phụ trách (PIC)
+              </label>
+              <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                {canSelectPic ? 'Chọn từ vai trò Owner đang hoạt động' : 'Chỉ tài khoản có quyền tạo/sửa lịch được chọn'}
+              </span>
+            </div>
+            <select
+              id="opening-pic-select"
+              value={picUserId}
+              disabled={!canSelectPic || submitting}
+              onChange={(e) => setPicUserId(e.target.value)}
+              className="w-full min-h-[44px] h-11 px-3 text-sm bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-600 disabled:bg-zinc-100 disabled:dark:bg-zinc-900 disabled:text-zinc-500 disabled:dark:text-zinc-400 disabled:cursor-not-allowed"
+            >
+              <option value="">-- Chưa chỉ định PIC --</option>
+              {legacySelectedPic && (
+                <option value={legacySelectedPic.id}>
+                  {legacySelectedPic.name} ({legacySelectedPic.statusSuffix})
+                </option>
+              )}
+              {activePicUsers.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.internalName} · {roleLabel(u.role)}
+                  {u.department ? ` (${u.department})` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
           {/* Location Picker */}
           <LocationPicker
             address={address}
@@ -514,6 +580,7 @@ export const OpeningFormDrawer: React.FC<OpeningFormDrawerProps> = ({
             <div className="border border-zinc-200 dark:border-zinc-800 rounded-xl divide-y divide-zinc-100 dark:divide-zinc-800 max-h-96 overflow-y-auto">
               {assignableUsers.map((u) => {
                 const isSelected = selectedStaffIds.includes(u.id);
+                const isOwnerOverlapExempt = isOpeningOverlapExemptRole(u.role);
                 const userExistingByDate = otherActiveAssignmentsByUser.get(u.id) || emptyDateMap;
                 const userDayOffByDate = dayOffsByUserDate.get(u.id) || emptyDayOffMap;
                 const { sameSessionConflicts, otherSchedules } = evaluateStaffSchedulingStatus({
@@ -522,6 +589,7 @@ export const OpeningFormDrawer: React.FC<OpeningFormDrawerProps> = ({
                   chosenSessionsByDate: perDaySessions[u.id],
                   defaultSessions,
                   existingByDate: userExistingByDate,
+                  skipSameSessionConflicts: isOwnerOverlapExempt,
                 });
 
                 const dayOffsInRange: StaffDayOff[] = [];
@@ -611,7 +679,11 @@ export const OpeningFormDrawer: React.FC<OpeningFormDrawerProps> = ({
                           )}
                           {otherSchedules.length > 0 && (
                             <div className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-400 leading-snug line-clamp-2">
-                              {isSelected ? 'Đã có lịch khác buổi: ' : 'Đã có lịch khai trương: '}
+                              {isSelected
+                                ? isOwnerOverlapExempt
+                                  ? 'Đã có lịch khác (miễn báo trùng Owner): '
+                                  : 'Đã có lịch khác buổi: '
+                                : 'Đã có lịch khai trương: '}
                               {reminderSummary}
                               {otherSchedules.length > 2 ? ` (+${otherSchedules.length - 2} lịch)` : ''}
                             </div>
@@ -690,9 +762,11 @@ export const OpeningFormDrawer: React.FC<OpeningFormDrawerProps> = ({
                             const isOff = cur.length === 0;
                             const dayExisting = userExistingByDate.get(d) || [];
                             const dayOffList = userDayOffByDate.get(d) || [];
-                            const dayOverlaps = dayExisting.some((item) =>
-                              cur.some((chosen) => sessionsOverlap(chosen, item.session))
-                            );
+                            const dayOverlaps =
+                              !isOwnerOverlapExempt &&
+                              dayExisting.some((item) =>
+                                cur.some((chosen) => sessionsOverlap(chosen, item.session))
+                              );
                             const dayOffOverlapsCur = dayOffList.some((off) =>
                               cur.some((chosen) => sessionsOverlap(chosen, off.session))
                             );
@@ -761,7 +835,11 @@ export const OpeningFormDrawer: React.FC<OpeningFormDrawerProps> = ({
                                         : 'text-amber-700 dark:text-amber-400'
                                     }`}
                                   >
-                                    {dayOverlaps ? 'Trùng lịch tại: ' : 'Đã có lịch khác buổi: '}
+                                    {dayOverlaps
+                                      ? 'Trùng lịch tại: '
+                                      : isOwnerOverlapExempt
+                                      ? 'Đã có lịch (miễn báo trùng Owner): '
+                                      : 'Đã có lịch khác buổi: '}
                                     {dayExisting
                                       .map((item) => `${sessionLabel(item.session)} (${item.openingName})`)
                                       .join(', ')}

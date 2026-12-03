@@ -18,6 +18,11 @@ import type {
 } from '../shared/types';
 import { sanitizeSafeHttpUrl } from '../lib/securityUtils';
 import { compareUsersByRoleAndVietnameseName } from '../lib/firestoreSyncMappers';
+import { normalizeUserRole } from '../lib/firestoreValidation';
+
+export function isOpeningOverlapExemptRole(role: unknown): boolean {
+  return normalizeUserRole(role) === 'owner';
+}
 
 export const SESSION_ORDER: WorkSession[] = ['morning', 'afternoon', 'evening', 'full_day'];
 
@@ -577,6 +582,8 @@ export function computeConflicts(
   for (const asg of assignments) {
     const op = openingMap.get(asg.openingId);
     if (!op || op.status !== 'active') continue;
+    const user = userMap.get(asg.userId);
+    if (user && isOpeningOverlapExemptRole(user.role)) continue;
     const key = `${asg.userId}|${asg.workDate}`;
     const arr = byUserDate.get(key) || [];
     arr.push(asg);
@@ -649,8 +656,16 @@ export function evaluateStaffSchedulingStatus(params: {
   chosenSessionsByDate?: Record<string, WorkSession[]>;
   defaultSessions: WorkSession[];
   existingByDate: Map<string, ExistingScheduleSlot[]>;
+  skipSameSessionConflicts?: boolean;
 }): StaffScheduleEvaluation {
-  const { isSelected, dateSequence, chosenSessionsByDate, defaultSessions, existingByDate } = params;
+  const {
+    isSelected,
+    dateSequence,
+    chosenSessionsByDate,
+    defaultSessions,
+    existingByDate,
+    skipSameSessionConflicts = false,
+  } = params;
   const sameSessionConflicts: StaffSameSessionConflict[] = [];
   const otherSchedules: ExistingScheduleSlot[] = [];
   const conflictSeen = new Set<string>();
@@ -660,7 +675,7 @@ export function evaluateStaffSchedulingStatus(params: {
     const existingList = existingByDate.get(d) || [];
     if (existingList.length === 0) continue;
 
-    if (isSelected) {
+    if (isSelected && !skipSameSessionConflicts) {
       const chosenSessions =
         chosenSessionsByDate && chosenSessionsByDate[d] !== undefined
           ? chosenSessionsByDate[d]
@@ -740,6 +755,8 @@ export function collectSubmissionConflicts(params: {
   const seen = new Set<string>();
 
   for (const entry of staffSchedule) {
+    const user = userMap.get(entry.userId);
+    if (user && isOpeningOverlapExemptRole(user.role)) continue;
     const existing = byUserDate.get(`${entry.userId}|${entry.workDate}`) || [];
     for (const item of existing) {
       if (sessionsOverlap(entry.session, item.session)) {
@@ -912,7 +929,8 @@ export function filterScheduleForDisplayAndExport(params: {
             (op) =>
               op.customerName.toLowerCase().includes(q) ||
               op.locationName.toLowerCase().includes(q) ||
-              op.address.toLowerCase().includes(q)
+              op.address.toLowerCase().includes(q) ||
+              (op.picName || '').toLowerCase().includes(q)
           )
           .map((op) => op.id)
       )

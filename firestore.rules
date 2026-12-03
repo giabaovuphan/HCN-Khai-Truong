@@ -96,6 +96,13 @@ service cloud.firestore {
       );
     }
 
+    function isOwnerOrAdmin() {
+      return isAdmin() || (
+        isActiveMember() &&
+        memberData().role in ['admin', 'owner']
+      );
+    }
+
     function isManagerOrAdmin() {
       return isChainOperator();
     }
@@ -334,7 +341,8 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'customerName', 'locationName', 'address', 'lat', 'lng',
-          'mapsUrl', 'startDate', 'endDate', 'notes', 'notesRevision', 'status',
+          'mapsUrl', 'startDate', 'endDate', 'notes', 'notesRevision',
+          'picUserId', 'picName', 'status',
           'createdBy', 'createdByUid', 'teamUids', 'createdAt', 'updatedAt'
         ]) &&
         data.id == openingId &&
@@ -350,12 +358,37 @@ service cloud.firestore {
         data.startDate <= data.endDate &&
         isStr(data.notes, 0, 2000) &&
         (!('notesRevision' in data) || (data.notesRevision is int && data.notesRevision >= 0 && data.notesRevision <= 1000000)) &&
+        (!('picUserId' in data) || (data.picUserId is string && data.picUserId.size() <= 128 && (data.picUserId == '' || isValidId(data.picUserId)))) &&
+        (!('picName' in data) || isStr(data.picName, 0, 120)) &&
+        ((!('picUserId' in data) || data.picUserId == '') ? (!('picName' in data) || data.picName == '') : true) &&
         data.status in ['active', 'cancelled'] &&
         isStr(data.createdBy, 1, 128) &&
         isValidId(data.createdByUid) &&
         isBoundedStringList(data.teamUids, 100) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isEmptyOpeningPic(data) {
+      return (!('picUserId' in data) || data.picUserId == '') &&
+        (!('picName' in data) || data.picName == '');
+    }
+
+    function openingPicUnchanged() {
+      return (('picUserId' in incoming() ? incoming().picUserId : '') ==
+          ('picUserId' in existing() ? existing().picUserId : '')) &&
+        (('picName' in incoming() ? incoming().picName : '') ==
+          ('picName' in existing() ? existing().picName : ''));
+    }
+
+    function isValidActiveOwnerPic(data) {
+      return isEmptyOpeningPic(data) || (
+        'picUserId' in data &&
+        isValidId(data.picUserId) &&
+        exists(/databases/$(database)/documents/staffProfiles/$(data.picUserId)) &&
+        targetStaffData(data.picUserId).role == 'owner' &&
+        targetStaffData(data.picUserId).isActive == true
+      );
     }
 
     function isValidAssignment(data, assignmentId) {
@@ -1115,7 +1148,8 @@ service cloud.firestore {
         isValidOpeningEvent(incoming(), openingId) &&
         incoming().createdByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        isValidActiveOwnerPic(incoming());
       allow update: if canScheduleManagerOrAdmin() &&
         isValidId(openingId) &&
         isValidOpeningEvent(incoming(), openingId) &&
@@ -1134,9 +1168,16 @@ service cloud.firestore {
           ) ||
           (
             (isAdmin() || existing().status == 'active') &&
+            isValidActiveOwnerPic(incoming()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['picUserId', 'picName', 'updatedAt'])
+          ) ||
+          (
+            (isAdmin() || existing().status == 'active') &&
+            (openingPicUnchanged() || isValidActiveOwnerPic(incoming())) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'customerName', 'locationName', 'address', 'lat', 'lng',
-              'mapsUrl', 'startDate', 'endDate', 'notes', 'notesRevision', 'teamUids', 'updatedAt'
+              'mapsUrl', 'startDate', 'endDate', 'notes', 'notesRevision',
+              'picUserId', 'picName', 'teamUids', 'updatedAt'
             ])
           )
         );

@@ -23,6 +23,7 @@ import {
   getUpcomingActiveAssignmentsForUser,
   groupContiguousDateRuns,
   isOpeningAvailableOnOrAfter,
+  isOpeningOverlapExemptRole,
   isOpeningUnfinishedOnOrAfter,
   isUserPendingOpeningNoteConfirmation,
   partitionGanttPersonnelRows,
@@ -5614,6 +5615,228 @@ test('Cross-Module Activity Audit History: validates extended payloads, diffs, s
   assert.equal(appSrc.includes('onLoadOpeningHistory='), true);
   assert.equal(appSrc.includes('onLoadKioskHistory='), true);
 });
+
+test('Owner Conflict Exemption & Opening PIC Field (v3.9.0): exempts Owner from opening overlaps, gates PIC to Owner/Admin, tracks diffs, and renders on Gantt', () => {
+  // 1. Owner is exempt from opening overlap checks while staff/managers remain checked
+  assert.equal(isOpeningOverlapExemptRole('owner'), true);
+  assert.equal(isOpeningOverlapExemptRole('staff'), false);
+  assert.equal(isOpeningOverlapExemptRole('chain_manager'), false);
+  assert.equal(isOpeningOverlapExemptRole('admin'), false);
+
+  const ownerUser: UserProfile = { ...makeUser('usr_owner', 'Chủ Hệ Thống'), role: 'owner' };
+  const staffUser: UserProfile = { ...makeUser('usr_staff', 'Nhân Viên A'), role: 'staff' };
+  const usersList = [ownerUser, staffUser];
+
+  const opA = makeOpening({
+    id: 'op_a',
+    customerName: 'WinMart',
+    locationName: 'WinMart Q1',
+    startDate: '2026-12-05',
+    endDate: '2026-12-05',
+    picUserId: 'usr_staff',
+    picName: 'Nhân Viên A',
+  });
+  const opB = makeOpening({
+    id: 'op_b',
+    customerName: 'Co.opmart',
+    locationName: 'Co.opmart Q3',
+    startDate: '2026-12-05',
+    endDate: '2026-12-05',
+  });
+
+  const overlapAsgs: Assignment[] = [
+    // Owner assigned to BOTH op_a & op_b at the same date & session -> ZERO overlap conflict!
+    makeAssignment({ id: 'a_o1', openingId: 'op_a', userId: 'usr_owner', workDate: '2026-12-05', session: 'full_day' }),
+    makeAssignment({ id: 'a_o2', openingId: 'op_b', userId: 'usr_owner', workDate: '2026-12-05', session: 'morning' }),
+    // Staff assigned to BOTH op_a & op_b at the same date & session -> MUST report overlap conflict!
+    makeAssignment({ id: 'a_s1', openingId: 'op_a', userId: 'usr_staff', workDate: '2026-12-05', session: 'full_day' }),
+    makeAssignment({ id: 'a_s2', openingId: 'op_b', userId: 'usr_staff', workDate: '2026-12-05', session: 'afternoon' }),
+  ];
+
+  const { conflicts, conflictedAssignmentIds } = computeConflicts(overlapAsgs, [opA, opB], usersList);
+  assert.equal(conflicts.length, 1);
+  assert.equal(conflicts[0].userId, 'usr_staff');
+  assert.equal(conflictedAssignmentIds.has('a_o1'), false);
+  assert.equal(conflictedAssignmentIds.has('a_o2'), false);
+  assert.equal(conflictedAssignmentIds.has('a_s1'), true);
+  assert.equal(conflictedAssignmentIds.has('a_s2'), true);
+
+  // Submission-time conflicts also exempt Owner while preserving staff overlap & Owner Day-Off warnings
+  const submitConflicts = collectSubmissionConflicts({
+    staffSchedule: [
+      { userId: 'usr_owner', workDate: '2026-12-05', session: 'morning' },
+      { userId: 'usr_staff', workDate: '2026-12-05', session: 'morning' },
+    ],
+    allOpenings: [opA],
+    allAssignments: [
+      makeAssignment({ id: 'a_o1', openingId: 'op_a', userId: 'usr_owner', workDate: '2026-12-05', session: 'full_day' }),
+      makeAssignment({ id: 'a_s1', openingId: 'op_a', userId: 'usr_staff', workDate: '2026-12-05', session: 'full_day' }),
+    ],
+    users: usersList,
+    excludeOpeningId: 'op_b',
+  });
+  assert.equal(submitConflicts.length, 1);
+  assert.equal(submitConflicts[0].userId, 'usr_staff');
+
+  const ownerDayOffs = collectDayOffConflicts({
+    staffSchedule: [{ userId: 'usr_owner', workDate: '2026-12-05', session: 'morning' }],
+    dayOffs: [
+      {
+        id: 'do_owner',
+        userId: 'usr_owner',
+        workDate: '2026-12-05',
+        session: 'full_day',
+        reason: 'Nghỉ phép',
+        createdByUserId: 'usr_owner',
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+      },
+    ],
+    users: usersList,
+  });
+  assert.equal(ownerDayOffs.length, 1, 'Day-off conflicts must still warn for Owner');
+
+  // evaluateStaffSchedulingStatus skips sameSessionConflicts for Owner while keeping informational otherSchedules
+  const ownerSlotEval = evaluateStaffSchedulingStatus({
+    isSelected: true,
+    dateSequence: ['2026-12-05'],
+    defaultSessions: ['full_day'],
+    existingByDate: new Map([
+      [
+        '2026-12-05',
+        [
+          {
+            openingId: 'op_a',
+            openingName: 'WinMart (WinMart Q1)',
+            workDate: '2026-12-05',
+            session: 'morning',
+          },
+        ],
+      ],
+    ]),
+    skipSameSessionConflicts: true,
+  });
+  assert.equal(ownerSlotEval.sameSessionConflicts.length, 0);
+  assert.equal(ownerSlotEval.otherSchedules.length, 1);
+
+  // 2. mapOpeningDoc & search filter support picUserId and picName
+  const mappedPicOp = mapOpeningDoc({
+    id: 'op_pic_map',
+    data: () => ({
+      customerName: 'WinMart',
+      locationName: 'WinMart Q2',
+      address: '10 Thảo Điền',
+      lat: null,
+      lng: null,
+      mapsUrl: '',
+      startDate: '2026-12-05',
+      endDate: '2026-12-05',
+      notes: '',
+      picUserId: 'usr_pic_1',
+      picName: 'Trần Minh Phúc',
+      status: 'active',
+      createdBy: 'usr_owner',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    }),
+  });
+  assert.equal(mappedPicOp.picUserId, 'usr_pic_1');
+  assert.equal(mappedPicOp.picName, 'Trần Minh Phúc');
+
+  const searchByPic = filterScheduleForDisplayAndExport({
+    openings: [mappedPicOp, opB],
+    assignments: [],
+    users: usersList,
+    conflicts: [],
+    onlyMySchedule: false,
+    showCancelled: false,
+    searchQuery: 'Minh Phúc',
+    currentUserId: 'usr_owner',
+  });
+  assert.deepEqual(searchByPic.filteredOpenings.map((o) => o.id), ['op_pic_map']);
+
+  // 3. computeOpeningChanges tracks PIC diff (set, reassign, clear)
+  const setPicDiff = computeOpeningChanges(opB, {
+    customerName: opB.customerName,
+    locationName: opB.locationName,
+    address: opB.address,
+    startDate: opB.startDate,
+    endDate: opB.endDate,
+    notes: opB.notes,
+    picName: 'Trần Minh Phúc',
+  });
+  assert.equal(
+    setPicDiff.some((c) => c.field === 'picUserId' && c.before === '(trống)' && c.after === 'Trần Minh Phúc'),
+    true
+  );
+
+  const clearPicDiff = computeOpeningChanges(mappedPicOp, {
+    customerName: mappedPicOp.customerName,
+    locationName: mappedPicOp.locationName,
+    address: mappedPicOp.address,
+    startDate: mappedPicOp.startDate,
+    endDate: mappedPicOp.endDate,
+    notes: mappedPicOp.notes,
+    picName: '',
+  });
+  assert.equal(
+    clearPicDiff.some((c) => c.field === 'picUserId' && c.before === 'Trần Minh Phúc' && c.after === '(trống)'),
+    true
+  );
+
+  // 4. End-to-end wiring checks across rules, blueprint, sync, drawers, Gantt, export, and App
+  const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  assert.equal(rulesSrc.includes('function isValidActiveOwnerPic(data)'), true);
+  assert.equal(rulesSrc.includes("targetStaffData(data.picUserId).role == 'owner'"), true);
+  assert.equal(rulesSrc.includes('targetStaffData(data.picUserId).isActive == true'), true);
+  assert.equal(rulesSrc.includes('function openingPicUnchanged()'), true);
+  assert.equal(rulesSrc.includes("'picUserId', 'picName'"), true);
+  assert.equal(rulesSrc.includes('(isOwnerOrAdmin() || isEmptyOpeningPic(incoming()))'), false);
+
+  const blueprintSrc = fs.readFileSync(path.resolve(process.cwd(), 'firebase-blueprint.json'), 'utf8');
+  assert.equal(blueprintSrc.includes('"picUserId"'), true);
+  assert.equal(blueprintSrc.includes('"picName"'), true);
+  assert.equal(blueprintSrc.includes('active Owner serving as person in charge (PIC)'), true);
+
+  const syncSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useRealtimeSync.ts'), 'utf8');
+  assert.equal(syncSrc.includes('updateOpeningPic'), true);
+  assert.equal(syncSrc.includes("normalizeUserRole(picStaff.role) !== 'owner'"), true);
+  assert.equal(syncSrc.includes('vai trò Owner đang hoạt động'), true);
+
+  const formSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/OpeningFormDrawer.tsx'), 'utf8');
+  assert.equal(formSrc.includes('canSelectPic'), true);
+  assert.equal(formSrc.includes("u.isActive && u.role === 'owner'"), true);
+  assert.equal(formSrc.includes('Người phụ trách (PIC)'), true);
+  assert.equal(formSrc.includes('skipSameSessionConflicts: isOwnerOverlapExempt'), true);
+
+  const detailSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/OpeningDetailDrawer.tsx'), 'utf8');
+  assert.equal(detailSrc.includes('onUpdatePic'), true);
+  assert.equal(detailSrc.includes("u.isActive && u.role === 'owner'"), true);
+  assert.equal(detailSrc.includes('Người phụ trách (PIC)'), true);
+
+  const ganttSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/GanttTimelineView.tsx'), 'utf8');
+  assert.equal(ganttSrc.includes('const laneHeight = 56;'), true);
+  assert.equal(ganttSrc.includes('const eventRowHeight = 62;'), true);
+  assert.equal(ganttSrc.includes('{bar.opening.picName && ('), true);
+  assert.equal(ganttSrc.includes('PIC: {bar.opening.picName}'), true);
+  assert.equal(ganttSrc.includes('{opening.picName && ('), true);
+  assert.equal(ganttSrc.includes('PIC: {opening.picName}'), true);
+  assert.equal(ganttSrc.includes('PIC: {op.picName}'), true);
+  assert.equal(ganttSrc.includes('` · PIC: ${bar.opening.picName}`'), true);
+  assert.equal(
+    ganttSrc.includes("`${bar.totalDaysAtLocation}n · ${bar.sessionsSummary}`}\n          {bar.hasConflict ? ' · TRÙNG' : ''}"),
+    true
+  );
+
+  const exportSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/utils/exportReports.ts'), 'utf8');
+  assert.equal(exportSrc.includes("'Người phụ trách (PIC)'"), true);
+
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.equal(appSrc.includes('sessionCapabilities.isActive && sessionCapabilities.canScheduleOpenings'), true);
+  assert.equal(appSrc.includes('canSelectPic={canSelectPic}'), true);
+  assert.equal(appSrc.includes('onUpdatePic={updateOpeningPic}'), true);
+});
+
 
 
 

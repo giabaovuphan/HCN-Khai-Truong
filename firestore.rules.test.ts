@@ -381,5 +381,57 @@ export async function runDirtyDozenChecks(testEnv: RulesTestEnvironment) {
       updatedAt: serverTimestamp(),
     })
   );
+
+  // 25. Scheduler Cannot Assign Non-Owner Staff As PIC When Creating Opening
+  await assertFails(
+    setDoc(doc(mgrDb, 'openings', 'op_mgr_pic_denied'), {
+      id: 'op_mgr_pic_denied',
+      customerName: 'PIC Denied',
+      locationName: 'Test Loc',
+      address: '123 Street',
+      lat: null,
+      lng: null,
+      mapsUrl: '',
+      startDate: '2026-11-20',
+      endDate: '2026-11-20',
+      notes: '',
+      picUserId: 'usr_stf_1',
+      picName: 'Nhân viên 1',
+      status: 'active',
+      createdBy: 'usr_mgr_1',
+      createdByUid: 'mgr_uid_1',
+      teamUids: ['mgr_uid_1'],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 26. Scheduler Cannot Assign Inactive Owner Or Non-Owner As PIC On Existing Opening
+  await assertFails(
+    updateDoc(doc(mgrDb, 'openings', 'op_winmart_td'), {
+      picUserId: 'usr_stf_1',
+      picName: 'Nhân viên 1',
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    updateDoc(doc(mgrDb, 'openings', 'op_winmart_td'), {
+      picUserId: 'usr_owner_inactive',
+      picName: 'Owner Tạm Ngưng',
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 27. Store Manager Without Opening Scheduling Permission Cannot Mutate PIC Even With Active Owner
+  const storeMgrNoSchedDb = testEnv
+    .authenticatedContext('store_mgr_uid_1', { email: 'storemgr1@example.com', email_verified: true })
+    .firestore();
+  await assertFails(
+    updateDoc(doc(storeMgrNoSchedDb, 'openings', 'op_winmart_td'), {
+      picUserId: 'usr_owner_1',
+      picName: 'Owner 1',
+      updatedAt: serverTimestamp(),
+    })
+  );
 }
 

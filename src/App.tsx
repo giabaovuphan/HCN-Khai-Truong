@@ -151,6 +151,7 @@ export default function App() {
     updateSelfDefaultWorkspace,
     createOpening,
     updateOpening,
+    updateOpeningPic,
     cancelOpening,
     restoreOpening,
     deleteOpening,
@@ -195,6 +196,9 @@ export default function App() {
   const canAccessConfigTab = Boolean(
     sessionCapabilities.isActive &&
       (sessionCapabilities.canAccessConfigTab ?? canAccessConfigTabRole(sessionCapabilities.role))
+  );
+  const canSelectPic = Boolean(
+    sessionCapabilities.isActive && sessionCapabilities.canScheduleOpenings
   );
 
   const {
@@ -1346,6 +1350,7 @@ export default function App() {
           <OpeningFormDrawer
             isOpen={formOpen}
             editingOpening={editingOpening}
+            canSelectPic={canSelectPic}
             users={snapshot.users}
             allOpenings={snapshot.openings}
             allAssignments={snapshot.assignments}
@@ -1383,6 +1388,7 @@ export default function App() {
             currentUser={currentUser}
             canManageSchedule={sessionCapabilities.canManageSchedule}
             canScheduleOpenings={sessionCapabilities.canScheduleOpenings}
+            canSelectPic={canSelectPic}
             users={snapshot.users}
             allOpenings={snapshot.openings}
             assignments={snapshot.assignments}
@@ -1392,6 +1398,7 @@ export default function App() {
             onLoadOpeningHistory={(openingId) =>
               fetchScopedAuditLogs({ openingId, limit: 100 })
             }
+            onUpdatePic={updateOpeningPic}
             onClose={() => setSelectedOpeningId(null)}
             onEdit={(op) => {
               setSelectedOpeningId(null);

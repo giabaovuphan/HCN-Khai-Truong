@@ -353,6 +353,16 @@
           "type": "integer",
           "description": "Monotonic revision counter incremented whenever staff notes change."
         },
+        "picUserId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional staffId of the active Owner serving as person in charge (PIC), selected by users with opening scheduling permission."
+        },
+        "picName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display name snapshot of the Owner serving as person in charge (PIC)."
+        },
         "status": {
           "type": "string",
           "enum": ["active", "cancelled"]

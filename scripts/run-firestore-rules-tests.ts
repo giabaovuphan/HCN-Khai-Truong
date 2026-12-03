@@ -32,6 +32,20 @@ async function seedFixtures(
       updatedAt: now,
     });
 
+    await setDoc(doc(db, 'members', 'owner_uid_1'), {
+      uid: 'owner_uid_1',
+      staffId: 'usr_owner_1',
+      role: 'owner',
+      isActive: true,
+      canScheduleOpenings: true,
+      assignedStoreIds: [],
+      assignedKioskIds: [],
+      allowedWorkspaces: ['opening', 'takeaway'],
+      defaultWorkspace: 'opening',
+      createdAt: now,
+      updatedAt: now,
+    });
+
     await setDoc(doc(db, 'members', 'chain_mgr_uid_1'), {
       uid: 'chain_mgr_uid_1',
       staffId: 'usr_chain_mgr_1',
@@ -183,6 +197,69 @@ async function seedFixtures(
       linkedUid: '',
       createdByUid: 'admin_uid_1',
       teamUids: ['admin_uid_1', 'store_mgr_uid_1'],
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await setDoc(doc(db, 'staffProfiles', 'usr_owner_1'), {
+      id: 'usr_owner_1',
+      internalName: 'Owner 1',
+      username: 'owner.1',
+      role: 'owner',
+      canScheduleOpenings: true,
+      canGoOpening: true,
+      allowedWorkspaces: ['opening', 'takeaway'],
+      defaultWorkspace: 'opening',
+      storeId: '',
+      assignedStoreIds: [],
+      assignedKioskIds: [],
+      department: 'Ban điều hành',
+      isActive: true,
+      linkedUid: 'owner_uid_1',
+      createdByUid: 'admin_uid_1',
+      teamUids: ['admin_uid_1', 'owner_uid_1', 'mgr_uid_1'],
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await setDoc(doc(db, 'staffProfiles', 'usr_owner_inactive'), {
+      id: 'usr_owner_inactive',
+      internalName: 'Owner Tạm Ngưng',
+      username: 'owner.off',
+      role: 'owner',
+      canScheduleOpenings: true,
+      canGoOpening: true,
+      allowedWorkspaces: ['opening', 'takeaway'],
+      defaultWorkspace: 'opening',
+      storeId: '',
+      assignedStoreIds: [],
+      assignedKioskIds: [],
+      department: 'Ban điều hành',
+      isActive: false,
+      linkedUid: '',
+      createdByUid: 'admin_uid_1',
+      teamUids: ['admin_uid_1'],
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await setDoc(doc(db, 'staffProfiles', 'usr_stf_1'), {
+      id: 'usr_stf_1',
+      internalName: 'Nhân viên 1',
+      username: 'nv.1',
+      role: 'staff',
+      canScheduleOpenings: false,
+      canGoOpening: true,
+      allowedWorkspaces: ['opening', 'takeaway'],
+      defaultWorkspace: 'opening',
+      storeId: 'str_1',
+      assignedStoreIds: ['str_1'],
+      assignedKioskIds: [],
+      department: 'Cửa hàng 1',
+      isActive: true,
+      linkedUid: 'staff_uid_1',
+      createdByUid: 'admin_uid_1',
+      teamUids: ['admin_uid_1', 'mgr_uid_1', 'staff_uid_1'],
       createdAt: now,
       updatedAt: now,
     });
@@ -358,6 +435,38 @@ async function run() {
       setDoc(doc(shopMgrDb, 'takeawayKiosks', 'ksk_shop_denied'), {
         id: 'ksk_shop_denied',
         storeId: 'str_1',
+      })
+    );
+
+    // Any scheduler with canScheduleOpenings can assign an active Owner as PIC and update notes/clear PIC; non-Owner PIC fails
+    const ownerDb = testEnv
+      .authenticatedContext('owner_uid_1', { email: 'owner@example.com', email_verified: true })
+      .firestore();
+    await assertSucceeds(
+      updateDoc(doc(mgrDb, 'openings', 'op_winmart_td'), {
+        picUserId: 'usr_owner_1',
+        picName: 'Owner 1',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(mgrDb, 'openings', 'op_winmart_td'), {
+        notes: 'Cập nhật ghi chú giữ nguyên PIC',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(ownerDb, 'openings', 'op_winmart_td'), {
+        picUserId: 'usr_stf_1',
+        picName: 'Nhân viên 1',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(adminDb, 'openings', 'op_winmart_td'), {
+        picUserId: '',
+        picName: '',
+        updatedAt: serverTimestamp(),
       })
     );
 

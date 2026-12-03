@@ -175,6 +175,8 @@ export interface OpeningEvent {
   endDate: string; // YYYY-MM-DD
   notes: string;
   notesRevision?: number;
+  picUserId?: string;
+  picName?: string;
   status: OpeningStatus;
   createdBy: string;
   createdAt: string;
@@ -496,6 +498,7 @@ export interface OpeningPayloadInput {
   startDate: string;
   endDate: string;
   notes: string;
+  picUserId?: string;
   staffSchedule: StaffScheduleEntryInput[];
 }
 

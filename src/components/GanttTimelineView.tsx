@@ -232,7 +232,8 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
   const isCompactScreen = ganttViewportWidth > 0 && ganttViewportWidth < 640;
   const leftColWidth = isCompactScreen ? 104 : 132;
   const eventLeftColWidth = eventViewportWidth > 0 && eventViewportWidth < 640 ? 120 : 152;
-  const laneHeight = 44;
+  const laneHeight = 56;
+  const eventRowHeight = 62;
 
   const dayColWidth = useMemo(() => {
     const available = ganttViewportWidth > leftColWidth ? ganttViewportWidth - leftColWidth : 0;
@@ -631,7 +632,7 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
     const items: GanttFlatItem[] = scheduledRows.map((row) => ({
       kind: 'scheduled',
       key: `sched_${row.user.id}`,
-      height: Math.max(48, row.laneCount * laneHeight + 8),
+      height: Math.max(58, row.laneCount * laneHeight + 8),
       row,
     }));
 
@@ -646,7 +647,7 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
           items.push({
             kind: 'unscheduled',
             key: `unsched_${row.user.id}`,
-            height: row.bars.length > 0 ? Math.max(48, row.laneCount * laneHeight + 8) : 42,
+            height: row.bars.length > 0 ? Math.max(58, row.laneCount * laneHeight + 8) : 44,
             row,
           });
         }
@@ -672,8 +673,8 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
   );
 
   const eventRowHeights = useMemo(
-    () => eventTimelineRows.map(() => 54),
-    [eventTimelineRows]
+    () => eventTimelineRows.map(() => eventRowHeight),
+    [eventTimelineRows, eventRowHeight]
   );
 
   const eventVirtualWindow = useMemo(
@@ -783,7 +784,7 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
           top: `${topPx}px`,
           height: `${barHeight}px`,
         }}
-        title={`${bar.opening.customerName} - ${bar.opening.locationName} (${bar.totalDaysAtLocation} ngày · ${bar.sessionsSummary})`}
+        title={`${bar.opening.customerName} - ${bar.opening.locationName} (${bar.totalDaysAtLocation} ngày · ${bar.sessionsSummary}${bar.opening.picName ? ` · PIC: ${bar.opening.picName}` : ''})`}
         className={`absolute rounded-lg border text-left transition-all flex flex-col justify-center overflow-hidden cursor-pointer px-2 py-0.5 ${barColors}`}
       >
         <div className="flex items-center justify-between gap-1">
@@ -800,6 +801,11 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
             <Clock className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
           )}
         </div>
+        {bar.opening.picName && (
+          <div className="text-[10px] font-medium opacity-90 truncate leading-tight mt-0.5">
+            PIC: {bar.opening.picName}
+          </div>
+        )}
         <div className="text-[10px] opacity-80 truncate font-mono tabular-nums leading-tight mt-0.5">
           {`${bar.totalDaysAtLocation}n · ${bar.sessionsSummary}`}
           {bar.hasConflict ? ' · TRÙNG' : ''}
@@ -1733,6 +1739,14 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
                         <span>{dayCount} ngày</span>
                         <span aria-hidden="true">·</span>
                         <span>{staffCount} nhân sự</span>
+                        {op.picName && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-sans font-medium text-zinc-800 dark:text-zinc-200">
+                              PIC: {op.picName}
+                            </span>
+                          </>
+                        )}
                       </div>
                       {op.notes && (
                         <p className="mt-2 text-xs text-zinc-600 dark:text-zinc-300 bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-100 dark:border-zinc-700 rounded-lg px-2.5 py-2 line-clamp-2">
@@ -1966,7 +1980,7 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
                           hasConflict,
                           segments,
                         }) => {
-                          const rowHeight = 54;
+                          const rowHeight = eventRowHeight;
                           const isCancelled = opening.status === 'cancelled';
 
                           let barStyle =
@@ -2006,6 +2020,7 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
                                 </div>
                                 <div className="text-[10px] text-zinc-500 dark:text-zinc-400 font-mono tabular-nums mt-0.5 truncate">
                                   {staffCount} NS · {totalDays} ngày
+                                  {opening.picName ? ` · PIC: ${opening.picName}` : ''}
                                 </div>
                               </button>
 
@@ -2047,18 +2062,23 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
                                       title={`${opening.customerName} - ${opening.locationName} (${formatDateRunsSummary(
                                         effectiveDates,
                                         true
-                                      )} · ${staffCount} NS · ${totalDays} ngày)`}
+                                      )} · ${staffCount} NS · ${totalDays} ngày${opening.picName ? ` · PIC: ${opening.picName}` : ''})`}
                                       className={`absolute rounded-lg border text-left flex flex-col justify-center overflow-hidden cursor-pointer px-2 py-1 ${barStyle}`}
                                     >
                                       <div className="flex items-center justify-between gap-1.5">
-                                        <span className="text-[11px] font-semibold truncate">
+                                        <span className="text-[11px] font-semibold truncate leading-tight">
                                           {opening.customerName} - {opening.locationName}
                                         </span>
                                         {hasConflict && (
                                           <AlertTriangle className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
                                         )}
                                       </div>
-                                      <div className="text-[9px] opacity-85 font-mono tabular-nums truncate mt-0.5">
+                                      {opening.picName && (
+                                        <div className="text-[10px] font-medium opacity-90 truncate leading-tight mt-0.5">
+                                          PIC: {opening.picName}
+                                        </div>
+                                      )}
+                                      <div className="text-[10px] opacity-80 font-mono tabular-nums truncate leading-tight mt-0.5">
                                         {isCancelled
                                           ? 'Đã hủy'
                                           : seg.spanCols === 1 && segments.length > 1

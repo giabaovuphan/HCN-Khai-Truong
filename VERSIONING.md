@@ -1,7 +1,7 @@
 # Quy chuẩn Tự động Đánh giá & Cập nhật Phiên bản — HCN Khai Trương
 
 ## 1. Chuẩn đánh số & Nguồn dữ liệu duy nhất
-- Ứng dụng sử dụng **Semantic Versioning (`MAJOR.MINOR.PATCH`)**, mốc chuẩn hiện tại là **`3.8.0`** (`v3.8.0 Beta`).
+- Ứng dụng sử dụng **Semantic Versioning (`MAJOR.MINOR.PATCH`)**, mốc chuẩn hiện tại là **`3.8.2`** (`v3.8.2 Beta`).
 - **Nguồn dữ liệu duy nhất (Single Source of Truth)**: trường `"version"` trong `package.json`.
 - Khi đóng gói/chạy phát triển (`vite.config.ts`), giá trị này tự động truyền qua `__APP_VERSION__` để hiển thị bên dưới tiêu đề **HCN Khai Trương** và cập nhật gói PWA/Service Worker.
 
@@ -66,3 +66,5 @@ Trước khi hoàn tất bất kỳ đợt cập nhật mã nguồn nào cho ứ
 - **`v3.6.1`** (2026-12-02): Đồng bộ logo thương hiệu trên màn hình đăng nhập, thanh tiêu đề và tối ưu hiển thị header di động
 - **`v3.7.0`** (2026-12-03): Phát hành tính năng mới: bổ sung src/server/securityHardening.ts; cập nhật firebase-blueprint.json, firestore.rules, server.ts, src/hooks/useRealtimeSync.ts.
 - **`v3.8.0`** (2026-12-03): Phát hành tính năng mới: bổ sung public/assets/aistudio/image_9971a3ee.png, src/components/AuditHistoryTimeline.tsx, src/utils/auditUtils.ts; cập nhật server.ts, src/App.tsx, src/components/ConfigWorkspaceView.tsx, src/components/OpeningDetailDrawer.tsx (+6 tệp).
+- **`v3.8.1`** (2026-12-03): Bảo trì & tinh chỉnh: cập nhật firebase-blueprint.json, firestore.rules, src/App.tsx, src/components/GanttTimelineView.tsx (+8 tệp).
+- **`v3.8.2`** (2026-12-03): Bảo trì & tinh chỉnh: bổ sung public/assets/aistudio/image_c14fabd1.png; cập nhật firebase-blueprint.json, firestore.rules, src/App.tsx, src/components/GanttTimelineView.tsx (+3 tệp).
