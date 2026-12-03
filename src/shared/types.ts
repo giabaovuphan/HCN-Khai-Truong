@@ -17,7 +17,41 @@ export type TopWorkspace = AppModuleId | 'config';
 
 export type UnitType = 'store' | 'shop' | 'department';
 
+export type AuditLogModule = 'opening' | 'takeaway' | 'config';
+
+export type AuditLogTargetType =
+  | 'opening'
+  | 'assignment'
+  | 'dayoff'
+  | 'kiosk'
+  | 'kiosk_shift'
+  | 'attendance'
+  | 'feedback'
+  | 'user'
+  | 'unit'
+  | 'google_request'
+  | 'system';
+
 export type AuditLogActionType =
+  | 'opening_create'
+  | 'opening_update'
+  | 'opening_cancel'
+  | 'opening_restore'
+  | 'opening_delete'
+  | 'opening_remind'
+  | 'assignment_respond'
+  | 'dayoff_save'
+  | 'dayoff_update'
+  | 'dayoff_delete'
+  | 'kiosk_create'
+  | 'kiosk_update'
+  | 'kiosk_toggle'
+  | 'kiosk_shift_create'
+  | 'kiosk_shift_delete'
+  | 'kiosk_checkin'
+  | 'kiosk_checkout'
+  | 'feedback_create'
+  | 'feedback_update'
   | 'user_create'
   | 'user_update'
   | 'user_lock_toggle'
@@ -31,16 +65,28 @@ export type AuditLogActionType =
   | 'system_sync'
   | 'system_import';
 
+export interface AuditLogChangeItem {
+  field: string;
+  label: string;
+  before: string;
+  after: string;
+}
+
 export interface AuditLogEntry {
   id: string;
   actorUid: string;
   actorUserId: string;
   actorName: string;
   actorRole: UserRole;
+  module: AuditLogModule;
   actionType: AuditLogActionType;
-  targetType: 'user' | 'unit' | 'google_request' | 'system';
+  targetType: AuditLogTargetType;
   targetId: string;
   targetLabel: string;
+  storeId?: string;
+  kioskId?: string;
+  openingId?: string;
+  changes?: AuditLogChangeItem[];
   summary: string;
   createdAt: string;
 }

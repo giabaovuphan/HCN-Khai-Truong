@@ -3,6 +3,11 @@ build/
 dist/
 dev-dist/
 coverage/
+data/
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
 .DS_Store
 *.log
 .env*

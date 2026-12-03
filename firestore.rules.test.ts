@@ -337,5 +337,49 @@ export async function runDirtyDozenChecks(testEnv: RulesTestEnvironment) {
       updatedAt: serverTimestamp(),
     })
   );
+
+  // 23. Direct Client Audit Log Write Must Fail (Server-Side Only)
+  await assertFails(
+    setDoc(doc(mgrDb, 'auditLogs', 'log_direct_blocked'), {
+      id: 'log_direct_blocked',
+      actorUid: 'mgr_uid_1',
+      actorUserId: 'usr_mgr_1',
+      actorName: 'Mgr 1',
+      actorRole: 'chain_manager',
+      actionType: 'user_update',
+      targetType: 'user',
+      targetId: 'u1',
+      targetLabel: 'U1',
+      summary: 'Direct browser audit write must fail',
+      createdAt: serverTimestamp(),
+    })
+  );
+
+  // 24. Shop Manager Cannot Mutate Kiosk Configuration
+  const shopMgrDb = testEnv
+    .authenticatedContext('shop_mgr_uid_1', { email: 'shopmgr1@example.com', email_verified: true })
+    .firestore();
+  await assertFails(
+    setDoc(doc(shopMgrDb, 'takeawayKiosks', 'ksk_shop_mgr_denied'), {
+      id: 'ksk_shop_mgr_denied',
+      storeId: 'str_1',
+      code: 'TK-SHOP',
+      name: 'Quầy bị chặn',
+      address: '10 Đường Y',
+      lat: null,
+      lng: null,
+      mapsUrl: '',
+      radiusMeters: 150,
+      checkInNotice: '',
+      shiftTemplates: [],
+      isActive: true,
+      createdBy: 'usr_shop_mgr_1',
+      createdByUid: 'shop_mgr_uid_1',
+      managerUids: ['shop_mgr_uid_1'],
+      viewerUids: ['shop_mgr_uid_1'],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
 }
 

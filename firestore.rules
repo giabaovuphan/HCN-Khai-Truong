@@ -1747,12 +1747,7 @@ service cloud.firestore {
       allow list: if isAdmin() || (
         isStaffCreatorManager() && existing().actorUid == request.auth.uid
       );
-      allow create: if (isAdmin() || isStaffCreatorManager()) &&
-        isValidId(logId) &&
-        isValidAuditLog(incoming(), logId) &&
-        incoming().actorUid == request.auth.uid &&
-        incoming().createdAt == request.time;
-      allow update, delete: if false;
+      allow create, update, delete: if false;
     }
   }
 }

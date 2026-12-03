@@ -1623,7 +1623,7 @@
       "schema": {
         "$ref": "#/entities/AuditLog"
       },
-      "description": "Immutable operational audit logs visible to Admins (all) and Managers (self-authored)."
+      "description": "Legacy read-only Firestore audit logs; new audit logs are recorded and served strictly by the backend server (/api/audit/log and /api/audit/logs)."
     }
   }
 }

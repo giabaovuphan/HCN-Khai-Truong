@@ -4,11 +4,15 @@ import {
   BellRing,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Edit3,
   ExternalLink,
+  History,
   MapPin,
   Navigation,
+  RefreshCw,
   RotateCcw,
   Trash2,
   X,
@@ -16,6 +20,7 @@ import {
 } from 'lucide-react';
 import type {
   Assignment,
+  AuditLogEntry,
   ConfirmationStatus,
   OpeningEvent,
   RespondAssignmentOptions,
@@ -36,7 +41,11 @@ import {
   isUserPendingOpeningNoteConfirmation,
   sessionLabel,
 } from '../utils/scheduleUtils';
-import { compareUsersByRoleAndVietnameseName } from '../lib/firestoreSyncMappers';
+import {
+  compareUsersByRoleAndVietnameseName,
+  sortAuditLogsList,
+} from '../lib/firestoreSyncMappers';
+import { AuditHistoryTimeline } from './AuditHistoryTimeline';
 import { ClearableInput } from './ClearableFields';
 
 interface OpeningDetailDrawerProps {
@@ -49,6 +58,8 @@ interface OpeningDetailDrawerProps {
   assignments: Assignment[];
   dayOffs?: StaffDayOff[];
   conflicts: ScheduleConflict[];
+  auditLogs?: AuditLogEntry[];
+  onLoadOpeningHistory?: (openingId: string) => Promise<AuditLogEntry[]>;
   onClose: () => void;
   onEdit: (opening: OpeningEvent) => void;
   onCancelOpening: (openingId: string) => Promise<void>;
@@ -73,6 +84,8 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
   assignments,
   dayOffs = [],
   conflicts,
+  auditLogs = [],
+  onLoadOpeningHistory,
   onClose,
   onEdit,
   onCancelOpening,
@@ -88,6 +101,9 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
   const [confirmRestoreStep, setConfirmRestoreStep] = useState(false);
   const [confirmDeleteStep, setConfirmDeleteStep] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [historyExpanded, setHistoryExpanded] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [fetchedHistoryLogs, setFetchedHistoryLogs] = useState<AuditLogEntry[]>([]);
 
   useEffect(() => {
     setBusyNoteInput('');
@@ -96,7 +112,51 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
     setConfirmCancelStep(false);
     setConfirmRestoreStep(false);
     setConfirmDeleteStep(false);
+    setHistoryExpanded(false);
+    setFetchedHistoryLogs([]);
   }, [opening?.id]);
+
+  const canViewOpeningHistory = Boolean(
+    canManageSchedule || canScheduleOpenings || currentUser.role === 'admin' || currentUser.role === 'owner'
+  );
+
+  useEffect(() => {
+    if (!opening?.id || !historyExpanded || !canViewOpeningHistory || !onLoadOpeningHistory) {
+      return;
+    }
+    let cancelled = false;
+    setHistoryLoading(true);
+    void onLoadOpeningHistory(opening.id)
+      .then((logs) => {
+        if (!cancelled) {
+          setFetchedHistoryLogs(Array.isArray(logs) ? logs : []);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setHistoryLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [opening?.id, historyExpanded, canViewOpeningHistory, onLoadOpeningHistory]);
+
+  const openingHistoryLogs = useMemo(() => {
+    if (!opening || !canViewOpeningHistory) return [];
+    const byId = new Map<string, AuditLogEntry>();
+    for (const item of fetchedHistoryLogs) {
+      byId.set(item.id, item);
+    }
+    for (const item of auditLogs) {
+      if (
+        item.openingId === opening.id ||
+        (item.targetType === 'opening' && item.targetId === opening.id)
+      ) {
+        byId.set(item.id, item);
+      }
+    }
+    return sortAuditLogsList(Array.from(byId.values()));
+  }, [opening, canViewOpeningHistory, fetchedHistoryLogs, auditLogs]);
 
   const userMap = useMemo(() => new Map(users.map((u) => [u.id, u])), [users]);
 
@@ -661,6 +721,49 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
               ))}
             </div>
           </div>
+
+          {/* Contextual Audit History for Managers & Admins */}
+          {canViewOpeningHistory && (
+            <div className="border border-zinc-200 dark:border-zinc-800 rounded-xl overflow-hidden bg-white dark:bg-zinc-900">
+              <button
+                type="button"
+                onClick={() => setHistoryExpanded((v) => !v)}
+                className="w-full min-h-[44px] px-3.5 py-2.5 flex items-center justify-between gap-2 hover:bg-zinc-50 dark:hover:bg-zinc-800/50 cursor-pointer touch-manipulation text-left"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <History className="w-4 h-4 text-orange-600 dark:text-orange-400 shrink-0" />
+                  <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                    Lịch sử thao tác của lịch này
+                  </span>
+                  <span className="text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
+                    ({openingHistoryLogs.length})
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0 text-xs text-zinc-500 dark:text-zinc-400">
+                  {historyLoading && <RefreshCw className="w-3.5 h-3.5 animate-spin text-orange-600" />}
+                  {historyExpanded ? (
+                    <ChevronUp className="w-4 h-4" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4" />
+                  )}
+                </div>
+              </button>
+
+              {historyExpanded && (
+                <div className="border-t border-zinc-200 dark:border-zinc-800">
+                  <AuditHistoryTimeline
+                    logs={openingHistoryLogs}
+                    loading={historyLoading}
+                    compact
+                    showModuleLabel={false}
+                    maxHeightClass="max-h-72"
+                    emptyTitle="Chưa có lịch sử thao tác nào cho lịch này"
+                    emptyDescription="Mọi thao tác tạo/sửa lịch, nhắc xác nhận và phản hồi tham gia từ giờ trở đi sẽ hiển thị tại đây."
+                  />
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Manager / Admin Footer Actions */}

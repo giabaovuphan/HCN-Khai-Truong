@@ -12,11 +12,14 @@ import {
   sanitizeSafeHttpUrl,
   sanitizeShiftTemplates,
   VALID_AUDIT_ACTION_TYPES,
+  VALID_AUDIT_MODULES,
+  VALID_AUDIT_TARGET_TYPES,
   VALID_FEEDBACK_CATEGORIES,
   VALID_FEEDBACK_PRIORITIES,
   VALID_FEEDBACK_STATUSES,
   VALID_KIOSK_SHIFT_STATUSES,
   VALID_SESSIONS,
+  inferAuditModuleFromAction,
 } from './firestoreValidation';
 import type {
   AppModuleId,
@@ -24,6 +27,8 @@ import type {
   Assignment,
   AuditLogActionType,
   AuditLogEntry,
+  AuditLogModule,
+  AuditLogTargetType,
   ConfirmationStatus,
   JoinRequestItem,
   KioskAttendance,
@@ -557,27 +562,38 @@ export function sortKioskFeedbacksList(list: KioskFeedback[]): KioskFeedback[] {
 export function mapAuditLogDoc(d: FirestoreDocLike): AuditLogEntry {
   const data = d.data();
   const rawAction = String(data.actionType || 'user_update') as AuditLogActionType;
-  const rawTargetType = String(data.targetType || 'system');
-  const targetType: AuditLogEntry['targetType'] =
-    rawTargetType === 'user' || rawTargetType === 'unit' || rawTargetType === 'google_request'
-      ? rawTargetType
-      : 'system';
+  const actionType: AuditLogActionType = VALID_AUDIT_ACTION_TYPES.includes(rawAction)
+    ? rawAction
+    : 'user_update';
+  const rawTargetType = String(data.targetType || 'system') as AuditLogTargetType;
+  const targetType: AuditLogTargetType = VALID_AUDIT_TARGET_TYPES.includes(rawTargetType)
+    ? rawTargetType
+    : 'system';
+  const rawModule = String(data.module || '') as AuditLogModule;
+  const module: AuditLogModule = VALID_AUDIT_MODULES.includes(rawModule)
+    ? rawModule
+    : inferAuditModuleFromAction(actionType);
   return {
     id: d.id,
     actorUid: String(data.actorUid || ''),
     actorUserId: String(data.actorUserId || ''),
     actorName: String(data.actorName || ''),
     actorRole: normalizeUserRole(data.actorRole),
-    actionType: VALID_AUDIT_ACTION_TYPES.includes(rawAction) ? rawAction : 'user_update',
+    module,
+    actionType,
     targetType,
     targetId: String(data.targetId || ''),
     targetLabel: String(data.targetLabel || ''),
+    storeId: typeof data.storeId === 'string' ? data.storeId : undefined,
+    kioskId: typeof data.kioskId === 'string' ? data.kioskId : undefined,
+    openingId: typeof data.openingId === 'string' ? data.openingId : undefined,
+    changes: Array.isArray(data.changes) ? data.changes : undefined,
     summary: String(data.summary || ''),
     createdAt: tsToIso(data.createdAt),
   };
 }
 
-export function sortAuditLogsList(list: AuditLogEntry[], maxItems = 120): AuditLogEntry[] {
+export function sortAuditLogsList(list: AuditLogEntry[], maxItems = 250): AuditLogEntry[] {
   return [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, maxItems);
 }
 

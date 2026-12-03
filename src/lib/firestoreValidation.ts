@@ -1,6 +1,8 @@
 import type {
   AppModuleId,
   AuditLogActionType,
+  AuditLogModule,
+  AuditLogTargetType,
   ConfirmationStatus,
   KioskFeedbackCategory,
   KioskFeedbackPriority,
@@ -73,7 +75,42 @@ export const APP_MODULES: Array<{
 
 export const VALID_APP_MODULES: AppModuleId[] = ['opening', 'takeaway'];
 export const VALID_UNIT_TYPES: UnitType[] = ['store', 'shop', 'department'];
+export const VALID_AUDIT_MODULES: AuditLogModule[] = ['opening', 'takeaway', 'config'];
+
+export const VALID_AUDIT_TARGET_TYPES: AuditLogTargetType[] = [
+  'opening',
+  'assignment',
+  'dayoff',
+  'kiosk',
+  'kiosk_shift',
+  'attendance',
+  'feedback',
+  'user',
+  'unit',
+  'google_request',
+  'system',
+];
+
 export const VALID_AUDIT_ACTION_TYPES: AuditLogActionType[] = [
+  'opening_create',
+  'opening_update',
+  'opening_cancel',
+  'opening_restore',
+  'opening_delete',
+  'opening_remind',
+  'assignment_respond',
+  'dayoff_save',
+  'dayoff_update',
+  'dayoff_delete',
+  'kiosk_create',
+  'kiosk_update',
+  'kiosk_toggle',
+  'kiosk_shift_create',
+  'kiosk_shift_delete',
+  'kiosk_checkin',
+  'kiosk_checkout',
+  'feedback_create',
+  'feedback_update',
   'user_create',
   'user_update',
   'user_lock_toggle',
@@ -87,6 +124,23 @@ export const VALID_AUDIT_ACTION_TYPES: AuditLogActionType[] = [
   'system_sync',
   'system_import',
 ];
+
+export function inferAuditModuleFromAction(actionType: AuditLogActionType): AuditLogModule {
+  if (
+    actionType.startsWith('opening_') ||
+    actionType === 'assignment_respond' ||
+    actionType.startsWith('dayoff_')
+  ) {
+    return 'opening';
+  }
+  if (
+    actionType.startsWith('kiosk_') ||
+    actionType.startsWith('feedback_')
+  ) {
+    return 'takeaway';
+  }
+  return 'config';
+}
 
 export const DEFAULT_KIOSK_RADIUS_METERS = 150;
 export const MIN_KIOSK_RADIUS_METERS = 10;

@@ -30,8 +30,9 @@ import {
 import type {
   AppModuleId,
   Assignment,
-  AuditLogActionType,
   AuditLogEntry,
+  AuditLogModule,
+  AuditLogTargetType,
   BackupPayload,
   JoinRequestItem,
   OpeningEvent,
@@ -48,14 +49,20 @@ import {
   APP_MODULES,
   canApproveGoogleLinkRole,
   canCreateStaffRole,
+  inferAuditModuleFromAction,
   normalizeUserRole,
   resolveAllowedWorkspaces,
   resolveDefaultWorkspace,
 } from '../lib/firestoreValidation';
 import { forceRefreshPwaApplication } from '../lib/pwaCacheReset';
 import { unlockNotificationAudio, useDeviceNotificationPrefs } from '../utils/notificationSound';
-import { roleLabel } from '../utils/scheduleUtils';
+import {
+  auditActionLabel,
+  auditModuleLabel,
+  auditTargetTypeLabel,
+} from '../utils/auditUtils';
 import { AdminUsersView } from './AdminUsersView';
+import { AuditHistoryTimeline } from './AuditHistoryTimeline';
 import { ClearableInput } from './ClearableFields';
 import type { PushNotificationControls } from './NotificationsView';
 import { UnitsManagerPanel } from './UnitsManagerPanel';
@@ -153,40 +160,15 @@ interface ConfigWorkspaceViewProps {
   onDeleteStore: (id: string) => Promise<void>;
   onExportBackup: () => BackupPayload;
   onImportBackup: (payload: BackupPayload) => Promise<void>;
+  onRefreshAuditLogs?: (params?: {
+    module?: AuditLogModule;
+    targetType?: AuditLogTargetType;
+    limit?: number;
+  }) => Promise<AuditLogEntry[]>;
 }
 
-function auditActionLabel(actionType: AuditLogActionType): string {
-  switch (actionType) {
-    case 'user_create':
-      return 'Tạo nhân sự';
-    case 'user_update':
-      return 'Cập nhật nhân sự';
-    case 'user_lock_toggle':
-      return 'Khóa / Mở khóa';
-    case 'user_delete':
-      return 'Xóa hồ sơ';
-    case 'google_approve':
-      return 'Duyệt Google';
-    case 'google_dismiss':
-      return 'Từ chối Google';
-    case 'unit_create':
-      return 'Tạo đơn vị';
-    case 'unit_update':
-      return 'Cập nhật đơn vị';
-    case 'unit_toggle':
-      return 'Đổi trạng thái đơn vị';
-    case 'unit_delete':
-      return 'Xóa đơn vị';
-    case 'system_sync':
-      return 'Đồng bộ hệ thống';
-    case 'system_import':
-      return 'Phục hồi JSON';
-    default:
-      return actionType;
-  }
-}
-
-type AuditCategoryFilter = 'all' | 'user' | 'google_request' | 'unit' | 'system';
+type AuditModuleFilter = 'all' | AuditLogModule;
+type AuditCategoryFilter = 'all' | AuditLogTargetType;
 
 export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
   currentUser,
@@ -221,6 +203,7 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
   onDeleteStore,
   onExportBackup,
   onImportBackup,
+  onRefreshAuditLogs,
 }) => {
   const actorRole = normalizeUserRole(currentUser.role);
   const isAdmin = canApproveGoogleLinkRole(actorRole);
@@ -270,7 +253,9 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
     canCreateStaff ? 'users' : 'preferences'
   );
   const [auditSearch, setAuditSearch] = useState('');
+  const [auditModule, setAuditModule] = useState<AuditModuleFilter>('all');
   const [auditCategory, setAuditCategory] = useState<AuditCategoryFilter>('all');
+  const [refreshingAudit, setRefreshingAudit] = useState(false);
   const [savingDefaultWs, setSavingDefaultWs] = useState(false);
   const [copiedSafariUrl, setCopiedSafariUrl] = useState(false);
   const [refreshingCache, setRefreshingCache] = useState(false);
@@ -283,19 +268,69 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
     }
   }, [sections, activeSection]);
 
+  const targetFilterOptions = useMemo<Array<{ id: AuditCategoryFilter; label: string }>>(() => {
+    const allOpts: Array<{ id: AuditCategoryFilter; label: string; mod?: AuditLogModule }> = [
+      { id: 'all', label: 'Tất cả đối tượng' },
+      { id: 'opening', label: 'Lịch khai trương', mod: 'opening' },
+      { id: 'assignment', label: 'Phân công & Xác nhận', mod: 'opening' },
+      { id: 'dayoff', label: 'Lịch off', mod: 'opening' },
+      { id: 'kiosk', label: 'Quầy Takeaway', mod: 'takeaway' },
+      { id: 'kiosk_shift', label: 'Ca Takeaway', mod: 'takeaway' },
+      { id: 'attendance', label: 'Chấm công GPS', mod: 'takeaway' },
+      { id: 'feedback', label: 'Phản hồi điểm bán', mod: 'takeaway' },
+      { id: 'user', label: 'Nhân sự', mod: 'config' },
+      { id: 'unit', label: 'Đơn vị', mod: 'config' },
+      { id: 'google_request', label: 'Duyệt Google', mod: 'config' },
+      { id: 'system', label: 'Hệ thống', mod: 'config' },
+    ];
+    if (auditModule === 'all') return allOpts;
+    return allOpts.filter((o) => o.id === 'all' || o.mod === auditModule);
+  }, [auditModule]);
+
+  useEffect(() => {
+    if (!targetFilterOptions.some((o) => o.id === auditCategory)) {
+      setAuditCategory('all');
+    }
+  }, [targetFilterOptions, auditCategory]);
+
   const filteredAuditLogs = useMemo(() => {
     const q = auditSearch.trim().toLowerCase();
     return auditLogs.filter((entry) => {
+      const entryModule = entry.module || inferAuditModuleFromAction(entry.actionType);
+      if (auditModule !== 'all' && entryModule !== auditModule) return false;
       if (auditCategory !== 'all' && entry.targetType !== auditCategory) return false;
       if (!q) return true;
+      const changesMatch = (entry.changes || []).some(
+        (c) =>
+          c.label.toLowerCase().includes(q) ||
+          c.before.toLowerCase().includes(q) ||
+          c.after.toLowerCase().includes(q)
+      );
       return (
         entry.actorName.toLowerCase().includes(q) ||
         entry.targetLabel.toLowerCase().includes(q) ||
         entry.summary.toLowerCase().includes(q) ||
-        auditActionLabel(entry.actionType).toLowerCase().includes(q)
+        auditActionLabel(entry.actionType).toLowerCase().includes(q) ||
+        auditModuleLabel(entryModule).toLowerCase().includes(q) ||
+        auditTargetTypeLabel(entry.targetType).toLowerCase().includes(q) ||
+        changesMatch
       );
     });
-  }, [auditLogs, auditCategory, auditSearch]);
+  }, [auditLogs, auditModule, auditCategory, auditSearch]);
+
+  async function handleRefreshAuditLogs() {
+    if (!onRefreshAuditLogs || refreshingAudit) return;
+    setRefreshingAudit(true);
+    try {
+      await onRefreshAuditLogs({
+        module: auditModule !== 'all' ? auditModule : undefined,
+        targetType: auditCategory !== 'all' ? auditCategory : undefined,
+        limit: 180,
+      });
+    } finally {
+      setRefreshingAudit(false);
+    }
+  }
 
   async function handleSelectSelfDefault(nextWorkspace: AppModuleId) {
     if (savingDefaultWs || nextWorkspace === activeDefaultWorkspace) return;
@@ -425,52 +460,70 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
 
           {/* Immutable Audit Log Timeline */}
           <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
-            <div className="p-4 border-b border-zinc-200 dark:border-zinc-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="flex items-start gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-orange-600 dark:text-orange-400 flex items-center justify-center shrink-0">
-                  <ShieldCheck className="w-4 h-4" />
+            <div className="p-4 border-b border-zinc-200 dark:border-zinc-800 space-y-3">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-orange-600 dark:text-orange-400 flex items-center justify-center shrink-0">
+                    <ShieldCheck className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                      {isAdmin
+                        ? 'Nhật ký thao tác toàn hệ thống'
+                        : 'Nhật ký thao tác trong phạm vi quản lý'}
+                    </h3>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 font-mono tabular-nums">
+                      {filteredAuditLogs.length} bản ghi gần nhất · Khai Trương · Takeaway · Cấu hình
+                    </p>
+                  </div>
                 </div>
-                <div className="min-w-0">
-                  <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
-                    {isAdmin ? 'Nhật ký thao tác toàn hệ thống' : 'Nhật ký thao tác của bạn'}
-                  </h3>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 font-mono tabular-nums">
-                    {filteredAuditLogs.length} bản ghi gần nhất (lưu bất biến trên đám mây)
-                  </p>
-                </div>
-              </div>
 
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                {/* Tier 1: Module Filter */}
                 <div
                   role="group"
-                  aria-label="Lọc nhật ký theo đối tượng"
-                  className="inline-flex items-center p-1 bg-zinc-100 dark:bg-zinc-800 rounded-xl overflow-x-auto max-w-full"
+                  aria-label="Lọc nhật ký theo phân hệ"
+                  className="inline-flex items-center p-1 bg-zinc-100 dark:bg-zinc-800 rounded-xl overflow-x-auto max-w-full self-start lg:self-auto"
                 >
                   {(
                     [
                       { id: 'all', label: 'Tất cả' },
-                      { id: 'user', label: 'Nhân sự' },
-                      { id: 'google_request', label: 'Google' },
-                      { id: 'unit', label: 'Đơn vị' },
-                      { id: 'system', label: 'Hệ thống' },
+                      { id: 'opening', label: 'Khai Trương' },
+                      { id: 'takeaway', label: 'Quầy Takeaway' },
+                      { id: 'config', label: 'Cấu hình' },
                     ] as const
-                  ).map((cat) => (
+                  ).map((mod) => (
                     <button
-                      key={cat.id}
+                      key={mod.id}
                       type="button"
-                      onClick={() => setAuditCategory(cat.id)}
-                      className={`h-8 px-2.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                        auditCategory === cat.id
+                      onClick={() => setAuditModule(mod.id)}
+                      className={`h-8 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        auditModule === mod.id
                           ? 'bg-orange-600 text-white'
                           : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
                       }`}
                     >
-                      {cat.label}
+                      {mod.label}
                     </button>
                   ))}
                 </div>
+              </div>
 
-                <div className="relative w-full sm:w-64">
+              {/* Tier 2: Target Filter + Search + Refresh */}
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <select
+                  value={auditCategory}
+                  onChange={(e) => setAuditCategory(e.target.value as AuditCategoryFilter)}
+                  aria-label="Lọc nhật ký theo nhóm đối tượng"
+                  className="h-10 px-3 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs font-medium text-zinc-800 dark:text-zinc-100 focus:outline-none focus:border-orange-600 sm:w-52"
+                >
+                  {targetFilterOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+
+                <div className="relative flex-1">
                   <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <ClearableInput
                     type="text"
@@ -478,67 +531,41 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
                     onChange={(e) => setAuditSearch(e.target.value)}
                     onClear={() => setAuditSearch('')}
                     clearButtonLabel="Xóa tìm kiếm nhật ký"
-                    placeholder="Tìm người thao tác hoặc nội dung..."
+                    placeholder="Tìm người thao tác, điểm bán, nội dung cũ hoặc mới..."
                     className="w-full h-10 pl-8 pr-8 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
                   />
                 </div>
+
+                {onRefreshAuditLogs && (
+                  <button
+                    type="button"
+                    disabled={refreshingAudit}
+                    onClick={() => void handleRefreshAuditLogs()}
+                    className="h-10 px-3.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 disabled:opacity-60 text-xs font-medium text-zinc-800 dark:text-zinc-100 inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${refreshingAudit ? 'animate-spin' : ''}`} />
+                    <span>{refreshingAudit ? 'Đang tải...' : 'Làm mới'}</span>
+                  </button>
+                )}
               </div>
             </div>
 
-            {filteredAuditLogs.length === 0 ? (
-              <div className="p-8 text-center">
-                <History className="w-8 h-8 text-zinc-300 dark:text-zinc-600 mx-auto mb-2" />
-                <div className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
-                  Chưa có nhật ký thao tác nào phù hợp
-                </div>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-                  Mọi thay đổi về nhân sự, duyệt Google, đơn vị và sao lưu sẽ tự động ghi nhận tại đây.
-                </p>
-              </div>
-            ) : (
-              <div className="divide-y divide-zinc-100 dark:divide-zinc-800 max-h-[520px] overflow-y-auto">
-                {filteredAuditLogs.map((log) => (
-                  <div
-                    key={log.id}
-                    className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-zinc-50/70 dark:hover:bg-zinc-800/40"
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                        <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-                          {log.actorName || 'Hệ thống'}
-                        </span>
-                        <span aria-hidden="true" className="text-zinc-400">
-                          ·
-                        </span>
-                        <span className="text-zinc-600 dark:text-zinc-300">
-                          {roleLabel(normalizeUserRole(log.actorRole))}
-                        </span>
-                        <span aria-hidden="true" className="text-zinc-400">
-                          ·
-                        </span>
-                        <span className="font-semibold text-orange-700 dark:text-orange-400">
-                          {auditActionLabel(log.actionType)}
-                        </span>
-                        {log.targetLabel && (
-                          <>
-                            <span aria-hidden="true" className="text-zinc-400">
-                              ·
-                            </span>
-                            <span className="text-zinc-700 dark:text-zinc-200 font-medium">
-                              {log.targetLabel}
-                            </span>
-                          </>
-                        )}
-                      </div>
-                      <p className="text-xs text-zinc-600 dark:text-zinc-400">{log.summary}</p>
-                    </div>
-                    <div className="text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400 shrink-0 whitespace-nowrap">
-                      {log.createdAt ? new Date(log.createdAt).toLocaleString('vi-VN') : '—'}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+            <AuditHistoryTimeline
+              logs={filteredAuditLogs}
+              loading={refreshingAudit}
+              showModuleLabel
+              maxHeightClass="max-h-[540px]"
+              emptyTitle="Chưa có nhật ký thao tác nào phù hợp"
+              emptyDescription="Mọi hoạt động tạo/sửa/xác nhận ở Khai Trương, Quầy Takeaway và Cấu hình đều được tự động lưu vết tại đây."
+              hasActiveFilters={
+                auditModule !== 'all' || auditCategory !== 'all' || auditSearch.trim().length > 0
+              }
+              onResetFilters={() => {
+                setAuditModule('all');
+                setAuditCategory('all');
+                setAuditSearch('');
+              }}
+            />
           </div>
         </div>
       )}

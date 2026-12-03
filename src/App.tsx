@@ -128,6 +128,7 @@ export default function App() {
     joinRequestStatus,
     joinRequests,
     auditLogs,
+    fetchScopedAuditLogs,
     currentUser,
     snapshot,
     stores,
@@ -1108,6 +1109,10 @@ export default function App() {
                 openings={snapshot.openings}
                 assignments={snapshot.assignments}
                 dayOffs={snapshot.dayOffs}
+                auditLogs={auditLogs}
+                onLoadKioskHistory={(kioskId) =>
+                  fetchScopedAuditLogs({ module: 'takeaway', kioskId, limit: 120 })
+                }
                 apiFetch={apiFetch}
                 onCreateKiosk={createKiosk}
                 onUpdateKiosk={updateKiosk}
@@ -1236,6 +1241,7 @@ export default function App() {
                 onDeleteStore={deleteStore}
                 onExportBackup={exportBackupJson}
                 onImportBackup={importBackupJson}
+                onRefreshAuditLogs={(params) => fetchScopedAuditLogs(params)}
               />
             </Suspense>
           )}
@@ -1382,6 +1388,10 @@ export default function App() {
             assignments={snapshot.assignments}
             dayOffs={snapshot.dayOffs}
             conflicts={conflicts}
+            auditLogs={auditLogs}
+            onLoadOpeningHistory={(openingId) =>
+              fetchScopedAuditLogs({ openingId, limit: 100 })
+            }
             onClose={() => setSelectedOpeningId(null)}
             onEdit={(op) => {
               setSelectedOpeningId(null);

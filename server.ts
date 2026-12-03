@@ -2,6 +2,7 @@ import 'dotenv/config';
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
+import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
@@ -25,6 +26,19 @@ import {
   type FirebaseTokenClaims,
   verifyFirebaseIdTokenWithProject,
 } from './src/server/firebaseAuth.ts';
+import {
+  type AuditViewerContext,
+  buildContentSecurityPolicy,
+  canActorRecordAuditAction,
+  canCallerViewAuditEntry,
+  canCallerViewAuditLogs,
+  filterScopedPushRecipients,
+  isBootstrapAdminEmailMatch,
+  resolveAuditModuleSafe,
+  shouldApplyHsts,
+  type StaffDispatchProfile,
+  validateAuditLogPayload,
+} from './src/server/securityHardening.ts';
 import { FALLBACK_APP_VERSION } from './src/shared/appVersion.ts';
 import {
   canAccessConfigTabRole,
@@ -32,6 +46,7 @@ import {
   canCreateStaffRole,
   canSelectMultipleStoresRole,
   hasGlobalTakeawayAccessRole,
+  inferAuditModuleFromAction,
   isChainOperatorRole,
   normalizeUserRole,
   resolveAllowedWorkspaces,
@@ -39,11 +54,17 @@ import {
   resolveDefaultWorkspace,
   sanitizeKioskIds,
   sanitizeStoreIds,
+  VALID_AUDIT_MODULES,
+  VALID_AUDIT_TARGET_TYPES,
 } from './src/lib/firestoreValidation.ts';
 import type {
   AppModuleId,
   AppNotification,
   Assignment,
+  AuditLogActionType,
+  AuditLogChangeItem,
+  AuditLogModule,
+  AuditLogTargetType,
   ConfirmationStatus,
   LegacyUserRole,
   NotificationType,
@@ -71,11 +92,15 @@ function readServerAppVersion(): string {
   }
 }
 
-const BOOTSTRAP_ADMIN_EMAIL = (
-  process.env.BOOTSTRAP_ADMIN_EMAIL || 'giabao.vuphan@gmail.com'
-)
+const SERVER_APP_VERSION = readServerAppVersion();
+
+const BOOTSTRAP_ADMIN_EMAIL = (process.env.BOOTSTRAP_ADMIN_EMAIL || '')
   .trim()
   .toLowerCase();
+
+function isBootstrapAdminEmail(email?: string | null): boolean {
+  return isBootstrapAdminEmailMatch(BOOTSTRAP_ADMIN_EMAIL, email);
+}
 
 interface MemberAccessContext {
   isActive: boolean;
@@ -110,7 +135,7 @@ async function resolveMemberAccess(
   token: string,
   bypassCache = false
 ): Promise<MemberAccessContext | null> {
-  const isBootstrap = claims.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
+  const isBootstrap = isBootstrapAdminEmail(claims.email);
   if (bypassCache) {
     memberAccessCache.delete(claims.uid);
   }
@@ -900,10 +925,16 @@ async function resolveGoogleMapsSafely(initialUrl: string): Promise<{ finalUrl: 
 }
 
 async function startServer(): Promise<void> {
+  const isProduction = process.env.NODE_ENV === 'production';
+  const cspHeaderValue = buildContentSecurityPolicy(isProduction);
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
-  app.use((_req: Request, res: Response, next: NextFunction) => {
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Content-Security-Policy', cspHeaderValue);
+    if (shouldApplyHsts(isProduction, req.secure, req.headers['x-forwarded-proto'])) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
@@ -915,10 +946,11 @@ async function startServer(): Promise<void> {
 
   const geocodeLimiter = createRateLimiter(30, 60_000);
   const pushLimiter = createRateLimiter(30, 60_000);
+  const auditLimiter = createRateLimiter(60, 60_000);
 
   const server = http.createServer(app);
 
-  // --- PERSISTENT WEB PUSH & 18:00 REMINDER STORE ---
+  // --- PERSISTENT WEB PUSH, AUDIT LOGS & 18:00 REMINDER STORE ---
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const pushDb = new Database(DB_PATH);
   pushDb.pragma('journal_mode = DELETE');
@@ -953,6 +985,27 @@ async function startServer(): Promise<void> {
       reminder_key TEXT PRIMARY KEY,
       sent_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id TEXT PRIMARY KEY,
+      actor_uid TEXT NOT NULL,
+      actor_user_id TEXT NOT NULL,
+      actor_name TEXT NOT NULL,
+      actor_role TEXT NOT NULL,
+      module TEXT NOT NULL DEFAULT 'config',
+      action_type TEXT NOT NULL,
+      target_type TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      target_label TEXT NOT NULL,
+      store_id TEXT NOT NULL DEFAULT '',
+      kiosk_id TEXT NOT NULL DEFAULT '',
+      opening_id TEXT NOT NULL DEFAULT '',
+      changes_json TEXT NOT NULL DEFAULT '[]',
+      summary TEXT NOT NULL,
+      source_ip TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs (created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_actor_uid ON audit_logs (actor_uid, created_at DESC);
   `);
 
   const pushSubColumns = pushDb
@@ -961,6 +1014,31 @@ async function startServer(): Promise<void> {
   if (!pushSubColumns.some((col) => col.name === 'device_id')) {
     pushDb.exec("ALTER TABLE push_subscriptions ADD COLUMN device_id TEXT NOT NULL DEFAULT ''");
   }
+
+  const auditLogColumns = pushDb
+    .prepare('PRAGMA table_info(audit_logs)')
+    .all() as Array<{ name: string }>;
+  const existingAuditCols = new Set(auditLogColumns.map((col) => col.name));
+  if (!existingAuditCols.has('module')) {
+    pushDb.exec("ALTER TABLE audit_logs ADD COLUMN module TEXT NOT NULL DEFAULT 'config'");
+  }
+  if (!existingAuditCols.has('store_id')) {
+    pushDb.exec("ALTER TABLE audit_logs ADD COLUMN store_id TEXT NOT NULL DEFAULT ''");
+  }
+  if (!existingAuditCols.has('kiosk_id')) {
+    pushDb.exec("ALTER TABLE audit_logs ADD COLUMN kiosk_id TEXT NOT NULL DEFAULT ''");
+  }
+  if (!existingAuditCols.has('opening_id')) {
+    pushDb.exec("ALTER TABLE audit_logs ADD COLUMN opening_id TEXT NOT NULL DEFAULT ''");
+  }
+  if (!existingAuditCols.has('changes_json')) {
+    pushDb.exec("ALTER TABLE audit_logs ADD COLUMN changes_json TEXT NOT NULL DEFAULT '[]'");
+  }
+  pushDb.exec(`
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_module ON audit_logs (module, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_opening_id ON audit_logs (opening_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_kiosk_id ON audit_logs (kiosk_id, created_at DESC);
+  `);
 
   function getOrCreateVapidKeys(): { publicKey: string; privateKey: string } {
     const envPub = (process.env.VAPID_PUBLIC_KEY || '').trim();
@@ -985,6 +1063,9 @@ async function startServer(): Promise<void> {
     );
     upsert.run('vapid_public_key', generated.publicKey);
     upsert.run('vapid_private_key', generated.privateKey);
+    console.info(
+      '[Push] Đã sinh cặp khóa VAPID mới vào data/app.db (gitignored). Chạy "npm run vapid:rotate" để lấy giá trị cấu hình vào Secrets.'
+    );
     return generated;
   }
 
@@ -1671,21 +1752,21 @@ async function startServer(): Promise<void> {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
-    res.json({ ok: true, status: 'ok', version: readServerAppVersion() });
+    res.json({ ok: true, status: 'ok', version: SERVER_APP_VERSION });
   });
 
   app.get('/version.json', (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
-    res.json({ version: readServerAppVersion() });
+    res.json({ version: SERVER_APP_VERSION });
   });
 
   // --- SERVER-AUTHORITATIVE SESSION CAPABILITIES (NO SECRETS OR EMAILS EXPOSED) ---
   app.get('/api/auth/session-context', requireFirebaseAuth, async (req: AuthedRequest, res: Response) => {
     const claims = req.firebaseClaims!;
     const bypassCache = req.query.refresh === '1';
-    const isBootstrapSession = claims.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
+    const isBootstrapSession = isBootstrapAdminEmail(claims.email);
     const access = await resolveMemberAccess(claims, req.firebaseToken!, bypassCache);
 
     const accessRole: UserRole = isBootstrapSession
@@ -1883,11 +1964,12 @@ async function startServer(): Promise<void> {
     });
   });
 
-  async function filterManagerOrAdminStaffIds(
+  async function fetchStaffDispatchProfiles(
     bearerToken: string | undefined,
     staffIds: string[]
-  ): Promise<string[]> {
-    if (!bearerToken || staffIds.length === 0) return [];
+  ): Promise<Map<string, StaffDispatchProfile>> {
+    const profileMap = new Map<string, StaffDispatchProfile>();
+    if (!bearerToken || staffIds.length === 0) return profileMap;
     const projectId = firebaseConfig.projectId;
     const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
     const checks = await Promise.allSettled(
@@ -1904,26 +1986,101 @@ async function startServer(): Promise<void> {
           fields?: {
             role?: { stringValue?: string };
             isActive?: { booleanValue?: boolean };
+            storeId?: { stringValue?: string };
+            assignedStoreIds?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
+            assignedKioskIds?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
           };
         };
-        const isActive = json.fields?.isActive?.booleanValue === true;
-        const role = normalizeUserRole(json.fields?.role?.stringValue);
-        if (
-          isActive &&
-          (isChainOperatorRole(role) || role === 'store_manager' || role === 'shop_manager')
-        ) {
-          return staffId;
-        }
-        return null;
+        const f = json.fields;
+        if (!f) return null;
+        return {
+          staffId,
+          role: normalizeUserRole(f.role?.stringValue),
+          isActive: f.isActive?.booleanValue === true,
+          storeId: String(f.storeId?.stringValue || '').trim(),
+          assignedStoreIds: sanitizeStoreIds(
+            f.assignedStoreIds?.arrayValue?.values?.map((v) => v.stringValue || '') || []
+          ),
+          assignedKioskIds: sanitizeKioskIds(
+            f.assignedKioskIds?.arrayValue?.values?.map((v) => v.stringValue || '') || []
+          ),
+        } satisfies StaffDispatchProfile;
       })
     );
-    const allowed: string[] = [];
-    for (const res of checks) {
-      if (res.status === 'fulfilled' && res.value) {
-        allowed.push(res.value);
+    for (const result of checks) {
+      if (result.status === 'fulfilled' && result.value) {
+        profileMap.set(result.value.staffId, result.value);
       }
     }
-    return allowed;
+    return profileMap;
+  }
+
+  async function fetchOpeningDispatchScope(
+    bearerToken: string | undefined,
+    openingId: string
+  ): Promise<{ exists: boolean; createdBy: string; assignedStaffIds: string[] }> {
+    if (!bearerToken || !openingId) {
+      return { exists: false, createdBy: '', assignedStaffIds: [] };
+    }
+    const projectId = firebaseConfig.projectId;
+    const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+    try {
+      const openingUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        projectId
+      )}/databases/${encodeURIComponent(dbId)}/documents/openings/${encodeURIComponent(openingId)}`;
+      const openingResp = await fetch(openingUrl, {
+        headers: { Authorization: `Bearer ${bearerToken}` },
+        signal: AbortSignal.timeout(3500),
+      });
+      if (!openingResp.ok) {
+        return { exists: false, createdBy: '', assignedStaffIds: [] };
+      }
+      const opJson = (await openingResp.json()) as {
+        fields?: { createdBy?: { stringValue?: string } };
+      };
+      const createdBy = String(opJson.fields?.createdBy?.stringValue || '').trim();
+
+      const runQueryUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        projectId
+      )}/databases/${encodeURIComponent(dbId)}/documents:runQuery`;
+      const asgResp = await fetch(runQueryUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${bearerToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'assignments' }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'openingId' },
+                op: 'EQUAL',
+                value: { stringValue: openingId },
+              },
+            },
+          },
+        }),
+        signal: AbortSignal.timeout(4000),
+      });
+      const assignedSet = new Set<string>();
+      if (asgResp.ok) {
+        const items = (await asgResp.json()) as Array<{
+          document?: { fields?: { userId?: { stringValue?: string } } };
+        }>;
+        for (const item of Array.isArray(items) ? items : []) {
+          const userId = String(item.document?.fields?.userId?.stringValue || '').trim();
+          if (userId) assignedSet.add(userId);
+        }
+      }
+      return {
+        exists: true,
+        createdBy,
+        assignedStaffIds: Array.from(assignedSet),
+      };
+    } catch {
+      return { exists: false, createdBy: '', assignedStaffIds: [] };
+    }
   }
 
   app.post('/api/push/dispatch', requireFirebaseAuth, requireActiveMember, pushLimiter, async (req: AuthedRequest, res: Response) => {
@@ -1931,22 +2088,11 @@ async function startServer(): Promise<void> {
     const callerEmail = req.firebaseClaims!.email.toLowerCase();
     const callerRole = req.memberAccess?.role || 'staff';
     const isAdminUser = callerRole === 'admin';
-    const isChainOperator = isChainOperatorRole(callerRole);
     const rawKioskId = String(req.body?.kioskId || '').trim().slice(0, 128);
     const kioskId = /^[a-zA-Z0-9_-]+$/.test(rawKioskId) ? rawKioskId : '';
-    const isBootstrap = callerEmail === BOOTSTRAP_ADMIN_EMAIL;
-    const isGlobalTakeaway = isBootstrap || hasGlobalTakeawayAccessRole(callerRole);
-    let isScopedKioskManager =
-      (callerRole === 'chain_manager' || callerRole === 'store_manager') &&
-      Boolean(kioskId) &&
-      Boolean(req.memberAccess?.assignedKioskIds.includes(kioskId));
-    if (
-      !isScopedKioskManager &&
-      (callerRole === 'chain_manager' || callerRole === 'store_manager') &&
-      kioskId &&
-      (req.memberAccess?.assignedStoreIds?.length || 0) > 0 &&
-      req.firebaseToken
-    ) {
+    const isBootstrap = isBootstrapAdminEmail(callerEmail);
+    let kioskStoreId = '';
+    if (kioskId && req.firebaseToken) {
       try {
         const projectId = firebaseConfig.projectId;
         const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
@@ -1961,17 +2107,12 @@ async function startServer(): Promise<void> {
           const kioskJson = (await kioskResp.json()) as {
             fields?: { storeId?: { stringValue?: string } };
           };
-          const kioskStoreId = kioskJson.fields?.storeId?.stringValue || '';
-          if (kioskStoreId && req.memberAccess?.assignedStoreIds.includes(kioskStoreId)) {
-            isScopedKioskManager = true;
-          }
+          kioskStoreId = String(kioskJson.fields?.storeId?.stringValue || '').trim();
         }
       } catch {
         // Ignore kiosk lookup fallback failure
       }
     }
-    const canManageAll = kioskId ? isGlobalTakeaway : isBootstrap || isChainOperator;
-    const canDispatchToStaff = canManageAll || isScopedKioskManager;
 
     const rawSenderDeviceId = String(req.body?.senderDeviceId || '').trim().slice(0, 128);
     const senderDeviceId = /^[a-zA-Z0-9_-]+$/.test(rawSenderDeviceId) ? rawSenderDeviceId : '';
@@ -1991,23 +2132,50 @@ async function startServer(): Promise<void> {
     const body = String(req.body?.body || 'Bạn có thông báo lịch trình mới.').trim().slice(0, 1000);
     const rawOpeningId = String(req.body?.openingId || '').trim().slice(0, 128);
     const openingId = /^[a-zA-Z0-9_-]+$/.test(rawOpeningId) ? rawOpeningId : '';
-    const requiresConfirmation = canManageAll ? Boolean(req.body?.requiresConfirmation) : false;
 
     if (requestedRecipientIds.length === 0) {
       res.json({ ok: true, sentCount: 0 });
       return;
     }
 
-    const recipientStaffIds = canDispatchToStaff
-      ? requestedRecipientIds
-      : await filterManagerOrAdminStaffIds(req.firebaseToken, requestedRecipientIds);
+    const [targetProfiles, openingScope] = await Promise.all([
+      fetchStaffDispatchProfiles(req.firebaseToken, requestedRecipientIds),
+      openingId && !kioskId
+        ? fetchOpeningDispatchScope(req.firebaseToken, openingId)
+        : Promise.resolve({ exists: false, createdBy: '', assignedStaffIds: [] }),
+    ]);
 
-    if (!canDispatchToStaff && recipientStaffIds.length === 0) {
+    const scopedResult = filterScopedPushRecipients({
+      caller: {
+        role: callerRole,
+        isBootstrap,
+        canScheduleOpenings: Boolean(req.memberAccess?.canScheduleOpenings),
+        assignedStoreIds: req.memberAccess?.assignedStoreIds || [],
+        assignedKioskIds: req.memberAccess?.assignedKioskIds || [],
+      },
+      context: {
+        kioskId,
+        kioskStoreId,
+        openingId,
+        openingExists: openingScope.exists,
+        openingAssignedStaffIds: openingScope.assignedStaffIds,
+        openingCreatedBy: openingScope.createdBy,
+      },
+      requestedIds: requestedRecipientIds,
+      targetProfiles,
+    });
+
+    if (scopedResult.allowedIds.length === 0) {
       res.status(403).json({
-        error: 'Nhân viên chỉ được gửi thông báo đẩy phản hồi tới Quản lý hoặc Quản trị viên.',
+        error: 'Không có nhân sự hợp lệ trong phạm vi cửa hàng, quầy hoặc lịch trình bạn quản lý.',
       });
       return;
     }
+
+    const recipientStaffIds = scopedResult.allowedIds;
+    const requiresConfirmation = scopedResult.allowConfirmationFlag
+      ? Boolean(req.body?.requiresConfirmation)
+      : false;
 
     const placeholders = recipientStaffIds.map(() => '?').join(',');
     const localRows = pushDb
@@ -2016,7 +2184,7 @@ async function startServer(): Promise<void> {
     const cloudRows = await queryFirestorePushDevices(req.firebaseToken, {
       callerUid,
       targetStaffIds: recipientStaffIds,
-      isBootstrap: canManageAll,
+      isBootstrap: scopedResult.isGlobalDispatch,
     });
 
     const mergedRows = mergeUniquePushRows(cloudRows, localRows).filter(
@@ -2035,7 +2203,423 @@ async function startServer(): Promise<void> {
       },
       { bearerToken: req.firebaseToken, callerUid, isAdmin: isAdminUser }
     );
-    res.json({ ok: true, sentCount: result.sentCount });
+    res.json({
+      ok: true,
+      sentCount: result.sentCount,
+      filteredOutCount: scopedResult.rejectedOutOfScopeCount,
+    });
+  });
+
+  // --- SERVER-SIDE AUTHORITATIVE AUDIT LOGS ---
+  const auditActorNameCache = new Map<string, { name: string; expiresAt: number }>();
+
+  async function resolveAuthoritativeActorName(req: AuthedRequest): Promise<string> {
+    const uid = req.firebaseClaims!.uid;
+    const cached = auditActorNameCache.get(uid);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.name;
+    }
+
+    let resolvedName = '';
+    const staffId = req.memberAccess?.staffId;
+    if (staffId && req.firebaseToken) {
+      try {
+        const projectId = firebaseConfig.projectId;
+        const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+        const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+          projectId
+        )}/databases/${encodeURIComponent(dbId)}/documents/staffProfiles/${encodeURIComponent(staffId)}`;
+        const resp = await fetch(url, {
+          headers: { Authorization: `Bearer ${req.firebaseToken}` },
+          signal: AbortSignal.timeout(3000),
+        });
+        if (resp.ok) {
+          const json = (await resp.json()) as {
+            fields?: { internalName?: { stringValue?: string } };
+          };
+          resolvedName = String(json.fields?.internalName?.stringValue || '').trim().slice(0, 120);
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+
+    if (!resolvedName) {
+      const emailPrefix = req.firebaseClaims!.email.split('@')[0] || 'Quản trị';
+      resolvedName = emailPrefix.slice(0, 120);
+    }
+
+    auditActorNameCache.set(uid, { name: resolvedName, expiresAt: Date.now() + 60_000 });
+    return resolvedName;
+  }
+
+  const auditScopeCache = new Map<string, { ctx: AuditViewerContext; expiresAt: number }>();
+
+  async function resolveScopedManagerAuditContext(req: AuthedRequest): Promise<AuditViewerContext> {
+    const uid = req.firebaseClaims!.uid;
+    const access = req.memberAccess!;
+    const cached = auditScopeCache.get(uid);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.ctx;
+    }
+
+    const assignedStoreIds = sanitizeStoreIds(access.assignedStoreIds);
+    const assignedKioskIds = sanitizeKioskIds(access.assignedKioskIds);
+    const managedKioskSet = new Set<string>(assignedKioskIds);
+    const managedOpeningSet = new Set<string>();
+    const managedStaffSet = new Set<string>();
+
+    if (req.firebaseToken) {
+      const projectId = firebaseConfig.projectId;
+      const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+      const runQueryUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        projectId
+      )}/databases/${encodeURIComponent(dbId)}/documents:runQuery`;
+
+      const queries: Array<Promise<void>> = [];
+
+      if (assignedStoreIds.length > 0) {
+        queries.push(
+          fetch(runQueryUrl, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${req.firebaseToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              structuredQuery: {
+                from: [{ collectionId: 'takeawayKiosks' }],
+                where: {
+                  fieldFilter: {
+                    field: { fieldPath: 'storeId' },
+                    op: 'IN',
+                    value: {
+                      arrayValue: {
+                        values: assignedStoreIds.slice(0, 30).map((s) => ({ stringValue: s })),
+                      },
+                    },
+                  },
+                },
+              },
+            }),
+            signal: AbortSignal.timeout(3500),
+          })
+            .then(async (resp) => {
+              if (!resp.ok) return;
+              const items = (await resp.json()) as Array<{ document?: { name?: string } }>;
+              for (const item of Array.isArray(items) ? items : []) {
+                const docName = item.document?.name || '';
+                const docId = docName.split('/').pop() || '';
+                if (docId) managedKioskSet.add(docId);
+              }
+            })
+            .catch(() => {})
+        );
+
+        queries.push(
+          fetch(runQueryUrl, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${req.firebaseToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              structuredQuery: {
+                from: [{ collectionId: 'staffProfiles' }],
+                where: {
+                  fieldFilter: {
+                    field: { fieldPath: 'assignedStoreIds' },
+                    op: 'ARRAY_CONTAINS_ANY',
+                    value: {
+                      arrayValue: {
+                        values: assignedStoreIds.slice(0, 30).map((s) => ({ stringValue: s })),
+                      },
+                    },
+                  },
+                },
+              },
+            }),
+            signal: AbortSignal.timeout(3500),
+          })
+            .then(async (resp) => {
+              if (!resp.ok) return;
+              const items = (await resp.json()) as Array<{ document?: { name?: string } }>;
+              for (const item of Array.isArray(items) ? items : []) {
+                const docName = item.document?.name || '';
+                const docId = docName.split('/').pop() || '';
+                if (docId) managedStaffSet.add(docId);
+              }
+            })
+            .catch(() => {})
+        );
+      }
+
+      if (access.staffId) {
+        queries.push(
+          fetch(runQueryUrl, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${req.firebaseToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              structuredQuery: {
+                from: [{ collectionId: 'openings' }],
+                where: {
+                  fieldFilter: {
+                    field: { fieldPath: 'createdBy' },
+                    op: 'EQUAL',
+                    value: { stringValue: access.staffId },
+                  },
+                },
+              },
+            }),
+            signal: AbortSignal.timeout(3500),
+          })
+            .then(async (resp) => {
+              if (!resp.ok) return;
+              const items = (await resp.json()) as Array<{ document?: { name?: string } }>;
+              for (const item of Array.isArray(items) ? items : []) {
+                const docName = item.document?.name || '';
+                const docId = docName.split('/').pop() || '';
+                if (docId) managedOpeningSet.add(docId);
+              }
+            })
+            .catch(() => {})
+        );
+      }
+
+      await Promise.allSettled(queries);
+    }
+
+    const ctx: AuditViewerContext = {
+      uid,
+      role: access.role,
+      canApproveGoogleLink: access.canApproveGoogleLink,
+      canCreateStaff: access.canCreateStaff,
+      canScheduleOpenings: access.canScheduleOpenings,
+      assignedStoreIds,
+      assignedKioskIds,
+      managedKioskIds: Array.from(managedKioskSet),
+      managedOpeningIds: Array.from(managedOpeningSet),
+      managedStaffIds: Array.from(managedStaffSet),
+    };
+    auditScopeCache.set(uid, { ctx, expiresAt: Date.now() + 30_000 });
+    return ctx;
+  }
+
+  app.post('/api/audit/log', requireFirebaseAuth, requireActiveMember, auditLimiter, async (req: AuthedRequest, res: Response) => {
+    const access = req.memberAccess!;
+    const validated = validateAuditLogPayload(req.body);
+    if (!validated) {
+      res.status(400).json({ error: 'Nội dung nhật ký kiểm toán không hợp lệ.' });
+      return;
+    }
+
+    if (!canActorRecordAuditAction(access, validated.actionType)) {
+      res.status(403).json({ error: 'Bạn không có quyền ghi loại thao tác này vào nhật ký.' });
+      return;
+    }
+
+    const resolvedModule = resolveAuditModuleSafe(validated.module, validated.actionType);
+    const storeId = validated.storeId || '';
+    const kioskId = validated.kioskId || '';
+    const openingId = validated.openingId || '';
+    const changes = validated.changes || [];
+    const changesJson = JSON.stringify(changes);
+
+    const actorUid = req.firebaseClaims!.uid;
+    const actorUserId = access.staffId || actorUid;
+    const actorRole = access.role;
+    const actorName = await resolveAuthoritativeActorName(req);
+    const id = `log_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const createdAt = new Date().toISOString();
+    const sourceIp = String(req.ip || '').slice(0, 64);
+
+    pushDb
+      .prepare(
+        `INSERT INTO audit_logs (
+          id, actor_uid, actor_user_id, actor_name, actor_role, module,
+          action_type, target_type, target_id, target_label,
+          store_id, kiosk_id, opening_id, changes_json, summary, source_ip, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        actorUid,
+        actorUserId,
+        actorName,
+        actorRole,
+        resolvedModule,
+        validated.actionType,
+        validated.targetType,
+        validated.targetId,
+        validated.targetLabel,
+        storeId,
+        kioskId,
+        openingId,
+        changesJson,
+        validated.summary,
+        sourceIp,
+        createdAt
+      );
+
+    res.status(201).json({
+      entry: {
+        id,
+        actorUid,
+        actorUserId,
+        actorName,
+        actorRole,
+        module: resolvedModule,
+        actionType: validated.actionType,
+        targetType: validated.targetType,
+        targetId: validated.targetId,
+        targetLabel: validated.targetLabel,
+        storeId: storeId || undefined,
+        kioskId: kioskId || undefined,
+        openingId: openingId || undefined,
+        changes: changes.length > 0 ? changes : undefined,
+        summary: validated.summary,
+        createdAt,
+      },
+    });
+  });
+
+  app.get('/api/audit/logs', requireFirebaseAuth, requireActiveMember, auditLimiter, async (req: AuthedRequest, res: Response) => {
+    const access = req.memberAccess!;
+    if (!canCallerViewAuditLogs(access)) {
+      res.status(403).json({ error: 'Bạn không có quyền tra cứu nhật ký kiểm toán.' });
+      return;
+    }
+
+    const canViewAll =
+      access.role === 'admin' || access.role === 'owner' || access.canApproveGoogleLink;
+
+    const rawLimit = Number(req.query.limit || 180);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 300) : 180;
+    const rawModule = String(req.query.module || '').trim() as AuditLogModule;
+    const moduleFilter = VALID_AUDIT_MODULES.includes(rawModule) ? rawModule : '';
+    const rawTargetType = String(req.query.targetType || '').trim() as AuditLogTargetType;
+    const targetTypeFilter = VALID_AUDIT_TARGET_TYPES.includes(rawTargetType) ? rawTargetType : '';
+    const rawOpeningId = String(req.query.openingId || '').trim().slice(0, 128);
+    const openingIdFilter = rawOpeningId && /^[a-zA-Z0-9_-]+$/.test(rawOpeningId) ? rawOpeningId : '';
+    const rawKioskId = String(req.query.kioskId || '').trim().slice(0, 128);
+    const kioskIdFilter = rawKioskId && /^[a-zA-Z0-9_-]+$/.test(rawKioskId) ? rawKioskId : '';
+
+    const whereClauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (moduleFilter) {
+      whereClauses.push('module = ?');
+      params.push(moduleFilter);
+    }
+    if (targetTypeFilter) {
+      whereClauses.push('target_type = ?');
+      params.push(targetTypeFilter);
+    }
+    if (openingIdFilter) {
+      whereClauses.push('(opening_id = ? OR (target_type = ? AND target_id = ?))');
+      params.push(openingIdFilter, 'opening', openingIdFilter);
+    }
+    if (kioskIdFilter) {
+      whereClauses.push('(kiosk_id = ? OR (target_type = ? AND target_id = ?))');
+      params.push(kioskIdFilter, 'kiosk', kioskIdFilter);
+    }
+
+    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+    const fetchCap = canViewAll ? limit : Math.min(500, limit * 3);
+
+    interface AuditRow {
+      id: string;
+      actor_uid: string;
+      actor_user_id: string;
+      actor_name: string;
+      actor_role: string;
+      module: string;
+      action_type: string;
+      target_type: string;
+      target_id: string;
+      target_label: string;
+      store_id: string;
+      kiosk_id: string;
+      opening_id: string;
+      changes_json: string;
+      summary: string;
+      created_at: string;
+    }
+
+    const rawRows = pushDb
+      .prepare(
+        `SELECT id, actor_uid, actor_user_id, actor_name, actor_role, module,
+                action_type, target_type, target_id, target_label,
+                store_id, kiosk_id, opening_id, changes_json, summary, created_at
+         FROM audit_logs
+         ${whereSql}
+         ORDER BY created_at DESC
+         LIMIT ?`
+      )
+      .all(...params, fetchCap) as AuditRow[];
+
+    let filteredRows = rawRows;
+    if (!canViewAll) {
+      const viewerCtx = await resolveScopedManagerAuditContext(req);
+      filteredRows = rawRows.filter((r) => {
+        const actionType = r.action_type as AuditLogActionType;
+        const mod = (VALID_AUDIT_MODULES.includes(r.module as AuditLogModule)
+          ? r.module
+          : inferAuditModuleFromAction(actionType)) as AuditLogModule;
+        return canCallerViewAuditEntry(viewerCtx, {
+          actorUid: r.actor_uid,
+          module: mod,
+          actionType,
+          targetType: r.target_type as AuditLogTargetType,
+          targetId: r.target_id,
+          storeId: r.store_id || undefined,
+          kioskId: r.kiosk_id || undefined,
+          openingId: r.opening_id || undefined,
+        });
+      });
+    }
+
+    const finalRows = filteredRows.slice(0, limit);
+
+    res.json({
+      logs: finalRows.map((r) => {
+        const actionType = r.action_type as AuditLogActionType;
+        const mod = (VALID_AUDIT_MODULES.includes(r.module as AuditLogModule)
+          ? r.module
+          : inferAuditModuleFromAction(actionType)) as AuditLogModule;
+        let parsedChanges: AuditLogChangeItem[] | undefined;
+        if (r.changes_json) {
+          try {
+            const arr = JSON.parse(r.changes_json);
+            if (Array.isArray(arr) && arr.length > 0) {
+              parsedChanges = arr as AuditLogChangeItem[];
+            }
+          } catch {
+            // Ignore malformed legacy json
+          }
+        }
+        return {
+          id: r.id,
+          actorUid: r.actor_uid,
+          actorUserId: r.actor_user_id,
+          actorName: r.actor_name,
+          actorRole: normalizeUserRole(r.actor_role),
+          module: mod,
+          actionType,
+          targetType: r.target_type as AuditLogTargetType,
+          targetId: r.target_id,
+          targetLabel: r.target_label,
+          storeId: r.store_id || undefined,
+          kioskId: r.kiosk_id || undefined,
+          openingId: r.opening_id || undefined,
+          changes: parsedChanges,
+          summary: r.summary,
+          createdAt: r.created_at,
+        };
+      }),
+    });
   });
 
   app.post('/api/reminders/sync', requireFirebaseAuth, requireOpeningScheduler, pushLimiter, (req: AuthedRequest, res: Response) => {
@@ -2111,7 +2695,7 @@ async function startServer(): Promise<void> {
 
   app.post('/api/reminders/hydrate', requireFirebaseAuth, requireActiveMember, pushLimiter, async (req: AuthedRequest, res: Response) => {
     const uid = req.firebaseClaims!.uid;
-    const isBootstrap = req.firebaseClaims!.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL;
+    const isBootstrap = isBootstrapAdminEmail(req.firebaseClaims!.email);
     const role = req.memberAccess?.role || 'staff';
     const canManageAll = isBootstrap || isChainOperatorRole(role);
 
@@ -2156,9 +2740,11 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // --- ONE-TIME LEGACY SQLITE EXPORT (Protected for Bootstrap Admin only) ---
-  app.get('/api/legacy-export', requireFirebaseAuth, (req: AuthedRequest, res: Response) => {
-    if (req.firebaseClaims?.email.toLowerCase() !== BOOTSTRAP_ADMIN_EMAIL) {
+  // --- ONE-TIME LEGACY SQLITE EXPORT (Protected for Admin / Bootstrap Admin only) ---
+  app.get('/api/legacy-export', requireFirebaseAuth, async (req: AuthedRequest, res: Response) => {
+    const claims = req.firebaseClaims!;
+    const access = await resolveMemberAccess(claims, req.firebaseToken!);
+    if (!isBootstrapAdminEmail(claims.email) && access?.role !== 'admin') {
       res.status(403).json({ error: 'Chỉ Quản trị viên hệ thống mới có quyền đọc dữ liệu chuyển đổi.' });
       return;
     }

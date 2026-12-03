@@ -68,6 +68,7 @@ import {
   clampRadiusMeters,
   clampString,
   hasGlobalTakeawayAccessRole,
+  inferAuditModuleFromAction,
   isChainOperatorRole,
   mergeScopedStoreAssignments,
   normalizeStoreNameKey,
@@ -107,7 +108,10 @@ import type {
   AppStateSnapshot,
   Assignment,
   AuditLogActionType,
+  AuditLogChangeItem,
   AuditLogEntry,
+  AuditLogModule,
+  AuditLogTargetType,
   BackupPayload,
   ConfirmationStatus,
   JoinRequestItem,
@@ -142,6 +146,7 @@ import type {
 import {
   buildReminderSchedulePayload,
   collectUpcoming24hPendingReminders,
+  confirmationLabel,
   enumerateDates,
   formatDateRunsSummary,
   formatDisplayDate,
@@ -154,12 +159,21 @@ import {
   resolveAssignmentsToRespond,
   resolveOpeningUpdatePlan,
   scopeSnapshotForRole,
+  sessionLabel,
 } from '../utils/scheduleUtils';
 import {
   evaluateCheckInTiming,
   evaluateCheckOutTiming,
   evaluateGpsRadius,
 } from '../utils/takeawayUtils';
+import {
+  computeFeedbackChanges,
+  computeKioskChanges,
+  computeOpeningChanges,
+  computeUnitChanges,
+  computeUserChanges,
+  createAuditChange,
+} from '../utils/auditUtils';
 import type { NotificationPopupItem } from '../components/NotificationPopupModal';
 import {
   getDeviceNotificationPrefs,
@@ -169,6 +183,43 @@ import {
 } from '../utils/notificationSound';
 
 const REMINDER_SIG_STORAGE_PREFIX = 'hcn_reminder_cloud_sig_v1_';
+
+function summarizeAssignmentsForAudit(
+  list: Array<{ userId: string; workDate: string; session: WorkSession }>,
+  staffLookup: Map<string, { internalName: string }>
+): string {
+  if (!list.length) return '(trống)';
+  const byUser = new Map<string, Map<string, WorkSession[]>>();
+  for (const item of list) {
+    let dateMap = byUser.get(item.userId);
+    if (!dateMap) {
+      dateMap = new Map<string, WorkSession[]>();
+      byUser.set(item.userId, dateMap);
+    }
+    const sessions = dateMap.get(item.workDate) || [];
+    sessions.push(item.session);
+    dateMap.set(item.workDate, sessions);
+  }
+  return Array.from(byUser.entries())
+    .sort((a, b) => {
+      const nameA = staffLookup.get(a[0])?.internalName || a[0];
+      const nameB = staffLookup.get(b[0])?.internalName || b[0];
+      return nameA.localeCompare(nameB, 'vi');
+    })
+    .map(([userId, dateMap]) => {
+      const name = staffLookup.get(userId)?.internalName || userId;
+      const dayEntries = Array.from(dateMap.entries())
+        .sort((x, y) => x[0].localeCompare(y[0]))
+        .map(([d, sess]) => {
+          const uniqueSess = Array.from(new Set(sess)).sort();
+          return uniqueSess.length === 1 && uniqueSess[0] === 'full_day'
+            ? formatDisplayDate(d)
+            : `${formatDisplayDate(d)} [${uniqueSess.map(sessionLabel).join('+')}]`;
+        });
+      return `${name}: ${dayEntries.join(', ')}`;
+    })
+    .join('; ');
+}
 
 async function commitInChunks(operations: Array<(batch: WriteBatch) => void>): Promise<void> {
   return commitBatchInChunks(() => writeBatch(db), operations);
@@ -228,7 +279,18 @@ export function useRealtimeSync() {
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [dayOffs, setDayOffs] = useState<StaffDayOff[]>([]);
   const [joinRequests, setJoinRequests] = useState<JoinRequestItem[]>([]);
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [serverAuditLogs, setServerAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [legacyAuditLogs, setLegacyAuditLogs] = useState<AuditLogEntry[]>([]);
+  const auditLogs = useMemo(() => {
+    const byId = new Map<string, AuditLogEntry>();
+    for (const item of legacyAuditLogs) {
+      byId.set(item.id, item);
+    }
+    for (const item of serverAuditLogs) {
+      byId.set(item.id, item);
+    }
+    return sortAuditLogsList(Array.from(byId.values()));
+  }, [serverAuditLogs, legacyAuditLogs]);
 
   const [stores, setStores] = useState<TakeawayStore[]>([]);
   const [storesLoaded, setStoresLoaded] = useState<boolean>(false);
@@ -236,6 +298,15 @@ export function useRealtimeSync() {
   const [kioskShifts, setKioskShifts] = useState<KioskShift[]>([]);
   const [kioskAttendances, setKioskAttendances] = useState<KioskAttendance[]>([]);
   const [kioskFeedbacks, setKioskFeedbacks] = useState<KioskFeedback[]>([]);
+
+  const storeNameMap = useMemo(
+    () => new Map(stores.map((s) => [s.id, s.code ? `${s.code} · ${s.name}` : s.name])),
+    [stores]
+  );
+  const kioskNameMap = useMemo(
+    () => new Map(takeawayKiosks.map((k) => [k.id, k.code ? `${k.code} · ${k.name}` : k.name])),
+    [takeawayKiosks]
+  );
 
   const [isBooting, setIsBooting] = useState<boolean>(true);
   const [wsConnected, setWsConnected] = useState<boolean>(false);
@@ -1168,7 +1239,8 @@ export function useRealtimeSync() {
         setNotifications([]);
         setDayOffs([]);
         setJoinRequests([]);
-        setAuditLogs([]);
+        setServerAuditLogs([]);
+        setLegacyAuditLogs([]);
         setStores([]);
         setStoresLoaded(false);
         setTakeawayKiosks([]);
@@ -2067,7 +2139,37 @@ export function useRealtimeSync() {
     void apiFetch('/api/reminders/hydrate', { method: 'POST' }).catch(() => {});
   }, [firebaseUser, authGateState, apiFetch]);
 
-  // Lazy-load staffPrivate & joinRequests (Admin only) and auditLogs (Admin sees all; scoped managers see own)
+  const canViewAnyAuditLogs = Boolean(
+    sessionCapabilities.canApproveGoogleLink ||
+      sessionCapabilities.canCreateStaff ||
+      sessionCapabilities.canScheduleOpenings ||
+      sessionCapabilities.canManageTakeawayChain ||
+      sessionCapabilities.canManageAssignedKiosks ||
+      sessionCapabilities.role === 'shop_manager'
+  );
+
+  // Preload scoped server-authoritative auditLogs for Admins and Managers across all workspaces
+  useEffect(() => {
+    if (!firebaseUser || authGateState !== 'ready' || !canViewAnyAuditLogs) {
+      setServerAuditLogs([]);
+      return;
+    }
+
+    let cancelled = false;
+    void apiFetch<{ logs?: AuditLogEntry[] }>('/api/audit/logs?limit=120')
+      .then((resp) => {
+        if (!cancelled && Array.isArray(resp?.logs)) {
+          setServerAuditLogs(sortAuditLogsList(resp.logs));
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [firebaseUser, authGateState, canViewAnyAuditLogs, apiFetch]);
+
+  // Lazy-load staffPrivate & joinRequests (Admin only) and legacy read-only Firestore audit history
   useEffect(() => {
     if (
       !firebaseUser ||
@@ -2077,7 +2179,7 @@ export function useRealtimeSync() {
     ) {
       setStaffPrivateMap({});
       setJoinRequests([]);
-      setAuditLogs([]);
+      setLegacyAuditLogs([]);
       return;
     }
 
@@ -2135,7 +2237,7 @@ export function useRealtimeSync() {
     const unsubAuditLogs = onSnapshot(
       auditQuery,
       (snap) => {
-        setAuditLogs(sortAuditLogsList(snap.docs.map(mapAuditLogDoc)));
+        setLegacyAuditLogs(sortAuditLogsList(snap.docs.map(mapAuditLogDoc)));
       },
       () => {
         // Keep Configuration tab resilient if index or rules lag transiently
@@ -2148,7 +2250,7 @@ export function useRealtimeSync() {
       unsubAuditLogs();
       setStaffPrivateMap({});
       setJoinRequests([]);
-      setAuditLogs([]);
+      setLegacyAuditLogs([]);
     };
   }, [
     firebaseUser,
@@ -2297,7 +2399,8 @@ export function useRealtimeSync() {
     setSessionCapabilities(DEFAULT_CAPABILITIES);
     setStaffPrivateMap({});
     setJoinRequests([]);
-    setAuditLogs([]);
+    setServerAuditLogs([]);
+    setLegacyAuditLogs([]);
     setStores([]);
     setStoresLoaded(false);
     setTakeawayKiosks([]);
@@ -2309,38 +2412,78 @@ export function useRealtimeSync() {
 
   const recordAuditLog = useCallback(
     async (input: {
+      module?: AuditLogModule;
       actionType: AuditLogActionType;
-      targetType: 'user' | 'unit' | 'google_request' | 'system';
+      targetType: AuditLogTargetType;
       targetId?: string;
       targetLabel?: string;
+      storeId?: string;
+      kioskId?: string;
+      openingId?: string;
+      changes?: AuditLogChangeItem[];
       summary: string;
     }) => {
       if (!firebaseUser || !currentUser) return;
-      const logId = `log_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
       const summary = clampString(input.summary, 400);
       if (!summary) return;
+      const resolvedModule = input.module || inferAuditModuleFromAction(input.actionType);
+      const cleanChanges = (input.changes || [])
+        .filter((c) => c && c.label && (c.before || c.after))
+        .slice(0, 15);
       try {
-        await setDoc(doc(db, 'auditLogs', logId), {
-          id: logId,
-          actorUid: firebaseUser.uid,
-          actorUserId: clampString(currentUser.id || '', 128),
-          actorName: clampString(
-            currentUser.internalName || firebaseUser.displayName || 'Quản trị',
-            120
-          ),
-          actorRole: normalizeUserRole(currentUser.role),
-          actionType: input.actionType,
-          targetType: input.targetType,
-          targetId: clampString(input.targetId || '', 128),
-          targetLabel: clampString(input.targetLabel || '', 200),
-          summary,
-          createdAt: serverTimestamp(),
+        const resp = await apiFetch<{ entry?: AuditLogEntry }>('/api/audit/log', {
+          method: 'POST',
+          body: JSON.stringify({
+            module: resolvedModule,
+            actionType: input.actionType,
+            targetType: input.targetType,
+            targetId: clampString(input.targetId || '', 128),
+            targetLabel: clampString(input.targetLabel || '', 200),
+            ...(input.storeId ? { storeId: clampString(input.storeId, 128) } : {}),
+            ...(input.kioskId ? { kioskId: clampString(input.kioskId, 128) } : {}),
+            ...(input.openingId ? { openingId: clampString(input.openingId, 128) } : {}),
+            ...(cleanChanges.length > 0 ? { changes: cleanChanges } : {}),
+            summary,
+          }),
         });
+        if (resp?.entry) {
+          setServerAuditLogs((prev) => sortAuditLogsList([resp.entry!, ...prev]));
+        }
       } catch {
-        // Never block primary admin/manager workflow if audit log write fails transiently
+        // Never block primary admin/manager/staff workflow if audit log write fails transiently
       }
     },
-    [firebaseUser, currentUser]
+    [firebaseUser, currentUser, apiFetch]
+  );
+
+  const fetchScopedAuditLogs = useCallback(
+    async (params?: {
+      module?: AuditLogModule;
+      targetType?: AuditLogTargetType;
+      openingId?: string;
+      kioskId?: string;
+      limit?: number;
+    }): Promise<AuditLogEntry[]> => {
+      if (!firebaseUser || authGateState !== 'ready' || !canViewAnyAuditLogs) return [];
+      const qs = new URLSearchParams();
+      if (params?.module) qs.set('module', params.module);
+      if (params?.targetType) qs.set('targetType', params.targetType);
+      if (params?.openingId) qs.set('openingId', params.openingId);
+      if (params?.kioskId) qs.set('kioskId', params.kioskId);
+      qs.set('limit', String(params?.limit ?? 120));
+      const resp = await apiFetch<{ logs?: AuditLogEntry[] }>(`/api/audit/logs?${qs.toString()}`);
+      const logs = Array.isArray(resp?.logs) ? resp.logs : [];
+      if (logs.length > 0) {
+        setServerAuditLogs((prev) => {
+          const byId = new Map<string, AuditLogEntry>();
+          for (const item of prev) byId.set(item.id, item);
+          for (const item of logs) byId.set(item.id, item);
+          return sortAuditLogsList(Array.from(byId.values()));
+        });
+      }
+      return logs;
+    },
+    [firebaseUser, authGateState, canViewAnyAuditLogs, apiFetch]
   );
 
   const updateSelfDefaultWorkspace = useCallback(
@@ -3206,6 +3349,34 @@ export function useRealtimeSync() {
           );
         }
 
+        const createChanges = [
+          createAuditChange('locationName', 'Điểm khai trương', '', locationName),
+          createAuditChange(
+            'dateRange',
+            'Thời gian',
+            '',
+            `${formatDisplayDate(startDate)} – ${formatDisplayDate(endDate)}`
+          ),
+          createAuditChange(
+            'assignments',
+            'Nhân sự phân công',
+            '',
+            summarizeAssignmentsForAudit(staffSchedule, staffLookup)
+          ),
+          notes ? createAuditChange('notes', 'Ghi chú cho nhân sự', '', notes) : null,
+        ].filter((c): c is AuditLogChangeItem => Boolean(c));
+
+        void recordAuditLog({
+          module: 'opening',
+          actionType: 'opening_create',
+          targetType: 'opening',
+          targetId: openingId,
+          openingId,
+          targetLabel: `${customerName} · ${locationName}`,
+          changes: createChanges,
+          summary: `Tạo lịch khai trương ${locationName} (${formatDisplayDate(startDate)}–${formatDisplayDate(endDate)}) · ${userDaysMap.size} nhân sự`,
+        });
+
         pushToast({
           title: 'Đã tạo lịch khai trương',
           message: 'Đã lưu lên đám mây & đồng bộ tới nhân sự được phân công.',
@@ -3222,6 +3393,7 @@ export function useRealtimeSync() {
       staffProfilesRaw,
       activeTeamUids,
       dispatchPush,
+      recordAuditLog,
       pushToast,
     ]
   );
@@ -3462,6 +3634,31 @@ export function useRealtimeSync() {
           dispatchPush([p.uid], p.title, p.message, id, p.requiresConfirmation);
         }
 
+        const openingChanges = computeOpeningChanges(existingOp, {
+          customerName,
+          locationName,
+          address,
+          startDate,
+          endDate,
+          notes,
+          assignmentSummaryBefore: summarizeAssignmentsForAudit(oldAssignments, staffLookup),
+          assignmentSummaryAfter: summarizeAssignmentsForAudit(plan.assignments, staffLookup),
+        });
+
+        void recordAuditLog({
+          module: 'opening',
+          actionType: 'opening_update',
+          targetType: 'opening',
+          targetId: id,
+          openingId: id,
+          targetLabel: `${customerName} · ${locationName}`,
+          changes: openingChanges,
+          summary:
+            openingChanges.length > 0
+              ? `Cập nhật lịch ${locationName}: thay đổi ${openingChanges.map((c) => c.label.toLowerCase()).join(', ')}`
+              : `Cập nhật thông tin lịch khai trương ${locationName}`,
+        });
+
         pushToast({
           title: 'Đã cập nhật lịch',
           message: 'Dữ liệu mới đã đồng bộ tức thì tới các thiết bị.',
@@ -3480,6 +3677,7 @@ export function useRealtimeSync() {
       staffProfilesRaw,
       activeTeamUids,
       dispatchPush,
+      recordAuditLog,
       pushToast,
     ]
   );
@@ -3538,6 +3736,18 @@ export function useRealtimeSync() {
           cancelMsg,
           id
         );
+        void recordAuditLog({
+          module: 'opening',
+          actionType: 'opening_cancel',
+          targetType: 'opening',
+          targetId: id,
+          openingId: id,
+          targetLabel: `${opening.customerName} · ${opening.locationName}`,
+          changes: [
+            createAuditChange('status', 'Trạng thái lịch', 'Đang hoạt động', 'Đã hủy')!,
+          ],
+          summary: `Hủy lịch khai trương ${opening.locationName} (${effectiveSummary})`,
+        });
         pushToast({
           title: 'Đã hủy lịch khai trương',
           message: 'Thông báo hủy đã được gửi tới nhân sự liên quan.',
@@ -3555,6 +3765,7 @@ export function useRealtimeSync() {
       assignments,
       staffProfilesRaw,
       dispatchPush,
+      recordAuditLog,
       pushToast,
     ]
   );
@@ -3609,6 +3820,18 @@ export function useRealtimeSync() {
 
         await commitInChunks(ops);
         dispatchPush(assignedUserIds, restoreTitle, restoreMsg, id);
+        void recordAuditLog({
+          module: 'opening',
+          actionType: 'opening_restore',
+          targetType: 'opening',
+          targetId: id,
+          openingId: id,
+          targetLabel: `${opening.customerName} · ${opening.locationName}`,
+          changes: [
+            createAuditChange('status', 'Trạng thái lịch', 'Đã hủy', 'Đang hoạt động')!,
+          ],
+          summary: `Khôi phục lịch khai trương ${opening.locationName} (${effectiveSummary})`,
+        });
         pushToast({
           title: 'Đã khôi phục lịch khai trương',
           message: 'Sự kiện đã hoạt động trở lại và thông báo tới nhân sự.',
@@ -3626,6 +3849,7 @@ export function useRealtimeSync() {
       assignments,
       staffProfilesRaw,
       dispatchPush,
+      recordAuditLog,
       pushToast,
     ]
   );
@@ -3636,6 +3860,7 @@ export function useRealtimeSync() {
         throw new Error('Tài khoản Quản lý của bạn chưa được cấp quyền tạo hoặc xếp lịch khai trương.');
       }
       assertValidId(id, 'ID sự kiện');
+      const existingOp = openings.find((o) => o.id === id);
       try {
         const [asgSnap, notifSnap] = await Promise.all([
           getDocs(query(collection(db, 'assignments'), where('openingId', '==', id))).catch(() => null),
@@ -3663,6 +3888,25 @@ export function useRealtimeSync() {
         ops.push((batch) => batch.delete(doc(db, 'openings', id)));
 
         await commitInChunks(ops);
+        void recordAuditLog({
+          module: 'opening',
+          actionType: 'opening_delete',
+          targetType: 'opening',
+          targetId: id,
+          openingId: id,
+          targetLabel: existingOp ? `${existingOp.customerName} · ${existingOp.locationName}` : id,
+          changes: existingOp
+            ? [
+                createAuditChange(
+                  'status',
+                  'Trạng thái lịch',
+                  existingOp.status === 'cancelled' ? 'Đã hủy' : 'Đang hoạt động',
+                  'Đã xóa vĩnh viễn'
+                )!,
+              ]
+            : undefined,
+          summary: `Xóa vĩnh viễn lịch khai trương ${existingOp ? `${existingOp.locationName} (${formatDisplayDate(existingOp.startDate)})` : id}`,
+        });
         pushToast({
           title: 'Đã xóa lịch khai trương',
           message: 'Sự kiện và các dữ liệu phân công, thông báo liên quan đã được xóa.',
@@ -3672,7 +3916,7 @@ export function useRealtimeSync() {
         handleFirestoreError(err, OperationType.DELETE, `openings/${id}`);
       }
     },
-    [assignments, sessionCapabilities.canScheduleOpenings, pushToast]
+    [openings, assignments, sessionCapabilities.canScheduleOpenings, recordAuditLog, pushToast]
   );
 
   const respondAssignment = useCallback(
@@ -3788,6 +4032,47 @@ export function useRealtimeSync() {
           `${currentUser.internalName} → ${statusLabel} tại ${opening.locationName}.`,
           openingId
         );
+
+        const prevStatusSummary = Array.from(
+          new Set(targets.map((a) => confirmationLabel(a.confirmationStatus)))
+        ).join(', ');
+        const nextStatusSummary = wasAlreadyConfirmed
+          ? 'Đã xác nhận (nắm lưu ý mới)'
+          : confirmationLabel(status);
+        const prevBusyNote = Array.from(
+          new Set(targets.map((a) => a.busyNote).filter(Boolean))
+        ).join('; ');
+        const respondChanges = [
+          createAuditChange(
+            'confirmationStatus',
+            `Trạng thái ca${scopeSuffix}`,
+            prevStatusSummary,
+            nextStatusSummary
+          ),
+          status === 'busy' || prevBusyNote
+            ? createAuditChange('busyNote', 'Lý do báo bận', prevBusyNote, cleanedBusyNote)
+            : null,
+          status === 'confirmed' && (isAckNoteOnly || hadPendingNoteUpdate)
+            ? createAuditChange(
+                'noteConfirmedRevision',
+                'Lưu ý địa điểm',
+                'Chưa xác nhận lưu ý mới',
+                `Đã xác nhận nắm lưu ý (lần ${openingNotesRevision})`
+              )
+            : null,
+        ].filter((c): c is AuditLogChangeItem => Boolean(c));
+
+        void recordAuditLog({
+          module: 'opening',
+          actionType: 'assignment_respond',
+          targetType: 'assignment',
+          targetId: targets[0]?.id || openingId,
+          openingId,
+          targetLabel: `${opening.customerName} · ${opening.locationName}`,
+          changes: respondChanges,
+          summary: `${currentUser.internalName} → ${statusLabel} tại ${opening.locationName}`,
+        });
+
         pushToast({
           title:
             status === 'confirmed'
@@ -3806,7 +4091,17 @@ export function useRealtimeSync() {
         handleFirestoreError(err, OperationType.UPDATE, `assignments/respond/${openingId}`);
       }
     },
-    [firebaseUser, currentUser, openings, assignments, notifications, staffProfilesRaw, dispatchPush, pushToast]
+    [
+      firebaseUser,
+      currentUser,
+      openings,
+      assignments,
+      notifications,
+      staffProfilesRaw,
+      dispatchPush,
+      recordAuditLog,
+      pushToast,
+    ]
   );
 
   const requestConfirmationReminder = useCallback(
@@ -3882,6 +4177,21 @@ export function useRealtimeSync() {
           for (const p of pushBatchTargets) {
             dispatchPush([p.uid], p.title, p.message, openingId, true);
           }
+          const targetNames = reminderTargets
+            .map((t) => staffLookup.get(t.uid)?.internalName || t.uid)
+            .join(', ');
+          void recordAuditLog({
+            module: 'opening',
+            actionType: 'opening_remind',
+            targetType: 'opening',
+            targetId: openingId,
+            openingId,
+            targetLabel: `${opening.customerName} · ${opening.locationName}`,
+            changes: [
+              createAuditChange('recipients', 'Nhân sự được nhắc', '', targetNames)!,
+            ],
+            summary: `Gửi nhắc xác nhận lịch ${opening.locationName} tới ${reminderTargets.length} nhân sự (${targetNames})`,
+          });
         }
         pushToast({
           title: 'Đã gửi nhắc xác nhận',
@@ -3903,6 +4213,7 @@ export function useRealtimeSync() {
       assignments,
       staffProfilesRaw,
       dispatchPush,
+      recordAuditLog,
       pushToast,
     ]
   );
@@ -4024,6 +4335,22 @@ export function useRealtimeSync() {
       pushFailedCount,
     };
 
+    for (const group of summary.openingGroups) {
+      const targetNames = group.recipients.map((r) => r.user.internalName).join(', ');
+      void recordAuditLog({
+        module: 'opening',
+        actionType: 'opening_remind',
+        targetType: 'opening',
+        targetId: group.opening.id,
+        openingId: group.opening.id,
+        targetLabel: `${group.opening.customerName} · ${group.opening.locationName}`,
+        changes: [
+          createAuditChange('recipients24h', 'Nhân sự nhắc lịch 24h', '', targetNames)!,
+        ],
+        summary: `Gửi nhắc lịch 24 giờ tới tại ${group.opening.locationName} cho ${group.recipients.length} nhân sự`,
+      });
+    }
+
     pushToast({
       title: 'Đã gửi nhắc lịch 24 giờ tới',
       message:
@@ -4042,6 +4369,7 @@ export function useRealtimeSync() {
     openings,
     assignments,
     apiFetch,
+    recordAuditLog,
     pushToast,
   ]);
 
@@ -4167,6 +4495,31 @@ export function useRealtimeSync() {
           plan.mergedDates.length > 0
             ? ` (Đã tự gộp buổi trùng trên ${plan.mergedDates.length} ngày)`
             : '';
+
+        const dayOffChanges = [
+          createAuditChange('dates', 'Ngày nghỉ', '', formatDateRunsSummary(dates, true)),
+          createAuditChange(
+            'sessions',
+            'Buổi nghỉ',
+            '',
+            normalizedSessions.map(sessionLabel).join(', ')
+          ),
+          reason ? createAuditChange('reason', 'Lý do', '', reason) : null,
+        ].filter((c): c is AuditLogChangeItem => Boolean(c));
+
+        void recordAuditLog({
+          module: 'opening',
+          actionType: 'dayoff_save',
+          targetType: 'dayoff',
+          targetId: targetUserId,
+          targetLabel: staffName,
+          changes: dayOffChanges,
+          summary:
+            targetUserId === currentUser.id
+              ? `Đăng ký ${dates.length} ngày nghỉ (${formatDateRunsSummary(dates, true)})`
+              : `Nhập lịch off (${dates.length} ngày: ${formatDateRunsSummary(dates, true)}) cho ${staffName}`,
+        });
+
         pushToast({
           title: 'Đã ghi nhận lịch off',
           message:
@@ -4185,6 +4538,7 @@ export function useRealtimeSync() {
       sessionCapabilities.canManageSchedule,
       dayOffs,
       staffProfilesRaw,
+      recordAuditLog,
       pushToast,
     ]
   );
@@ -4234,6 +4588,34 @@ export function useRealtimeSync() {
           ),
         ];
         await commitInChunks(ops);
+        const staffName =
+          staffProfilesRaw.find((u) => u.id === existing.userId)?.internalName || currentUser.internalName;
+        const dayOffUpdateChanges = [
+          createAuditChange(
+            'workDate',
+            'Ngày nghỉ',
+            formatDisplayDate(existing.workDate),
+            formatDisplayDate(plan.workDate)
+          ),
+          createAuditChange(
+            'session',
+            'Buổi nghỉ',
+            sessionLabel(existing.session),
+            sessionLabel(plan.session)
+          ),
+          createAuditChange('reason', 'Lý do', existing.reason, plan.reason),
+        ].filter((c): c is AuditLogChangeItem => Boolean(c));
+
+        void recordAuditLog({
+          module: 'opening',
+          actionType: 'dayoff_update',
+          targetType: 'dayoff',
+          targetId: existing.userId,
+          targetLabel: staffName,
+          changes: dayOffUpdateChanges,
+          summary: `Cập nhật lịch off của ${staffName} (${formatDisplayDate(plan.workDate)} · ${sessionLabel(plan.session)})`,
+        });
+
         pushToast({
           title: 'Đã cập nhật lịch off',
           message:
@@ -4246,7 +4628,15 @@ export function useRealtimeSync() {
         handleFirestoreError(err, OperationType.UPDATE, `staffDayOffs/${input.id}`);
       }
     },
-    [firebaseUser, currentUser, dayOffs, sessionCapabilities.canManageSchedule, staffProfilesRaw, pushToast]
+    [
+      firebaseUser,
+      currentUser,
+      dayOffs,
+      sessionCapabilities.canManageSchedule,
+      staffProfilesRaw,
+      recordAuditLog,
+      pushToast,
+    ]
   );
 
   const deleteDayOff = useCallback(
@@ -4259,6 +4649,29 @@ export function useRealtimeSync() {
       }
       try {
         await deleteDoc(doc(db, 'staffDayOffs', dayOffId));
+        const staffName = existing
+          ? staffProfilesRaw.find((u) => u.id === existing.userId)?.internalName || existing.userId
+          : dayOffId;
+        void recordAuditLog({
+          module: 'opening',
+          actionType: 'dayoff_delete',
+          targetType: 'dayoff',
+          targetId: existing?.userId || dayOffId,
+          targetLabel: staffName,
+          changes: existing
+            ? [
+                createAuditChange(
+                  'dayOff',
+                  'Lịch off',
+                  `${formatDisplayDate(existing.workDate)} · ${sessionLabel(existing.session)}`,
+                  'Đã xóa'
+                )!,
+              ]
+            : undefined,
+          summary: existing
+            ? `Xóa lịch off của ${staffName} (${formatDisplayDate(existing.workDate)} · ${sessionLabel(existing.session)})`
+            : `Xóa lịch off ${dayOffId}`,
+        });
         pushToast({
           title: 'Đã xóa lịch off',
           message: 'Ngày nghỉ đã được gỡ khỏi lịch trình.',
@@ -4268,7 +4681,15 @@ export function useRealtimeSync() {
         handleFirestoreError(err, OperationType.DELETE, `staffDayOffs/${dayOffId}`);
       }
     },
-    [firebaseUser, currentUser, dayOffs, sessionCapabilities.canManageSchedule, pushToast]
+    [
+      firebaseUser,
+      currentUser,
+      dayOffs,
+      sessionCapabilities.canManageSchedule,
+      staffProfilesRaw,
+      recordAuditLog,
+      pushToast,
+    ]
   );
 
   const createUser = useCallback(
@@ -4440,11 +4861,51 @@ export function useRealtimeSync() {
         }
 
         await batch.commit();
+        const createUserChanges = [
+          createAuditChange(
+            'role',
+            'Vai trò',
+            '',
+            computeUserChanges(
+              {
+                id,
+                internalName,
+                username,
+                role: 'staff',
+                phone: '',
+                department: '',
+                isActive: true,
+                createdAt: '',
+              },
+              { role: requestedRole },
+              storeNameMap,
+              kioskNameMap
+            )[0]?.after || requestedRole
+          ),
+          assignedStoreIds.length > 0
+            ? createAuditChange(
+                'assignedStoreIds',
+                'Cửa hàng phụ trách',
+                '',
+                assignedStoreIds.map((sid) => storeNameMap.get(sid) || sid).join(', ')
+              )
+            : null,
+          createAuditChange(
+            'allowedWorkspaces',
+            'Phân hệ truy cập',
+            '',
+            allowedWorkspaces.map((w) => (w === 'takeaway' ? 'Quầy Takeaway' : 'Khai Trương')).join(', ')
+          ),
+        ].filter((c): c is AuditLogChangeItem => Boolean(c));
+
         void recordAuditLog({
+          module: 'config',
           actionType: 'user_create',
           targetType: 'user',
           targetId: id,
+          storeId: storeId || undefined,
           targetLabel: `${internalName} (${username})`,
+          changes: createUserChanges,
           summary: `Khởi tạo hồ sơ ${internalName} (${username}) · phân hệ [${allowedWorkspaces.join(', ') || 'chưa cấp'}]`,
         });
         pushToast({
@@ -4532,10 +4993,18 @@ export function useRealtimeSync() {
               updatedAt: serverTimestamp(),
             });
             void recordAuditLog({
+              module: 'config',
               actionType: 'user_update',
               targetType: 'user',
               targetId: id,
+              storeId: existing.storeId || existing.assignedStoreIds?.[0] || undefined,
               targetLabel: `${existing.internalName} (${existing.username})`,
+              changes: computeUserChanges(
+                existing,
+                { canGoOpening: nextCanGoOpening },
+                storeNameMap,
+                kioskNameMap
+              ),
               summary: `Cập nhật quyền đi khai trương cho ${existing.internalName}: ${nextCanGoOpening ? 'Bật' : 'Tắt'}`,
             });
             pushToast({
@@ -4646,10 +5115,26 @@ export function useRealtimeSync() {
             await syncTeamUidsEverywhere().catch(() => {});
           }
           void recordAuditLog({
+            module: 'config',
             actionType: activeChanged ? 'user_lock_toggle' : 'user_update',
             targetType: 'user',
             targetId: id,
+            storeId: nextStoreId || undefined,
             targetLabel: `${internalName} (${username})`,
+            changes: computeUserChanges(
+              existing,
+              {
+                internalName,
+                username,
+                assignedStoreIds: nextAssignedStoreIds,
+                assignedKioskIds: nextAssignedKioskIds,
+                department: nextDepartment,
+                canGoOpening: nextCanGoOpening,
+                isActive: nextIsActive,
+              },
+              storeNameMap,
+              kioskNameMap
+            ),
             summary: activeChanged
               ? `${nextIsActive ? 'Mở khóa' : 'Khóa'} tài khoản nhân sự ${internalName}`
               : `Quản lý chuỗi cập nhật hồ sơ/cửa hàng cho ${internalName}`,
@@ -4759,10 +5244,24 @@ export function useRealtimeSync() {
           }
           await batch.commit();
           void recordAuditLog({
+            module: 'config',
             actionType: activeChanged ? 'user_lock_toggle' : 'user_update',
             targetType: 'user',
             targetId: id,
+            storeId: nextStoreId || undefined,
             targetLabel: `${internalName} (${username})`,
+            changes: computeUserChanges(
+              existing,
+              {
+                internalName,
+                username,
+                assignedStoreIds: nextAssignedStoreIds,
+                department: nextDepartment,
+                isActive: nextIsActive,
+              },
+              storeNameMap,
+              kioskNameMap
+            ),
             summary: activeChanged
               ? `${nextIsActive ? 'Mở khóa' : 'Khóa'} tài khoản nhân sự ${internalName}`
               : `Cập nhật thông tin cơ bản cho ${internalName}`,
@@ -5026,10 +5525,35 @@ export function useRealtimeSync() {
           await syncTeamUidsEverywhere().catch(() => {});
         }
         void recordAuditLog({
+          module: 'config',
           actionType: isActive !== existing.isActive ? 'user_lock_toggle' : 'user_update',
           targetType: 'user',
           targetId: id,
+          storeId: nextStoreId || undefined,
           targetLabel: `${internalName} (${username})`,
+          changes: computeUserChanges(
+            {
+              ...existing,
+              phone: existingPriv?.phone || '',
+              linkedEmail: existingPriv?.email || '',
+            },
+            {
+              internalName,
+              username,
+              role,
+              canScheduleOpenings: nextCanScheduleOpenings,
+              canGoOpening: nextCanGoOpening,
+              allowedWorkspaces: nextAllowedWorkspaces,
+              assignedStoreIds: nextAssignedStoreIds,
+              assignedKioskIds: nextAssignedKioskIds,
+              department,
+              phone,
+              isActive,
+              linkedEmail,
+            },
+            storeNameMap,
+            kioskNameMap
+          ),
           summary:
             isActive !== existing.isActive
               ? `${isActive ? 'Mở khóa' : 'Khóa'} tài khoản ${internalName}`
@@ -5055,6 +5579,8 @@ export function useRealtimeSync() {
       staffPrivateMap,
       stores,
       takeawayKiosks,
+      storeNameMap,
+      kioskNameMap,
       syncTeamUidsEverywhere,
       recordAuditLog,
       pushToast,
@@ -5237,10 +5763,15 @@ export function useRealtimeSync() {
         }
 
         void recordAuditLog({
+          module: 'config',
           actionType: 'google_approve',
           targetType: 'google_request',
           targetId: targetUid,
+          storeId: finalPrimaryStoreId || undefined,
           targetLabel: `${staff.internalName} (${cleanEmail})`,
+          changes: [
+            createAuditChange('linkedEmail', 'Email Google', staffPriv?.email || '', cleanEmail)!,
+          ],
           summary: `Duyệt liên kết Google ${cleanEmail} vào hồ sơ ${staff.internalName}`,
         });
 
@@ -5411,10 +5942,15 @@ export function useRealtimeSync() {
         await syncTeamUidsEverywhere(data.uid);
 
         void recordAuditLog({
+          module: 'config',
           actionType: 'google_approve',
           targetType: 'google_request',
           targetId: data.uid,
+          storeId: storeId || undefined,
           targetLabel: `${internalName} (${cleanEmail})`,
+          changes: [
+            createAuditChange('linkedEmail', 'Email Google', '', cleanEmail)!,
+          ],
           summary: `Tạo mới & duyệt tài khoản Google ${cleanEmail} cho ${internalName}`,
         });
 
@@ -5450,6 +5986,7 @@ export function useRealtimeSync() {
       try {
         await deleteDoc(doc(db, 'joinRequests', uid));
         void recordAuditLog({
+          module: 'config',
           actionType: 'google_dismiss',
           targetType: 'google_request',
           targetId: uid,
@@ -5506,10 +6043,20 @@ export function useRealtimeSync() {
         }
         await commitInChunks(ops);
         void recordAuditLog({
+          module: 'config',
           actionType: 'user_delete',
           targetType: 'user',
           targetId: id,
+          storeId: existing.storeId || existing.assignedStoreIds?.[0] || undefined,
           targetLabel: `${existing.internalName} (${existing.username})`,
+          changes: [
+            createAuditChange(
+              'account',
+              'Hồ sơ nhân sự',
+              `${existing.internalName} (${existing.username})`,
+              'Đã xóa'
+            )!,
+          ],
           summary: `Xóa hồ sơ nhân sự ${existing.internalName} (${existing.username})`,
         });
         pushToast({
@@ -5574,10 +6121,16 @@ export function useRealtimeSync() {
           updatedAt: serverTimestamp(),
         });
         void recordAuditLog({
+          module: 'config',
           actionType: 'unit_create',
           targetType: 'unit',
           targetId: storeId,
+          storeId,
           targetLabel: `${code} · ${name}`,
+          changes: [
+            createAuditChange('name', 'Tên đơn vị', '', `${code} · ${name}`)!,
+            createAuditChange('unitType', 'Loại đơn vị', '', unitTypeLabel(unitType))!,
+          ],
           summary: `Tạo đơn vị mới [${unitTypeLabel(unitType)}] ${code} — ${name}`,
         });
         pushToast({
@@ -5664,10 +6217,20 @@ export function useRealtimeSync() {
 
         await commitInChunks(ops);
         void recordAuditLog({
+          module: 'config',
           actionType: 'unit_update',
           targetType: 'unit',
           targetId: id,
+          storeId: id,
           targetLabel: `${code} · ${name}`,
+          changes: computeUnitChanges(existing, {
+            code,
+            name,
+            unitType,
+            address,
+            notes,
+            isActive: payload.isActive !== false,
+          }),
           summary: `Cập nhật đơn vị [${unitTypeLabel(unitType)}] ${name}`,
         });
         pushToast({
@@ -5712,10 +6275,20 @@ export function useRealtimeSync() {
           updatedAt: serverTimestamp(),
         });
         void recordAuditLog({
+          module: 'config',
           actionType: 'unit_toggle',
           targetType: 'unit',
           targetId: id,
+          storeId: id,
           targetLabel: existing ? `${existing.code} · ${existing.name}` : id,
+          changes: [
+            createAuditChange(
+              'isActive',
+              'Trạng thái đơn vị',
+              existing?.isActive ? 'Đang hoạt động' : 'Tạm ngưng',
+              isActive ? 'Đang hoạt động' : 'Tạm ngưng'
+            )!,
+          ],
           summary: `${isActive ? 'Kích hoạt' : 'Tạm ngưng'} đơn vị ${existing?.name || id}`,
         });
         pushToast({
@@ -5753,10 +6326,20 @@ export function useRealtimeSync() {
       try {
         await deleteDoc(doc(db, 'stores', id));
         void recordAuditLog({
+          module: 'config',
           actionType: 'unit_delete',
           targetType: 'unit',
           targetId: id,
+          storeId: id,
           targetLabel: existing ? `${existing.code} · ${existing.name}` : id,
+          changes: [
+            createAuditChange(
+              'unit',
+              'Đơn vị',
+              existing ? `${existing.code} · ${existing.name}` : id,
+              'Đã xóa'
+            )!,
+          ],
           summary: `Xóa đơn vị ${existing?.name || id}`,
         });
         pushToast({
@@ -5909,6 +6492,29 @@ export function useRealtimeSync() {
         if (sessionCapabilities.canManageUsers) {
           await syncTeamUidsEverywhere().catch(() => {});
         }
+        const kioskCreateChanges = [
+          storeId ? createAuditChange('storeId', 'Thuộc Cửa hàng', '', storeNameMap.get(storeId) || storeId) : null,
+          createAuditChange('address', 'Địa chỉ', '', address),
+          createAuditChange('radiusMeters', 'Bán kính GPS', '', `${radiusMeters}m`),
+          createAuditChange(
+            'shiftTemplates',
+            'Khung ca mẫu',
+            '',
+            shiftTemplates.map((t) => `${t.name} (${t.startTime}-${t.endTime})`).join(', ')
+          ),
+        ].filter((c): c is AuditLogChangeItem => Boolean(c));
+
+        void recordAuditLog({
+          module: 'takeaway',
+          actionType: 'kiosk_create',
+          targetType: 'kiosk',
+          targetId: kioskId,
+          kioskId,
+          storeId: storeId || undefined,
+          targetLabel: `${code} · ${name}`,
+          changes: kioskCreateChanges,
+          summary: `Tạo quầy Takeaway ${code} — ${name} (bán kính ${radiusMeters}m)`,
+        });
         pushToast({
           title: 'Đã tạo quầy takeaway mới',
           message: `${code} — ${name} đã sẵn sàng xếp ca & chấm công GPS.`,
@@ -5925,9 +6531,11 @@ export function useRealtimeSync() {
       sessionCapabilities.role,
       sessionCapabilities.assignedStoreIds,
       sessionCapabilities.canManageUsers,
+      storeNameMap,
       resolveKioskScopedManagerUids,
       resolveKioskScopedViewerUids,
       syncTeamUidsEverywhere,
+      recordAuditLog,
       pushToast,
     ]
   );
@@ -5993,6 +6601,36 @@ export function useRealtimeSync() {
         if (canEditStore && (existingKiosk?.storeId || '') !== nextStoreId && sessionCapabilities.canManageUsers) {
           await syncTeamUidsEverywhere().catch(() => {});
         }
+        const kioskChanges = existingKiosk
+          ? computeKioskChanges(
+              existingKiosk,
+              {
+                storeId: nextStoreId,
+                code,
+                name,
+                address,
+                radiusMeters,
+                checkInNotice,
+                shiftTemplates,
+                isActive: payload.isActive !== false,
+              },
+              storeNameMap
+            )
+          : [];
+        void recordAuditLog({
+          module: 'takeaway',
+          actionType: 'kiosk_update',
+          targetType: 'kiosk',
+          targetId: id,
+          kioskId: id,
+          storeId: nextStoreId || undefined,
+          targetLabel: `${code} · ${name}`,
+          changes: kioskChanges,
+          summary:
+            kioskChanges.length > 0
+              ? `Cập nhật quầy ${name}: thay đổi ${kioskChanges.map((c) => c.label.toLowerCase()).join(', ')}`
+              : `Cập nhật cấu hình quầy ${name} (bán kính ${radiusMeters}m)`,
+        });
         pushToast({
           title: 'Đã cập nhật quầy takeaway',
           message: `Cấu hình điểm bán ${name} (${radiusMeters}m) đã được lưu.`,
@@ -6011,9 +6649,11 @@ export function useRealtimeSync() {
       sessionCapabilities.canManageUsers,
       isAssignedStoreManagerForKiosk,
       takeawayKiosks,
+      storeNameMap,
       resolveKioskScopedManagerUids,
       resolveKioskScopedViewerUids,
       syncTeamUidsEverywhere,
+      recordAuditLog,
       pushToast,
     ]
   );
@@ -6026,10 +6666,29 @@ export function useRealtimeSync() {
       if (!isChainOp && !isAssignedStoreMgr) {
         throw new Error('Bạn không có quyền thay đổi trạng thái quầy này.');
       }
+      const existingKiosk = takeawayKiosks.find((k) => k.id === id);
       try {
         await updateDoc(doc(db, 'takeawayKiosks', id), {
           isActive,
           updatedAt: serverTimestamp(),
+        });
+        void recordAuditLog({
+          module: 'takeaway',
+          actionType: 'kiosk_toggle',
+          targetType: 'kiosk',
+          targetId: id,
+          kioskId: id,
+          storeId: existingKiosk?.storeId || undefined,
+          targetLabel: existingKiosk ? `${existingKiosk.code} · ${existingKiosk.name}` : id,
+          changes: [
+            createAuditChange(
+              'isActive',
+              'Trạng thái quầy',
+              existingKiosk?.isActive ? 'Đang hoạt động' : 'Tạm ngưng',
+              isActive ? 'Đang hoạt động' : 'Tạm ngưng'
+            )!,
+          ],
+          summary: `${isActive ? 'Mở hoạt động lại' : 'Tạm ngưng'} quầy ${existingKiosk?.name || id}`,
         });
         pushToast({
           title: isActive ? 'Đã mở hoạt động quầy' : 'Đã tạm ngưng quầy',
@@ -6043,6 +6702,8 @@ export function useRealtimeSync() {
     [
       sessionCapabilities.canManageTakeawayChain,
       isAssignedStoreManagerForKiosk,
+      takeawayKiosks,
+      recordAuditLog,
       pushToast,
     ]
   );
@@ -6157,14 +6818,39 @@ export function useRealtimeSync() {
         pushPayloads.push({ userId: recipientId, title, body });
       }
 
+      const createdShiftsCount = ops.length - userDatesNotif.size;
+      const assignedStaffNames = Array.from(userDatesNotif.keys())
+        .map((uid) => staffLookup.get(uid)?.internalName || uid)
+        .join(', ');
+
       try {
         await commitInChunks(ops);
         for (const p of pushPayloads) {
           dispatchPush([p.userId], p.title, p.body, undefined, false, kiosk.id);
         }
+        void recordAuditLog({
+          module: 'takeaway',
+          actionType: 'kiosk_shift_create',
+          targetType: 'kiosk_shift',
+          targetId: kiosk.id,
+          kioskId: kiosk.id,
+          storeId: kiosk.storeId || undefined,
+          targetLabel: `${kiosk.code} · ${kiosk.name}`,
+          changes: [
+            createAuditChange(
+              'shift',
+              'Ca làm việc',
+              '',
+              `${template.name} (${template.startTime}–${template.endTime})`
+            )!,
+            createAuditChange('staff', 'Nhân sự', '', assignedStaffNames)!,
+            createAuditChange('dates', 'Ngày xếp ca', '', formatDateRunsSummary(workDates, true))!,
+          ],
+          summary: `Xếp ${createdShiftsCount} ${template.name} (${template.startTime}–${template.endTime}) tại ${kiosk.name} cho ${assignedStaffNames}`,
+        });
         pushToast({
           title: 'Đã xếp ca quầy takeaway',
-          message: `Đã phân công ${ops.length - userDatesNotif.size} ca làm tại ${kiosk.name}.`,
+          message: `Đã phân công ${createdShiftsCount} ca làm tại ${kiosk.name}.`,
           tone: 'success',
         });
       } catch (err) {
@@ -6181,6 +6867,7 @@ export function useRealtimeSync() {
       kioskShifts,
       resolveKioskScopedManagerUids,
       dispatchPush,
+      recordAuditLog,
       pushToast,
     ]
   );
@@ -6195,8 +6882,29 @@ export function useRealtimeSync() {
       if (!isChainOp && !isAssignedStoreMgr) {
         throw new Error('Bạn không có quyền xóa ca tại quầy này.');
       }
+      const kiosk = takeawayKiosks.find((k) => k.id === existing.kioskId);
+      const staffName =
+        staffProfilesRaw.find((u) => u.id === existing.userId)?.internalName || existing.userId;
       try {
         await deleteDoc(doc(db, 'kioskShifts', shiftId));
+        void recordAuditLog({
+          module: 'takeaway',
+          actionType: 'kiosk_shift_delete',
+          targetType: 'kiosk_shift',
+          targetId: shiftId,
+          kioskId: existing.kioskId,
+          storeId: kiosk?.storeId || undefined,
+          targetLabel: kiosk ? `${kiosk.code} · ${kiosk.name}` : existing.kioskId,
+          changes: [
+            createAuditChange(
+              'shift',
+              'Ca làm việc',
+              `${staffName} · ${existing.shiftName} (${formatDisplayDate(existing.workDate)})`,
+              'Đã hủy ca'
+            )!,
+          ],
+          summary: `Hủy ca ${existing.shiftName} ngày ${formatDisplayDate(existing.workDate)} của ${staffName} tại ${kiosk?.name || existing.kioskId}`,
+        });
         pushToast({
           title: 'Đã xóa ca làm',
           message: `${existing.shiftName} ngày ${formatDisplayDate(existing.workDate)} đã được gỡ khỏi lịch.`,
@@ -6208,8 +6916,11 @@ export function useRealtimeSync() {
     },
     [
       kioskShifts,
+      takeawayKiosks,
+      staffProfilesRaw,
       sessionCapabilities.canManageTakeawayChain,
       isAssignedStoreManagerForKiosk,
+      recordAuditLog,
       pushToast,
     ]
   );
@@ -6297,6 +7008,24 @@ export function useRealtimeSync() {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        void recordAuditLog({
+          module: 'takeaway',
+          actionType: 'kiosk_checkin',
+          targetType: 'attendance',
+          targetId: attendanceId,
+          kioskId: kiosk.id,
+          storeId: kiosk.storeId || undefined,
+          targetLabel: `${kiosk.code} · ${kiosk.name}`,
+          changes: [
+            createAuditChange(
+              'checkInStatus',
+              'Chấm công vào ca',
+              'Chưa check-in',
+              `${timing.label}${boundedDistance !== null ? ` · Cách quầy ${boundedDistance}m` : ''}${gpsEval.gpsWarning ? ' (cảnh báo GPS)' : ''}`
+            )!,
+          ],
+          summary: `${currentUser.internalName} check-in ${shift.shiftName} (${formatDisplayDate(shift.workDate)}) tại ${kiosk.name} · ${timing.label}`,
+        });
         pushToast({
           title: gpsEval.gpsWarning ? 'Check-in thành công (có cảnh báo GPS)' : 'Check-in thành công',
           message: `${kiosk.name} · ${timing.label}${
@@ -6315,6 +7044,7 @@ export function useRealtimeSync() {
       kioskAttendances,
       takeawayKiosks,
       resolveKioskScopedManagerUids,
+      recordAuditLog,
       pushToast,
     ]
   );
@@ -6368,6 +7098,24 @@ export function useRealtimeSync() {
           checkOutNote: clampString(input.note || '', 300),
           updatedAt: serverTimestamp(),
         });
+        void recordAuditLog({
+          module: 'takeaway',
+          actionType: 'kiosk_checkout',
+          targetType: 'attendance',
+          targetId: att.id,
+          kioskId: kiosk.id,
+          storeId: kiosk.storeId || undefined,
+          targetLabel: `${kiosk.code} · ${kiosk.name}`,
+          changes: [
+            createAuditChange(
+              'checkOutStatus',
+              'Chấm công ra ca',
+              'Đang trong ca',
+              `${timing.label}${boundedDistance !== null ? ` · Cách quầy ${boundedDistance}m` : ''}${gpsEval.gpsWarning ? ' (cảnh báo GPS)' : ''}`
+            )!,
+          ],
+          summary: `${currentUser.internalName} check-out ${att.shiftName} (${formatDisplayDate(att.workDate)}) tại ${kiosk.name} · ${timing.label}`,
+        });
         pushToast({
           title: gpsEval.gpsWarning ? 'Check-out thành công (cảnh báo GPS)' : 'Check-out thành công',
           message: `${kiosk.name} · ${timing.label}${
@@ -6379,7 +7127,7 @@ export function useRealtimeSync() {
         handleFirestoreError(err, OperationType.UPDATE, `kioskAttendances/${att.id}`);
       }
     },
-    [firebaseUser, currentUser, kioskAttendances, takeawayKiosks, pushToast]
+    [firebaseUser, currentUser, kioskAttendances, takeawayKiosks, recordAuditLog, pushToast]
   );
 
   const createKioskFeedback = useCallback(
@@ -6471,6 +7219,20 @@ export function useRealtimeSync() {
           false,
           kiosk.id
         );
+        void recordAuditLog({
+          module: 'takeaway',
+          actionType: 'feedback_create',
+          targetType: 'feedback',
+          targetId: feedbackId,
+          kioskId: kiosk.id,
+          storeId: kiosk.storeId || undefined,
+          targetLabel: `${kiosk.code} · ${kiosk.name}`,
+          changes: [
+            createAuditChange('title', 'Tiêu đề phản hồi', '', title)!,
+            createAuditChange('status', 'Trạng thái', '', 'Mới tiếp nhận')!,
+          ],
+          summary: `Gửi phản hồi tại ${kiosk.name}: ${title}`,
+        });
         pushToast({
           title: 'Đã gửi phản hồi điểm bán',
           message: `Phản hồi tại ${kiosk.name} đã được chuyển tới quản lý phụ trách.`,
@@ -6487,6 +7249,7 @@ export function useRealtimeSync() {
       staffProfilesRaw,
       resolveKioskScopedManagerUids,
       dispatchPush,
+      recordAuditLog,
       pushToast,
     ]
   );
@@ -6507,13 +7270,26 @@ export function useRealtimeSync() {
       const nextStatus: KioskFeedbackStatus = VALID_FEEDBACK_STATUSES.includes(input.status)
         ? input.status
         : existing.status;
+      const cleanNote = clampString(input.resolutionNote, 1000);
+      const kiosk = takeawayKiosks.find((k) => k.id === existing.kioskId);
 
       try {
         await updateDoc(doc(db, 'kioskFeedbacks', existing.id), {
           status: nextStatus,
-          resolutionNote: clampString(input.resolutionNote, 1000),
+          resolutionNote: cleanNote,
           resolvedByUserId: currentUser.id,
           updatedAt: serverTimestamp(),
+        });
+        void recordAuditLog({
+          module: 'takeaway',
+          actionType: 'feedback_update',
+          targetType: 'feedback',
+          targetId: existing.id,
+          kioskId: existing.kioskId,
+          storeId: kiosk?.storeId || undefined,
+          targetLabel: kiosk ? `${kiosk.code} · ${kiosk.name} · ${existing.title}` : existing.title,
+          changes: computeFeedbackChanges(existing, nextStatus, cleanNote),
+          summary: `Cập nhật xử lý phản hồi "${existing.title}" tại ${kiosk?.name || existing.kioskId}`,
         });
         pushToast({
           title: 'Đã cập nhật trạng thái phản hồi',
@@ -6528,8 +7304,10 @@ export function useRealtimeSync() {
       firebaseUser,
       currentUser,
       kioskFeedbacks,
+      takeawayKiosks,
       sessionCapabilities.canManageTakeawayChain,
       isAssignedStoreManagerForKiosk,
+      recordAuditLog,
       pushToast,
     ]
   );
@@ -6980,6 +7758,7 @@ export function useRealtimeSync() {
         }
 
         void recordAuditLog({
+          module: 'config',
           actionType: 'system_import',
           targetType: 'system',
           targetId: 'backup_json',
@@ -7018,6 +7797,7 @@ export function useRealtimeSync() {
     async (extraUid?: string) => {
       await syncTeamUidsEverywhere(extraUid);
       void recordAuditLog({
+        module: 'config',
         actionType: 'system_sync',
         targetType: 'system',
         targetId: 'team_access',
@@ -7038,6 +7818,7 @@ export function useRealtimeSync() {
     joinRequestStatus,
     joinRequests,
     auditLogs,
+    fetchScopedAuditLogs,
     currentUser,
     snapshot,
     stores,

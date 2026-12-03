@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   CalendarPlus,
@@ -6,14 +6,20 @@ import {
   ChevronRight,
   Clock,
   Edit3,
+  History,
   MapPin,
   Plus,
   Power,
+  RefreshCw,
+  Search,
   Store,
   Trash2,
+  X,
 } from 'lucide-react';
 import type {
   Assignment,
+  AuditLogEntry,
+  AuditLogTargetType,
   KioskShift,
   KioskShiftPayloadInput,
   OpeningEvent,
@@ -46,7 +52,11 @@ import {
   filterScopedKiosks,
   groupKiosksByStore,
 } from '../utils/takeawayUtils';
+import { sortAuditLogsList } from '../lib/firestoreSyncMappers';
 import { unitTypeLabel } from '../lib/firestoreValidation';
+import { auditActionLabel } from '../utils/auditUtils';
+import { AuditHistoryTimeline } from './AuditHistoryTimeline';
+import { ClearableInput } from './ClearableFields';
 import { KioskFormDrawer } from './KioskFormDrawer';
 import { KioskShiftFormModal } from './KioskShiftFormModal';
 import { StoreConfigModal } from './StoreConfigModal';
@@ -60,6 +70,8 @@ interface TakeawayKiosksViewProps {
   openings: OpeningEvent[];
   assignments: Assignment[];
   dayOffs: StaffDayOff[];
+  auditLogs?: AuditLogEntry[];
+  onLoadKioskHistory?: (kioskId?: string) => Promise<AuditLogEntry[]>;
   apiFetch: <T = unknown>(url: string, options?: RequestInit) => Promise<T>;
   onCreateKiosk: (payload: TakeawayKioskPayloadInput) => Promise<void>;
   onUpdateKiosk: (id: string, payload: TakeawayKioskPayloadInput) => Promise<void>;
@@ -81,6 +93,8 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
   openings,
   assignments,
   dayOffs,
+  auditLogs = [],
+  onLoadKioskHistory,
   apiFetch,
   onCreateKiosk,
   onUpdateKiosk,
@@ -102,6 +116,12 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
   const [shiftModalKioskId, setShiftModalKioskId] = useState<string | null>(null);
   const [deletingShiftId, setDeletingShiftId] = useState<string | null>(null);
   const [togglingKioskId, setTogglingKioskId] = useState<string | null>(null);
+  const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
+  const [historyKioskFilter, setHistoryKioskFilter] = useState<string>('all');
+  const [historyTargetFilter, setHistoryTargetFilter] = useState<'all' | AuditLogTargetType>('all');
+  const [historySearch, setHistorySearch] = useState('');
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [fetchedHistoryLogs, setFetchedHistoryLogs] = useState<AuditLogEntry[]>([]);
 
   const userMap = useMemo(() => new Map(users.map((u) => [u.id, u])), [users]);
   const storeMap = useMemo(() => new Map(stores.map((s) => [s.id, s])), [stores]);
@@ -181,6 +201,101 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
     return map;
   }, [weeklyShifts]);
 
+  const canViewKioskHistory = Boolean(
+    sessionCapabilities.canManageTakeawayChain ||
+      sessionCapabilities.canManageAssignedKiosks ||
+      sessionCapabilities.role === 'chain_manager' ||
+      sessionCapabilities.role === 'store_manager'
+  );
+
+  const scopedKioskIdSet = useMemo(() => new Set(scopedKiosks.map((k) => k.id)), [scopedKiosks]);
+
+  useEffect(() => {
+    if (!historyDrawerOpen || !canViewKioskHistory || !onLoadKioskHistory) return;
+    let cancelled = false;
+    setHistoryLoading(true);
+    void onLoadKioskHistory(historyKioskFilter !== 'all' ? historyKioskFilter : undefined)
+      .then((logs) => {
+        if (!cancelled) {
+          setFetchedHistoryLogs(Array.isArray(logs) ? logs : []);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setHistoryLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [historyDrawerOpen, historyKioskFilter, canViewKioskHistory, onLoadKioskHistory]);
+
+  const filteredTakeawayHistoryLogs = useMemo(() => {
+    if (!historyDrawerOpen || !canViewKioskHistory) return [];
+    const byId = new Map<string, AuditLogEntry>();
+    for (const item of fetchedHistoryLogs) {
+      if (item.module === 'takeaway') byId.set(item.id, item);
+    }
+    for (const item of auditLogs) {
+      if (item.module === 'takeaway') byId.set(item.id, item);
+    }
+    const q = historySearch.trim().toLowerCase();
+    return sortAuditLogsList(Array.from(byId.values())).filter((entry) => {
+      const entryKioskId = entry.kioskId || (entry.targetType === 'kiosk' ? entry.targetId : '');
+      if (historyKioskFilter !== 'all') {
+        if (entryKioskId !== historyKioskFilter) return false;
+      } else if (!sessionCapabilities.canManageTakeawayChain && entryKioskId) {
+        if (!scopedKioskIdSet.has(entryKioskId)) return false;
+      }
+      if (historyTargetFilter !== 'all' && entry.targetType !== historyTargetFilter) {
+        return false;
+      }
+      if (!q) return true;
+      const changesMatch = (entry.changes || []).some(
+        (c) =>
+          c.label.toLowerCase().includes(q) ||
+          c.before.toLowerCase().includes(q) ||
+          c.after.toLowerCase().includes(q)
+      );
+      return (
+        entry.actorName.toLowerCase().includes(q) ||
+        entry.targetLabel.toLowerCase().includes(q) ||
+        entry.summary.toLowerCase().includes(q) ||
+        auditActionLabel(entry.actionType).toLowerCase().includes(q) ||
+        changesMatch
+      );
+    });
+  }, [
+    historyDrawerOpen,
+    canViewKioskHistory,
+    fetchedHistoryLogs,
+    auditLogs,
+    historyKioskFilter,
+    historyTargetFilter,
+    historySearch,
+    sessionCapabilities.canManageTakeawayChain,
+    scopedKioskIdSet,
+  ]);
+
+  function openKioskHistoryDrawer(kioskId: string | 'all') {
+    setHistoryKioskFilter(kioskId);
+    setHistoryTargetFilter('all');
+    setHistorySearch('');
+    setHistoryDrawerOpen(true);
+  }
+
+  async function handleRefreshKioskHistory() {
+    if (!onLoadKioskHistory || historyLoading) return;
+    setHistoryLoading(true);
+    try {
+      const logs = await onLoadKioskHistory(
+        historyKioskFilter !== 'all' ? historyKioskFilter : undefined
+      );
+      setFetchedHistoryLogs(Array.isArray(logs) ? logs : []);
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
+
   async function handleSaveKiosk(payload: TakeawayKioskPayloadInput, editingId?: string) {
     if (editingId) {
       await onUpdateKiosk(editingId, payload);
@@ -221,6 +336,17 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {canViewKioskHistory && (
+            <button
+              type="button"
+              onClick={() => openKioskHistoryDrawer('all')}
+              className="min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+            >
+              <History className="w-4 h-4 text-orange-600" />
+              <span>Lịch sử quầy / ca</span>
+            </button>
+          )}
+
           {sessionCapabilities.canManageTakeawayChain && onCreateStore && (
             <button
               type="button"
@@ -395,6 +521,15 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
 
                   {canManageThis && (
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openKioskHistoryDrawer(k.id)}
+                        className="h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
+                      >
+                        <History className="w-3.5 h-3.5 text-orange-600" />
+                        <span>Lịch sử</span>
+                      </button>
+
                       <button
                         type="button"
                         onClick={() => {
@@ -642,6 +777,118 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
           onToggleStoreActive={onToggleStoreActive}
           onDeleteStore={onDeleteStore}
         />
+      )}
+
+      {historyDrawerOpen && canViewKioskHistory && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-zinc-950/60 backdrop-blur-[2px]">
+          <div className="w-full max-w-xl bg-white dark:bg-zinc-900 h-[100dvh] flex flex-col border-l border-zinc-200 dark:border-zinc-800 shadow-xl">
+            <div className="bg-zinc-950 dark:bg-[#232427] text-white border-b border-zinc-800 pt-safe shrink-0">
+              <div className="px-4 sm:px-5 py-3.5 flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-orange-400">
+                    Quầy Takeaway · Lưu vết thao tác
+                  </div>
+                  <h3 className="text-base font-bold text-white truncate mt-0.5">
+                    {historyKioskFilter === 'all'
+                      ? 'Lịch sử thao tác Quầy & Ca'
+                      : (() => {
+                          const targetK = scopedKiosks.find((x) => x.id === historyKioskFilter);
+                          return targetK ? `${targetK.code} · ${targetK.name}` : 'Lịch sử quầy Takeaway';
+                        })()}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setHistoryDrawerOpen(false)}
+                  aria-label="Đóng lịch sử quầy"
+                  className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-xl hover:bg-zinc-900 active:bg-zinc-800 flex items-center justify-center text-zinc-400 hover:text-white shrink-0 cursor-pointer touch-manipulation"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 border-b border-zinc-200 dark:border-zinc-800 space-y-2.5 bg-zinc-50/70 dark:bg-zinc-950/60 shrink-0">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <select
+                  value={historyKioskFilter}
+                  onChange={(e) => setHistoryKioskFilter(e.target.value)}
+                  aria-label="Chọn quầy xem lịch sử"
+                  className="h-10 px-3 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs font-medium text-zinc-800 dark:text-zinc-100"
+                >
+                  <option value="all">Tất cả quầy trong phạm vi ({scopedKiosks.length})</option>
+                  {scopedKiosks.map((k) => (
+                    <option key={k.id} value={k.id}>
+                      {k.code} · {k.name}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={historyTargetFilter}
+                  onChange={(e) =>
+                    setHistoryTargetFilter(e.target.value as 'all' | AuditLogTargetType)
+                  }
+                  aria-label="Lọc loại thao tác quầy"
+                  className="h-10 px-3 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs font-medium text-zinc-800 dark:text-zinc-100"
+                >
+                  <option value="all">Mọi hoạt động Takeaway</option>
+                  <option value="kiosk">Cấu hình Quầy Takeaway</option>
+                  <option value="kiosk_shift">Xếp & Hủy ca Takeaway</option>
+                  <option value="attendance">Chấm công GPS</option>
+                  <option value="feedback">Phản hồi điểm bán</option>
+                </select>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <ClearableInput
+                    type="text"
+                    value={historySearch}
+                    onChange={(e) => setHistorySearch(e.target.value)}
+                    onClear={() => setHistorySearch('')}
+                    clearButtonLabel="Xóa tìm kiếm lịch sử quầy"
+                    placeholder="Tìm người thao tác, ca làm, phản hồi..."
+                    className="w-full h-10 pl-8 pr-8 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
+                  />
+                </div>
+                {onLoadKioskHistory && (
+                  <button
+                    type="button"
+                    disabled={historyLoading}
+                    onClick={() => void handleRefreshKioskHistory()}
+                    className="h-10 px-3 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 disabled:opacity-60 text-xs font-medium text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${historyLoading ? 'animate-spin' : ''}`} />
+                    <span>Làm mới</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto">
+              <AuditHistoryTimeline
+                logs={filteredTakeawayHistoryLogs}
+                loading={historyLoading}
+                showModuleLabel={false}
+                maxHeightClass="max-h-none"
+                emptyTitle="Chưa có lịch sử thao tác Takeaway nào"
+                emptyDescription="Mọi thay đổi cấu hình quầy, xếp/hủy ca, chấm công GPS và phản hồi điểm bán sẽ được lưu vết tại đây."
+                hasActiveFilters={
+                  historyKioskFilter !== 'all' ||
+                  historyTargetFilter !== 'all' ||
+                  historySearch.trim().length > 0
+                }
+                onResetFilters={() => {
+                  setHistoryKioskFilter('all');
+                  setHistoryTargetFilter('all');
+                  setHistorySearch('');
+                }}
+              />
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

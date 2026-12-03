@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "3.6.1",
+  "version": "3.8.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -11,6 +11,8 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
+    "test:rules": "firebase emulators:exec --only firestore \"tsx scripts/run-firestore-rules-tests.ts\"",
+    "vapid:rotate": "tsx scripts/rotate-vapid.ts",
     "version:check": "tsx scripts/version-sync.ts --dry-run",
     "version:auto": "tsx scripts/version-sync.ts",
     "version:bump": "tsx scripts/version-sync.ts",
@@ -50,6 +52,7 @@
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
@@ -60,5 +63,9 @@
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "vite-plugin-pwa": "^2.0.0"
+  },
+  "overrides": {
+    "@grpc/grpc-js": "^1.14.7",
+    "websocket-driver": ">=0.8.3"
   }
 }

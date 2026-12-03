@@ -61,6 +61,7 @@ import {
   clampString,
   defaultCanScheduleOpeningsForRole,
   hasGlobalTakeawayAccessRole,
+  inferAuditModuleFromAction,
   isChainOperatorRole,
   mergeScopedStoreAssignments,
   normalizeUnitType,
@@ -94,6 +95,29 @@ import {
   urlBase64ToUint8Array,
 } from '../src/lib/pushDevice.ts';
 import { normalizeVapidSubject } from '../src/server/pushConfig.ts';
+import {
+  buildContentSecurityPolicy,
+  canActorRecordAuditAction,
+  canCallerViewAuditEntry,
+  canCallerViewAuditLogs,
+  filterScopedPushRecipients,
+  isBootstrapAdminEmailMatch,
+  resolveAuditModuleSafe,
+  shouldApplyHsts,
+  type StaffDispatchProfile,
+  validateAuditLogPayload,
+} from '../src/server/securityHardening.ts';
+import {
+  auditActionLabel,
+  auditModuleLabel,
+  auditTargetTypeLabel,
+  computeFeedbackChanges,
+  computeKioskChanges,
+  computeOpeningChanges,
+  computeUnitChanges,
+  computeUserChanges,
+  createAuditChange,
+} from '../src/utils/auditUtils.ts';
 import {
   APP_RELEASE_STAGE,
   APP_VERSION_DISPLAY_TAG,
@@ -200,6 +224,7 @@ import {
 } from '../src/lib/authHelpers.ts';
 import type {
   Assignment,
+  KioskFeedback,
   KioskShift,
   OpeningEvent,
   StaffDayOff,
@@ -1377,14 +1402,14 @@ test('Day-off reason limit & push dispatch hardening: enforces 300-char alignmen
 
   const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
   assert.equal(
-    serverSrc.includes('filterManagerOrAdminStaffIds'),
+    serverSrc.includes('filterScopedPushRecipients') && serverSrc.includes('fetchStaffDispatchProfiles'),
     true,
-    'server.ts must validate target staff roles when a non-manager calls /api/push/dispatch'
+    'server.ts must enforce server-side store/kiosk/role scope on /api/push/dispatch'
   );
   assert.equal(
     serverSrc.includes("res.status(403)"),
     true,
-    'server.ts must reject disallowed staff-to-staff /api/push/dispatch requests with 403'
+    'server.ts must reject disallowed /api/push/dispatch requests with 403'
   );
 });
 
@@ -4282,7 +4307,11 @@ test('Automated Version Assessment, Changelog/Fallback Sync & Live Server Versio
 
   assert.equal(fs.existsSync(path.resolve(process.cwd(), 'scripts/version-sync.ts')), true);
   const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
-  assert.equal(serverSrc.includes("version: readServerAppVersion()"), true);
+  assert.equal(
+    serverSrc.includes('const SERVER_APP_VERSION = readServerAppVersion()') &&
+      serverSrc.includes('version: SERVER_APP_VERSION'),
+    true
+  );
   assert.equal(serverSrc.includes('FALLBACK_APP_VERSION'), true);
 });
 
@@ -4597,16 +4626,7 @@ test('Firebase Auth Hardening: ID token verification, error mapping, 401 refresh
   assert.equal(forbiddenResp.status, 403);
   assert.equal(forbiddenCalls, 1);
 
-  // 4. Installed Firebase agent skills & code wiring verification
-  assert.equal(
-    fs.existsSync(path.resolve(process.cwd(), '.agents/skills/firebase-auth-basics/SKILL.md')),
-    true
-  );
-  assert.equal(
-    fs.existsSync(path.resolve(process.cwd(), '.agents/skills/firebase-security-rules-auditor/SKILL.md')),
-    true
-  );
-
+  // 4. Server & client Firebase Auth hardening code wiring verification
   const serverAuthSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/server/firebaseAuth.ts'), 'utf8');
   assert.equal(serverAuthSrc.includes("from 'firebase-admin/app'"), true);
   assert.equal(serverAuthSrc.includes("from 'firebase-admin/auth'"), true);
@@ -4971,5 +4991,629 @@ test('Unit code sorting, Vietnamese role+name sorting, mobile toolbar layout & b
   assert.equal(cssSrc.includes('@keyframes hcn-halo-breathe'), true);
   assert.equal(cssSrc.includes('@keyframes hcn-halo-ring'), true);
 });
+
+test('Security Hardening Rollup (8-Item Fix): VAPID/gitignore, scoped push dispatch, Firestore rules runner, CSP/HSTS, server audit logs, overrides, repo cleanup & no hardcoded server email', () => {
+  // 1. .gitignore excludes data/ & sqlite files; legacy AI directories & screenshots cleaned while Logo preserved
+  const gitignoreSrc = fs.readFileSync(path.resolve(process.cwd(), '.gitignore'), 'utf8');
+  assert.equal(gitignoreSrc.includes('data/'), true);
+  assert.equal(gitignoreSrc.includes('*.db'), true);
+
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), '.agents')), false);
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'agent')), false);
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'skills-lock.json')), false);
+  assert.equal(
+    fs.existsSync(path.resolve(process.cwd(), 'public/assets/aistudio/Logo_HCN_Coffee_94717708.png')),
+    true
+  );
+  const aistudioAssets = fs.readdirSync(path.resolve(process.cwd(), 'public/assets/aistudio'));
+  assert.equal(
+    aistudioAssets.some((name) => name.startsWith('Screenshot_')),
+    false,
+    'Screenshots must be removed from public/assets/aistudio'
+  );
+
+  // 2. Server has zero hardcoded personal admin email & caches package version once at boot
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.equal(/giabao\.vuphan/i.test(serverSrc), false, 'server.ts must not hardcode admin email');
+  assert.equal(/@gmail\.com/i.test(serverSrc), false, 'server.ts must not hardcode gmail fallback');
+  assert.equal(serverSrc.includes('const SERVER_APP_VERSION = readServerAppVersion()'), true);
+
+  assert.equal(isBootstrapAdminEmailMatch('', 'giabao.vuphan@gmail.com'), false);
+  assert.equal(isBootstrapAdminEmailMatch('', ''), false);
+  assert.equal(isBootstrapAdminEmailMatch('admin@company.com', ' ADMIN@COMPANY.COM '), true);
+  assert.equal(isBootstrapAdminEmailMatch('admin@company.com', 'other@company.com'), false);
+
+  // 3. Server-side /api/push/dispatch scope filtering for scoped managers
+  const profiles = new Map<string, StaffDispatchProfile>([
+    ['adm_1', { staffId: 'adm_1', role: 'admin', isActive: true, storeId: '', assignedStoreIds: [], assignedKioskIds: [] }],
+    ['stf_s1', { staffId: 'stf_s1', role: 'staff', isActive: true, storeId: 'str_1', assignedStoreIds: ['str_1'], assignedKioskIds: ['ksk_1'] }],
+    ['stf_s2', { staffId: 'stf_s2', role: 'staff', isActive: true, storeId: 'str_2', assignedStoreIds: ['str_2'], assignedKioskIds: ['ksk_2'] }],
+    ['stf_off', { staffId: 'stf_off', role: 'staff', isActive: false, storeId: 'str_1', assignedStoreIds: ['str_1'], assignedKioskIds: ['ksk_1'] }],
+  ]);
+
+  // Scoped store_manager dispatching for kiosk ksk_1 (str_1) cannot hit stf_s2 (str_2) or inactive staff
+  const kioskScoped = filterScopedPushRecipients({
+    caller: {
+      role: 'store_manager',
+      isBootstrap: false,
+      canScheduleOpenings: false,
+      assignedStoreIds: ['str_1'],
+      assignedKioskIds: ['ksk_1'],
+    },
+    context: {
+      kioskId: 'ksk_1',
+      kioskStoreId: 'str_1',
+      openingId: '',
+      openingExists: false,
+      openingAssignedStaffIds: [],
+      openingCreatedBy: '',
+    },
+    requestedIds: ['stf_s1', 'stf_s2', 'stf_off', 'adm_1'],
+    targetProfiles: profiles,
+  });
+  assert.deepEqual(kioskScoped.allowedIds, ['stf_s1', 'adm_1']);
+  assert.equal(kioskScoped.rejectedOutOfScopeCount, 2);
+  assert.equal(kioskScoped.isGlobalDispatch, false);
+
+  // Scoped chain_manager managing str_1 dispatching without kioskId cannot blast str_2 staff
+  const chainScoped = filterScopedPushRecipients({
+    caller: {
+      role: 'chain_manager',
+      isBootstrap: false,
+      canScheduleOpenings: false,
+      assignedStoreIds: ['str_1'],
+      assignedKioskIds: [],
+    },
+    context: {
+      kioskId: '',
+      kioskStoreId: '',
+      openingId: '',
+      openingExists: false,
+      openingAssignedStaffIds: [],
+      openingCreatedBy: '',
+    },
+    requestedIds: ['stf_s1', 'stf_s2'],
+    targetProfiles: profiles,
+  });
+  assert.deepEqual(chainScoped.allowedIds, ['stf_s1']);
+  assert.equal(chainScoped.rejectedOutOfScopeCount, 1);
+
+  // Staff sending only to another staff member is rejected (0 allowed -> 403 on server)
+  const staffBlocked = filterScopedPushRecipients({
+    caller: {
+      role: 'staff',
+      isBootstrap: false,
+      canScheduleOpenings: false,
+      assignedStoreIds: ['str_1'],
+      assignedKioskIds: [],
+    },
+    context: {
+      kioskId: '',
+      kioskStoreId: '',
+      openingId: '',
+      openingExists: false,
+      openingAssignedStaffIds: [],
+      openingCreatedBy: '',
+    },
+    requestedIds: ['stf_s2'],
+    targetProfiles: profiles,
+  });
+  assert.deepEqual(staffBlocked.allowedIds, []);
+  assert.equal(staffBlocked.callerAuthorized, false);
+  assert.equal(staffBlocked.allowConfirmationFlag, false);
+
+  // 4. CSP, frame-ancestors, and HSTS headers
+  const prodCsp = buildContentSecurityPolicy(true);
+  assert.equal(prodCsp.includes("frame-ancestors 'self' https://aistudio.google.com"), true);
+  assert.equal(prodCsp.includes("object-src 'none'"), true);
+  assert.equal(prodCsp.includes("base-uri 'self'"), true);
+  assert.equal(prodCsp.includes('wss:'), false);
+  assert.equal(buildContentSecurityPolicy(false).includes('ws: wss:'), true);
+
+  assert.equal(shouldApplyHsts(true, false, undefined), true);
+  assert.equal(shouldApplyHsts(false, false, 'https'), true);
+  assert.equal(shouldApplyHsts(false, false, 'http'), false);
+  assert.equal(serverSrc.includes("res.setHeader('Content-Security-Policy'"), true);
+  assert.equal(serverSrc.includes("res.setHeader('Strict-Transport-Security'"), true);
+
+  // 5. Server-side Audit Log validation, routing & Firestore lock
+  assert.equal(validateAuditLogPayload({ actionType: 'invalid_action', targetType: 'user', summary: 'ok' }), null);
+  assert.equal(validateAuditLogPayload({ actionType: 'user_update', targetType: 'user', summary: '   ' }), null);
+  const validAudit = validateAuditLogPayload({
+    actionType: 'user_update',
+    targetType: 'user',
+    targetId: 'usr_1',
+    targetLabel: 'Nguyễn\nVăn A',
+    summary: 'Cập nhật\tvai trò',
+  });
+  assert.deepEqual(validAudit, {
+    actionType: 'user_update',
+    targetType: 'user',
+    targetId: 'usr_1',
+    targetLabel: 'Nguyễn Văn A',
+    summary: 'Cập nhật vai trò',
+  });
+
+  assert.equal(serverSrc.includes("app.post('/api/audit/log'"), true);
+  assert.equal(serverSrc.includes("app.get('/api/audit/logs'"), true);
+
+  const syncSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useRealtimeSync.ts'), 'utf8');
+  assert.equal(syncSrc.includes("'/api/audit/log'"), true);
+  assert.equal(syncSrc.includes("'/api/audit/logs?limit=120'"), true);
+  assert.equal(syncSrc.includes("doc(db, 'auditLogs'"), false, 'Browser client must not write directly to auditLogs');
+
+  // 6. Firestore rules, firebase.json, emulator runner, and dependency overrides
+  const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  assert.equal(rulesSrc.includes('allow read, write: if false;'), true);
+  assert.equal(rulesSrc.includes('allow create, update, delete: if false;'), true);
+  assert.equal(rulesSrc.includes('shop_manager'), true);
+
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'firebase.json')), true);
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'scripts/run-firestore-rules-tests.ts')), true);
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'scripts/rotate-vapid.ts')), true);
+
+  const rulesTestSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules.test.ts'), 'utf8');
+  assert.equal(rulesTestSrc.includes('log_direct_blocked'), true);
+  assert.equal(rulesTestSrc.includes('ksk_shop_mgr_denied'), true);
+
+  const pkgJson = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as {
+    scripts?: Record<string, string>;
+    devDependencies?: Record<string, string>;
+    overrides?: Record<string, string>;
+  };
+  assert.equal(Boolean(pkgJson.scripts?.['test:rules']), true);
+  assert.equal(Boolean(pkgJson.scripts?.['vapid:rotate']), true);
+  assert.equal(Boolean(pkgJson.devDependencies?.['@firebase/rules-unit-testing']), true);
+  assert.equal(Boolean(pkgJson.overrides?.['@grpc/grpc-js']), true);
+  assert.equal(Boolean(pkgJson.overrides?.['websocket-driver']), true);
+});
+
+test('Cross-Module Activity Audit History: validates extended payloads, diffs, scoped RBAC, server APIs, and contextual UI', () => {
+  // 1. Module inference & safe resolution
+  assert.equal(inferAuditModuleFromAction('opening_create'), 'opening');
+  assert.equal(inferAuditModuleFromAction('assignment_respond'), 'opening');
+  assert.equal(inferAuditModuleFromAction('dayoff_save'), 'opening');
+  assert.equal(inferAuditModuleFromAction('kiosk_checkin'), 'takeaway');
+  assert.equal(inferAuditModuleFromAction('feedback_update'), 'takeaway');
+  assert.equal(inferAuditModuleFromAction('user_update'), 'config');
+  assert.equal(inferAuditModuleFromAction('unit_create'), 'config');
+  assert.equal(resolveAuditModuleSafe(undefined, 'kiosk_shift_create'), 'takeaway');
+  assert.equal(resolveAuditModuleSafe('opening', 'kiosk_shift_create'), 'opening');
+
+  // 2. Extended validateAuditLogPayload with scope fields and structured before->after changes (capped at 15)
+  const manyChanges = Array.from({ length: 20 }, (_, i) => ({
+    field: `f_${i}`,
+    label: `Trường\n${i}`,
+    before: '',
+    after: `Giá trị ${i}\t${'x'.repeat(300)}`,
+  }));
+  const extendedPayload = validateAuditLogPayload({
+    actionType: 'opening_update',
+    targetType: 'opening',
+    targetId: 'op_100',
+    targetLabel: 'WinMart+ Q1',
+    summary: 'Cập nhật lịch khai trương',
+    module: 'opening',
+    openingId: 'op_100',
+    storeId: 'str_bad id!', // unsafe characters stripped to empty
+    kioskId: 'ksk_10',
+    changes: [
+      ...manyChanges,
+      { field: 'ignored', label: '', before: 'a', after: 'b' }, // missing label skipped
+    ],
+  });
+  assert.ok(extendedPayload);
+  assert.equal(extendedPayload.module, 'opening');
+  assert.equal(extendedPayload.openingId, 'op_100');
+  assert.equal(extendedPayload.storeId, undefined);
+  assert.equal(extendedPayload.kioskId, 'ksk_10');
+  assert.equal(extendedPayload.changes?.length, 15);
+  assert.equal(extendedPayload.changes?.[0].label, 'Trường 0');
+  assert.equal(extendedPayload.changes?.[0].before, '(trống)');
+  assert.equal((extendedPayload.changes?.[0].after.length || 0) <= 240, true);
+
+  // 3. Record permissions by role (canActorRecordAuditAction)
+  const staffCaller = {
+    role: 'staff' as const,
+    canScheduleOpenings: false,
+    canCreateStaff: false,
+    canApproveGoogleLink: false,
+    canManageTakeawayChain: false,
+    canManageAssignedKiosks: false,
+  };
+  assert.equal(canActorRecordAuditAction(staffCaller, 'assignment_respond'), true);
+  assert.equal(canActorRecordAuditAction(staffCaller, 'dayoff_save'), true);
+  assert.equal(canActorRecordAuditAction(staffCaller, 'kiosk_checkin'), true);
+  assert.equal(canActorRecordAuditAction(staffCaller, 'kiosk_checkout'), true);
+  assert.equal(canActorRecordAuditAction(staffCaller, 'feedback_create'), true);
+  assert.equal(canActorRecordAuditAction(staffCaller, 'opening_create'), false);
+  assert.equal(canActorRecordAuditAction(staffCaller, 'kiosk_create'), false);
+  assert.equal(canActorRecordAuditAction(staffCaller, 'user_create'), false);
+
+  const storeMgrCaller = {
+    role: 'store_manager' as const,
+    canScheduleOpenings: true,
+    canCreateStaff: true,
+    canApproveGoogleLink: false,
+    canManageTakeawayChain: false,
+    canManageAssignedKiosks: true,
+  };
+  assert.equal(canActorRecordAuditAction(storeMgrCaller, 'opening_update'), true);
+  assert.equal(canActorRecordAuditAction(storeMgrCaller, 'kiosk_shift_create'), true);
+  assert.equal(canActorRecordAuditAction(storeMgrCaller, 'user_create'), true);
+
+  // 4. Read RBAC scoping (canCallerViewAuditLogs & canCallerViewAuditEntry)
+  assert.equal(
+    canCallerViewAuditLogs({
+      role: 'staff',
+      canApproveGoogleLink: false,
+      canCreateStaff: false,
+      canScheduleOpenings: false,
+    }),
+    false
+  );
+  assert.equal(
+    canCallerViewAuditLogs({
+      role: 'shop_manager',
+      canApproveGoogleLink: false,
+      canCreateStaff: false,
+      canScheduleOpenings: false,
+    }),
+    true
+  );
+
+  const scopedStoreMgrViewer = {
+    uid: 'uid_sm_1',
+    role: 'store_manager' as const,
+    canApproveGoogleLink: false,
+    canCreateStaff: true,
+    canScheduleOpenings: false,
+    assignedStoreIds: ['str_1'],
+    assignedKioskIds: ['ksk_1'],
+    managedKioskIds: ['ksk_1', 'ksk_store1_extra'],
+    managedOpeningIds: ['op_mine'],
+    managedStaffIds: ['usr_s1'],
+  };
+
+  // Sees self-authored entry even outside store
+  assert.equal(
+    canCallerViewAuditEntry(scopedStoreMgrViewer, {
+      actorUid: 'uid_sm_1',
+      module: 'config',
+      actionType: 'user_update',
+      targetType: 'user',
+      targetId: 'usr_other',
+    }),
+    true
+  );
+  // Sees store-scoped takeaway & unit entries
+  assert.equal(
+    canCallerViewAuditEntry(scopedStoreMgrViewer, {
+      actorUid: 'uid_staff_s1',
+      module: 'takeaway',
+      actionType: 'kiosk_checkin',
+      targetType: 'attendance',
+      targetId: 'att_1',
+      storeId: 'str_1',
+      kioskId: 'ksk_store1_extra',
+    }),
+    true
+  );
+  // Denied out-of-scope store/kiosk entries
+  assert.equal(
+    canCallerViewAuditEntry(scopedStoreMgrViewer, {
+      actorUid: 'uid_staff_s2',
+      module: 'takeaway',
+      actionType: 'kiosk_checkin',
+      targetType: 'attendance',
+      targetId: 'att_2',
+      storeId: 'str_2',
+      kioskId: 'ksk_2',
+    }),
+    false
+  );
+  // Sees opening linked to managedOpeningIds and denied unrelated opening when canScheduleOpenings=false
+  assert.equal(
+    canCallerViewAuditEntry(scopedStoreMgrViewer, {
+      actorUid: 'uid_staff_s1',
+      module: 'opening',
+      actionType: 'assignment_respond',
+      targetType: 'assignment',
+      targetId: 'asg_1',
+      openingId: 'op_mine',
+    }),
+    true
+  );
+  assert.equal(
+    canCallerViewAuditEntry(scopedStoreMgrViewer, {
+      actorUid: 'uid_other_mgr',
+      module: 'opening',
+      actionType: 'opening_update',
+      targetType: 'opening',
+      targetId: 'op_other',
+      openingId: 'op_other',
+    }),
+    false
+  );
+
+  // Unscoped chain_manager sees opening & takeaway chain-wide, but not global user/system config unless self
+  const unscopedChainViewer = {
+    uid: 'uid_cm_1',
+    role: 'chain_manager' as const,
+    canApproveGoogleLink: false,
+    canCreateStaff: false,
+    canScheduleOpenings: false,
+    assignedStoreIds: [],
+    assignedKioskIds: [],
+  };
+  assert.equal(
+    canCallerViewAuditEntry(unscopedChainViewer, {
+      actorUid: 'uid_other',
+      module: 'takeaway',
+      actionType: 'kiosk_create',
+      targetType: 'kiosk',
+      targetId: 'ksk_9',
+      storeId: 'str_9',
+    }),
+    true
+  );
+  assert.equal(
+    canCallerViewAuditEntry(unscopedChainViewer, {
+      actorUid: 'uid_admin',
+      module: 'config',
+      actionType: 'system_import',
+      targetType: 'system',
+      targetId: 'backup_1',
+    }),
+    false
+  );
+
+  // Admin sees everything
+  assert.equal(
+    canCallerViewAuditEntry(
+      {
+        uid: 'uid_admin',
+        role: 'admin',
+        canApproveGoogleLink: true,
+        canCreateStaff: true,
+        canScheduleOpenings: true,
+        assignedStoreIds: [],
+        assignedKioskIds: [],
+      },
+      {
+        actorUid: 'uid_other',
+        module: 'config',
+        actionType: 'system_import',
+        targetType: 'system',
+        targetId: 'backup_1',
+      }
+    ),
+    true
+  );
+
+  // 5. Diff & label utilities (auditUtils.ts)
+  assert.equal(auditModuleLabel('opening'), 'Khai Trương');
+  assert.equal(auditModuleLabel('takeaway'), 'Quầy Takeaway');
+  assert.equal(auditModuleLabel('config'), 'Cấu hình');
+  assert.equal(auditTargetTypeLabel('kiosk_shift'), 'Ca Takeaway');
+  assert.equal(auditActionLabel('kiosk_checkin'), 'Check-in ca Takeaway');
+  assert.equal(createAuditChange('x', 'Nhãn', 'Giống', 'Giống'), null);
+
+  const prevOpening = makeOpening({
+    id: 'op_diff',
+    customerName: 'WinMart',
+    locationName: 'WinMart Q1',
+    address: '10 Lê Lợi',
+    startDate: '2026-12-01',
+    endDate: '2026-12-02',
+    notes: 'Mang máy',
+  });
+  const opChanges = computeOpeningChanges(prevOpening, {
+    customerName: 'WinMart+',
+    locationName: 'WinMart Q1',
+    address: '12 Lê Lợi',
+    startDate: '2026-12-01',
+    endDate: '2026-12-03',
+    notes: 'Mang máy & ly mẫu',
+    assignmentSummaryBefore: 'An (01/12 Sáng)',
+    assignmentSummaryAfter: 'An (01/12 Sáng), Bình (02/12 Cả ngày)',
+  });
+  assert.deepEqual(
+    opChanges.map((c) => c.field),
+    ['customerName', 'address', 'dateRange', 'notes', 'assignments']
+  );
+
+  const storeNames = new Map([['str_1', 'Cửa hàng Q1'], ['str_2', 'Cửa hàng Q3']]);
+  const kioskNames = new Map([['ksk_1', 'Quầy Bến Thành']]);
+  const prevUser = {
+    ...makeUser('u_diff', 'Nguyễn An'),
+    role: 'staff' as const,
+    assignedStoreIds: ['str_1'],
+    assignedKioskIds: [],
+    canScheduleOpenings: false,
+  };
+  const userChanges = computeUserChanges(
+    prevUser,
+    {
+      role: 'store_manager',
+      isActive: false,
+      assignedStoreIds: ['str_1', 'str_2'],
+      assignedKioskIds: ['ksk_1'],
+      canScheduleOpenings: true,
+    },
+    storeNames,
+    kioskNames
+  );
+  assert.equal(userChanges.some((c) => c.field === 'role' && c.after.includes('Quản lý cửa hàng')), true);
+  assert.equal(userChanges.some((c) => c.field === 'assignedStoreIds' && c.after.includes('Cửa hàng Q3')), true);
+  assert.equal(userChanges.some((c) => c.field === 'assignedKioskIds' && c.after === 'Quầy Bến Thành'), true);
+  assert.equal(userChanges.some((c) => c.field === 'canScheduleOpenings' && c.before === 'Tắt' && c.after === 'Bật'), true);
+
+  const prevUnit: TakeawayStore = {
+    id: 'str_1',
+    code: 'CH01',
+    name: 'CH Quận 1',
+    unitType: 'store',
+    address: 'Q1',
+    notes: '',
+    isActive: true,
+    createdBy: 'usr_admin',
+    createdAt: '',
+    updatedAt: '',
+  };
+  const unitChanges = computeUnitChanges(prevUnit, {
+    code: 'CH01',
+    name: 'CH Quận 1 Mới',
+    unitType: 'department',
+    address: 'Q1',
+    notes: 'Ghi chú mới',
+    isActive: false,
+  });
+  assert.deepEqual(
+    unitChanges.map((c) => c.field),
+    ['name', 'unitType', 'notes', 'isActive']
+  );
+
+  const prevKiosk: TakeawayKiosk = {
+    id: 'ksk_1',
+    storeId: 'str_1',
+    code: 'K01',
+    name: 'Quầy A',
+    address: '123 ABC',
+    lat: 10.7,
+    lng: 106.6,
+    mapsUrl: '',
+    radiusMeters: 120,
+    checkInNotice: '',
+    shiftTemplates: [
+      { id: 't1', name: 'Sáng', startTime: '06:00', endTime: '11:00', earlyCheckInMinutes: 15, lateGraceMinutes: 10 },
+    ],
+    isActive: true,
+    createdBy: 'usr_admin',
+    createdAt: '',
+    updatedAt: '',
+  };
+  const kioskChanges = computeKioskChanges(
+    prevKiosk,
+    {
+      storeId: 'str_2',
+      code: 'K01',
+      name: 'Quầy A+',
+      address: '123 ABC',
+      radiusMeters: 150,
+      checkInNotice: 'Chụp quầy',
+      shiftTemplates: [
+        { id: 't1', name: 'Sáng', startTime: '06:30', endTime: '11:30', earlyCheckInMinutes: 15, lateGraceMinutes: 10 },
+      ],
+      isActive: true,
+    },
+    storeNames
+  );
+  assert.equal(kioskChanges.some((c) => c.field === 'storeId' && c.before === 'Cửa hàng Q1' && c.after === 'Cửa hàng Q3'), true);
+  assert.equal(kioskChanges.some((c) => c.field === 'radiusMeters' && c.before === '120m' && c.after === '150m'), true);
+
+  const prevFb: KioskFeedback = {
+    id: 'fb_1',
+    kioskId: 'ksk_1',
+    userId: 'u1',
+    workDate: '2026-12-03',
+    category: 'equipment',
+    priority: 'high',
+    title: 'Hết đá',
+    description: 'Cần bổ sung đá viên',
+    status: 'open',
+    resolutionNote: '',
+    resolvedByUserId: '',
+    createdAt: '',
+    updatedAt: '',
+  };
+  const fbChanges = computeFeedbackChanges(prevFb, 'resolved', 'Đã bổ sung đá');
+  assert.deepEqual(
+    fbChanges.map((c) => c.field),
+    ['status', 'resolutionNote']
+  );
+
+  // 6. Mapper normalizes extended fields safely
+  const mappedAudit = mapAuditLogDoc({
+    id: 'aud_1',
+    data: () => ({
+      actorUid: 'u_uid',
+      actorUserId: 'usr_1',
+      actorName: 'Quản lý',
+      actorRole: 'store_manager',
+      actionType: 'kiosk_update',
+      targetType: 'kiosk',
+      targetId: 'ksk_1',
+      targetLabel: 'Quầy A',
+      kioskId: 'ksk_1',
+      storeId: 'str_1',
+      changes: [{ field: 'radiusMeters', label: 'Bán kính GPS', before: '120m', after: '150m' }],
+      summary: 'Cập nhật quầy',
+      createdAt: '2026-12-03T01:00:00.000Z',
+    }),
+  });
+  assert.equal(mappedAudit.module, 'takeaway');
+  assert.equal(mappedAudit.kioskId, 'ksk_1');
+  assert.equal(mappedAudit.changes?.length, 1);
+
+  // 7. End-to-end wiring checks across server, sync hook, and contextual + global UI views
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.equal(serverSrc.includes('changes_json'), true);
+  assert.equal(serverSrc.includes('resolveScopedManagerAuditContext'), true);
+  assert.equal(serverSrc.includes('canActorRecordAuditAction'), true);
+  assert.equal(serverSrc.includes('canCallerViewAuditEntry'), true);
+
+  const syncSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useRealtimeSync.ts'), 'utf8');
+  const requiredActions = [
+    'fetchScopedAuditLogs',
+    'opening_create',
+    'opening_update',
+    'opening_cancel',
+    'opening_restore',
+    'opening_delete',
+    'opening_remind',
+    'assignment_respond',
+    'dayoff_save',
+    'dayoff_update',
+    'dayoff_delete',
+    'kiosk_create',
+    'kiosk_update',
+    'kiosk_toggle',
+    'kiosk_shift_create',
+    'kiosk_shift_delete',
+    'kiosk_checkin',
+    'kiosk_checkout',
+    'feedback_create',
+    'feedback_update',
+  ];
+  for (const token of requiredActions) {
+    assert.equal(syncSrc.includes(token), true, `useRealtimeSync.ts must wire ${token}`);
+  }
+
+  assert.equal(
+    fs.existsSync(path.resolve(process.cwd(), 'src/components/AuditHistoryTimeline.tsx')),
+    true,
+    'AuditHistoryTimeline.tsx must exist'
+  );
+  const configSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ConfigWorkspaceView.tsx'), 'utf8');
+  assert.equal(configSrc.includes('AuditHistoryTimeline'), true);
+  assert.equal(configSrc.includes('AuditModuleFilter'), true);
+  assert.equal(configSrc.includes('onRefreshAuditLogs'), true);
+
+  const drawerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/OpeningDetailDrawer.tsx'), 'utf8');
+  assert.equal(drawerSrc.includes('Lịch sử thao tác của lịch này'), true);
+  assert.equal(drawerSrc.includes('onLoadOpeningHistory'), true);
+
+  const takeawaySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TakeawayKiosksView.tsx'), 'utf8');
+  assert.equal(takeawaySrc.includes('Lịch sử quầy / ca'), true);
+  assert.equal(takeawaySrc.includes('onLoadKioskHistory'), true);
+  assert.equal(takeawaySrc.includes('AuditHistoryTimeline'), true);
+
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.equal(appSrc.includes('fetchScopedAuditLogs'), true);
+  assert.equal(appSrc.includes('onLoadOpeningHistory='), true);
+  assert.equal(appSrc.includes('onLoadKioskHistory='), true);
+});
+
 
 
