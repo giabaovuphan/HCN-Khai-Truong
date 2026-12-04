@@ -1,17 +1,23 @@
 # Security Summary
 
-**Reviewed Files**: 14
-**Issues Resolved**: 8
+**Reviewed Files**: 18
+**Issues Resolved**: 15 (including all technical findings from v3.8.2 audit & workspace cleanup)
 
 ### Issues Resolved
 | Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
 |---|---|---|---|---|---|---|
-| Exposed VAPID Keys & Local DB | `.gitignore`, `server.ts`, `scripts/rotate-vapid.ts` | 900–988 | Old VAPID keys inside `data/app.db` matched an earlier committed copy and `data/` was not ignored in Git. | High | Fixed / Follow-Up (Secrets) | Removed `data/` from workspace/index, added `data/` and `*.db*` to `.gitignore`, auto-generated fresh keys locally on boot, and added `npm run vapid:rotate` so rotated keys can be pasted into AI Studio Secrets. |
+| Sensitive Files & Vite Source Exposure (F1) | `server.ts`, `src/server/securityHardening.ts`, `vite.config.ts`, `package.json` | — | Requests for paths such as `/data/app.db`, `/server.ts`, `/firestore.rules`, `/src/server/*`, `/@fs/...`, and `.env*` were reachable through dev middleware, and `npm start` lacked `NODE_ENV=production`. | High | Fixed (Runtime) / Follow-Up (AI Studio Preview Sharing) | Added `isSensitiveServerPath` middleware before static/Vite handlers returning HTTP `404`, hardened `vite.config.ts` `server.fs.deny`, and updated `start` to `NODE_ENV=production node server.ts`. Ensure AI Studio preview sharing settings remain restricted. |
+| Ephemeral Audit Log Storage & Flooding (F2) | `server.ts`, `src/server/securityHardening.ts` | — | `/api/audit/log` stored entries only in local SQLite without structured log export, retention cleanup, or per-user daily quotas. | High | Fixed | Added structured Cloud Logging JSON output to stdout (`severity: NOTICE`), 90-day / 5,000-row retention pruning, and a 400-entry daily per-user quota (`429`) on `/api/audit/log`. |
+| Content-Security-Policy & Inline Script (F3) | `index.html`, `public/theme-init.js`, `vite.config.ts`, `src/server/securityHardening.ts` | — | Production `script-src` still allowed `'unsafe-inline'` for a theme bootstrap script, Esri satellite tiles were missing from `img-src`, and unused geocoder origins remained in `connect-src`. | Medium | Fixed | Moved the pre-paint theme script to `/public/theme-init.js` (precached in `VitePWA`), removed `'unsafe-inline'` from production `script-src`, added `https://server.arcgisonline.com` to `img-src` & `connect-src`, and removed unused geocoding origins. |
+| Exposed VAPID Keys & Local DB (F4) | `.gitignore`, `server.ts`, `scripts/rotate-vapid.ts` | 900–988 | Old VAPID keys inside `data/app.db` matched an earlier committed copy and `data/` was not ignored in Git. | High | Fixed / Follow-Up (Secrets) | Removed `data/` from workspace/index, added `data/` and `*.db*` to `.gitignore`, auto-generated fresh keys locally on boot, and added `npm run vapid:rotate` so rotated keys can be set in AI Studio Secrets (`VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`). |
+| Unvalidated Web Push Endpoints / SSRF (F5) | `server.ts`, `src/server/securityHardening.ts` | — | `/api/push/subscribe` only checked for `https://`, allowing a caller to register internal or arbitrary webhook URLs for server-side POST requests. | Medium | Fixed | Added `isAllowedPushEndpoint` allowing only HTTPS port 443 endpoints without credentials on official browser push hosts (`fcm.googleapis.com`, `updates.push.services.mozilla.com`, `push.services.mozilla.com`, `push.apple.com`, `notify.windows.com`), enforced on subscribe, Firestore device lookup, and dispatch. |
+| Audit Target Existence & Scope Checks (F6) | `server.ts`, `src/server/securityHardening.ts` | — | Scoped managers could submit audit entries referencing target IDs outside their assigned stores, kiosks, or openings. | Medium | Fixed | Added Firestore document lookup and `canActorWriteScopedAuditTarget` in `POST /api/audit/log` to verify target existence and store/kiosk/opening ownership before writing, returning HTTP `403` on out-of-scope targets. |
+| Firebase App Check & Client Key Restrictions (F7) | Firebase Console / GCP Console | — | Client Firebase config is public in browser bundles; abuse protection relies on App Check and HTTP referrer restrictions. | Medium | Follow-Up (Console Config) | Enable Firebase App Check (reCAPTCHA v3 / Enterprise) for Firestore & Auth and restrict the browser Firebase API key to production + AI Studio preview origins in Google Cloud Console. |
 | Out-of-Scope Push Dispatch | `server.ts`, `src/server/securityHardening.ts` | 1875–2025 | Scoped `store_manager` and `chain_manager` accounts could pass arbitrary staff IDs (up to 50) to `/api/push/dispatch` without store/kiosk verification. | Medium | Fixed | Added `filterScopedPushRecipients` backed by server-fetched target `staffProfiles`, `takeawayKiosks`, and `openings` to strip out-of-scope or inactive recipients and return HTTP `403` if none remain. |
-| Missing Rules Test Harness | `firebase.json`, `scripts/run-firestore-rules-tests.ts`, `firestore.rules.test.ts` | 1–386 | `runDirtyDozenChecks` was unused without `firebase.json` or `@firebase/rules-unit-testing`, leaving 1,759 lines of rules unexecuted. | Medium | Fixed | Added `firebase.json`, `@firebase/rules-unit-testing`, `npm run test:rules` runner calling `runDirtyDozenChecks` + checks #23–#24 (`auditLogs` write denial & `shop_manager`), plus static invariant tests in `npm test`. |
-| Missing Browser Security Headers | `server.ts`, `src/server/securityHardening.ts` | 898–915 | Server did not emit `Content-Security-Policy`, `frame-ancestors`, or `Strict-Transport-Security`. | Medium | Fixed | Added `Content-Security-Policy` allowlisting Firebase, Leaflet/OSM, Google Fonts, and PWA workers with `frame-ancestors 'self' https://aistudio.google.com ...`, plus `Strict-Transport-Security` on HTTPS/production. |
+| Firestore Rules Emulator Harness (F8) | `firebase.json`, `package.json`, `scripts/run-firestore-rules-tests.ts`, `firestore.rules.test.ts` | 1–386 | `runDirtyDozenChecks` was unused and `test:rules` lacked a clean pinned emulator invocation. | Medium | Fixed / Follow-Up (Local Java 11+) | Added `firebase.json`, `@firebase/rules-unit-testing`, and updated `npm run test:rules` to `npx --yes firebase-tools@15 emulators:exec --only firestore "tsx scripts/run-firestore-rules-tests.ts"`; container lacks Java 11+, so live emulator execution should be run in CI or locally with Java 11+. |
 | Client-Written Audit Logs | `server.ts`, `src/hooks/useRealtimeSync.ts`, `firestore.rules` | 2026–2195, 1742–1752 | Browsers wrote `auditLogs` directly to Firestore and rules did not force audit logging on operations. | Medium | Fixed | Added `POST /api/audit/log` and `GET /api/audit/logs` deriving `actorUid`, `actorUserId`, `actorRole`, and `actorName` from verified Firebase tokens, migrated client writes, and locked `firestore.rules` on `/auditLogs` to read-only (`allow create, update, delete: if false;`). |
-| Vulnerable Transitive Packages | `package.json`, `bun.lock` | 61–65 | `firebase` and `firebase-admin` pulled older `@grpc/grpc-js` (`1.9.16`) and `websocket-driver` (`0.8.0`); `xlsx` remains write-only without upstream patch. | Low | Fixed (`firebase`) / Mitigated (`xlsx`) | Added compatibility `overrides` upgrading `@grpc/grpc-js` to `^1.14.7` and `websocket-driver` to `>=0.8.3`, verified via `bun audit`; kept `xlsx` strictly write-only for report generation. |
+| Vulnerable `xlsx`, Legacy Export & Unused Packages (F9) | `package.json`, `src/utils/exportReports.ts`, `server.ts`, `src/hooks/useRealtimeSync.ts` | — | `xlsx` had unresolved high-severity advisories, `/api/legacy-export` kept dead SQLite export routes, and unused packages/attachments remained in the repo. | Low | Fixed | Replaced `xlsx` with `exceljs`, removed `/api/legacy-export` and `readLegacySqliteSnapshot`, uninstalled unused packages (`xlsx`, `@google/genai`, `@vis.gl/react-google-maps`, `ws`, `@types/ws`), deleted duplicate root `favicon.ico` and stale attachments while keeping `Logo_HCN_Coffee_94717708.png`. |
+| Vulnerable Transitive Packages | `package.json`, `bun.lock` | 61–65 | `firebase` and `firebase-admin` pulled older `@grpc/grpc-js` (`1.9.16`) and `websocket-driver` (`0.8.0`). | Low | Fixed | Added compatibility `overrides` upgrading `@grpc/grpc-js` to `^1.14.7` and `websocket-driver` to `>=0.8.3`, verified via `bun audit`. |
 | Unused Tooling & Screenshots | `.agents/`, `agent/`, `skills-lock.json`, `public/assets/aistudio/` | — | AI tool documentation folders and 18 old debug screenshots inflated repo size. | Low | Fixed | Removed `.agents/`, `agent/`, `skills-lock.json`, and all `Screenshot_*.jpg` files while preserving `/public/assets/aistudio/Logo_HCN_Coffee_94717708.png`. |
 | Hardcoded Admin Email & Disk Read in `/api/health` | `server.ts` | 62–82, 1660–1675 | `BOOTSTRAP_ADMIN_EMAIL` fell back to a literal email in source code, and `/api/health` read `package.json` synchronously on every request. | Low | Fixed | Removed literal fallback from `BOOTSTRAP_ADMIN_EMAIL`, added empty-string safe `isBootstrapAdminEmailMatch`, and cached `SERVER_APP_VERSION` once at server startup. |
 
@@ -19,10 +25,60 @@
 | Area | File | How It's Protected |
 |---|---|---|
 | Firebase Token & Access Gate | `server.ts`, `src/server/firebaseAuth.ts` | Every protected `/api/*` endpoint verifies Firebase ID Tokens against `firebaseConfig.projectId`, requires `email_verified`, and resolves active `members` role/store/kiosk claims server-side. |
-| Clickjacking & Origin Policy | `server.ts`, `src/server/securityHardening.ts` | Emits strict `Content-Security-Policy` with `object-src 'none'`, `base-uri 'self'`, `frame-ancestors` restricted to `'self'` and AI Studio preview domains, plus HSTS on HTTPS/production. |
-| Immutable Audit Trail | `server.ts`, `firestore.rules` | Browser writes/updates/deletes to Firestore `auditLogs` are rejected (`if false`); new audit entries are stamped and stored strictly on the server via `/api/audit/log`. |
+| Sensitive Path & Source Guard | `server.ts`, `src/server/securityHardening.ts`, `vite.config.ts` | Blocks server source, database files, `.env*`, Firestore rules, scripts, tests, and `/@fs/...` bypass attempts with HTTP `404` before static or Vite middleware runs. |
+| Clickjacking, Strict CSP & Origin Policy | `server.ts`, `src/server/securityHardening.ts`, `public/theme-init.js` | Production `Content-Security-Policy` omits `'unsafe-inline'` in `script-src`, locks `object-src 'none'`, `base-uri 'self'`, `frame-ancestors` to `'self'` and AI Studio preview domains, allowlists Esri satellite tiles, and emits HSTS in production/HTTPS. |
+| Push Endpoint SSRF Defense | `server.ts`, `src/server/securityHardening.ts` | Enforces HTTPS port-443 push endpoints restricted to official browser Web Push services at subscribe time, Firestore query time, and send time. |
+| Immutable & Quota-Bounded Audit Trail | `server.ts`, `firestore.rules`, `src/server/securityHardening.ts` | Browser writes/updates/deletes to Firestore `auditLogs` are rejected (`if false`); server `/api/audit/log` verifies target scope in Firestore, enforces 400 logs/day/user, prunes SQLite retention, and streams structured JSON logs to stdout. |
 
 ## PoC Verification
+
+### Sensitive Server Files & Source Path Exposure (F1)
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Sensitive File & Server Source Exposure |
+| Impact | High |
+| Affected File | `server.ts`, `src/server/securityHardening.ts`, `vite.config.ts` |
+| Test Scenario | HTTP client requests `/data/app.db`, `/server.ts`, `/firestore.rules`, `/src/server/securityHardening.ts`, `/@fs/app/applet/server.ts`, and `/.env.example` against the running server on port 3000. |
+
+#### How It Was Fixed
+Added `isSensitiveServerPath` middleware in `server.ts` ahead of static and Vite middlewares returning HTTP `404`, and mirrored sensitive paths in `vite.config.ts` `server.fs.deny`.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Incoming request URL is decoded and normalized (`decodeURIComponent`, collapsed slashes, lowercased) inside `isSensitiveServerPath`. | Encoded & `/@fs/` bypasses normalized |
+| 2 | Middleware matches blocked prefixes (`/data/`, `/src/server/`, `/scripts/`, `/tests/`) and server/config files (`server.ts`, `firestore.rules`, `.env*`, `*.db*`). | Matched as sensitive |
+| 3 | Express immediately returns `404 Not Found` without falling through to Vite or SPA fallback; legitimate public assets like `/theme-init.js` continue to return `200`. | **Handled Safely** |
+
+#### Conclusion
+**Fix Verified** - Live requests to `/data/app.db`, `/server.ts`, `/firestore.rules`, `/.env.example`, and `/@fs/app/applet/server.ts` all returned HTTP `404`.
+
+---
+
+### Web Push Endpoint Allowlist / SSRF Protection (F5)
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Server-Side Request Forgery in Web Push Subscriptions |
+| Impact | Medium |
+| Affected File | `server.ts`, `src/server/securityHardening.ts` |
+| Test Scenario | Authenticated client submits `POST /api/push/subscribe` with `endpoint: "https://169.254.169.254/latest/meta-data"` or `https://evil.example:8443/hook`. |
+
+#### How It Was Fixed
+Implemented `isAllowedPushEndpoint` restricting Web Push endpoints to HTTPS without embedded credentials on port 443 (default) and matching official browser push hostnames (`fcm.googleapis.com`, `*.push.services.mozilla.com`, `*.push.apple.com`, `*.notify.windows.com`), enforced at subscription write, Firestore device load, and dispatch send.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | `POST /api/push/subscribe` parses `subscription.endpoint` through `isAllowedPushEndpoint`. | Host and port inspected |
+| 2 | Non-allowlisted hostnames (`169.254.169.254`, `evil.example`) or non-standard ports (`:8443`) fail validation. | Rejected with HTTP `400` |
+| 3 | During `sendPushToSubscriptions`, each stored row is re-checked and any invalid legacy URL is pruned without issuing an outbound `webpush.sendNotification` request. | **Handled Safely** |
+
+#### Conclusion
+**Fix Verified** - The server rejects untrusted push webhook URLs and never performs outbound push requests to non-allowlisted hosts.
+
+---
 
 ### Out-of-Scope Push Dispatch by Scoped Manager
 #### Summary
@@ -48,24 +104,25 @@ Added `fetchStaffDispatchProfiles` and `filterScopedPushRecipients` so the serve
 
 ---
 
-### Direct Browser Audit Log Tampering / Bypass
+### Direct Browser Audit Log Tampering, Spoofed Targets & Flooding (F2, F6)
 #### Summary
 | Field | Value |
 |---|---|
-| Issue Type | Client-Side Audit Forgery & Missing Server Identity Binding |
-| Impact | Medium |
-| Affected File | `firestore.rules`, `server.ts`, `src/hooks/useRealtimeSync.ts` |
-| Test Scenario | A signed-in manager attempts `setDoc(doc(db, 'auditLogs', 'log_direct_blocked'), { actorUid: '...', ... })` directly from browser SDK, or sends spoofed `actorRole: 'admin'` to `/api/audit/log`. |
+| Issue Type | Audit Forgery, Cross-Store Audit Injection & Log Flooding |
+| Impact | High |
+| Affected File | `firestore.rules`, `server.ts`, `src/server/securityHardening.ts`, `src/hooks/useRealtimeSync.ts` |
+| Test Scenario | A signed-in `store_manager` attempts direct `setDoc` on `/auditLogs`, posts a fabricated `store` audit referencing an unassigned `storeId` to `/api/audit/log`, or floods more than 400 audit writes in 24h. |
 
 #### How It Was Fixed
-Locked `/auditLogs/{logId}` in `firestore.rules` with `allow create, update, delete: if false;`, created `POST /api/audit/log` & `GET /api/audit/logs` on `server.ts` where `actorUid`, `actorUserId`, `actorRole`, `actorName`, and `createdAt` are derived solely from the verified token and member record, and updated `useRealtimeSync.ts` to call `/api/audit/log`.
+Locked `/auditLogs/{logId}` in `firestore.rules` (`allow create, update, delete: if false;`), added `fetchFirestoreDocForAudit` + `canActorWriteScopedAuditTarget` in `POST /api/audit/log`, enforced a 400-entry/day per-user quota (`429`), pruned SQLite audit logs by 90 days / 5,000 rows, and emitted structured JSON logs to stdout for Cloud Logging durability.
 
 #### Step-by-Step Trace
 | Step | What Happens in the Code | Outcome |
 |---|---|---|
 | 1 | Direct browser `setDoc` on `/auditLogs/log_direct_blocked` hits `firestore.rules` line `allow create, update, delete: if false;`. | Direct Firestore write rejected |
-| 2 | `POST /api/audit/log` authenticates the token, validates `actionType`/`targetType`/`summary` via `validateAuditLogPayload`, and overwrites actor fields with `req.firebaseClaims.uid`, `req.memberAccess.staffId`, and `req.memberAccess.role`. | Spoofed fields ignored |
-| 3 | Server inserts the row into SQLite `audit_logs` with `createdAt = new Date().toISOString()`. | **Handled Safely** |
+| 2 | `POST /api/audit/log` verifies caller identity, enforces daily per-user quota (`count >= 400` -> HTTP `429`), fetches the target document in Firestore, and runs `canActorWriteScopedAuditTarget`. | Out-of-scope target rejected with HTTP `403` |
+| 3 | Authorized entries overwrite `actorUid`/`actorUserId`/`actorRole`/`actorName` from verified claims, insert into bounded SQLite, and emit structured Cloud Logging JSON to stdout. | **Handled Safely** |
 
 #### Conclusion
-**Fix Verified** - Browsers can neither forge audit metadata nor tamper with Firestore `auditLogs` documents directly.
+**Fix Verified** - Browsers cannot forge actor metadata, log against unassigned store/kiosk/opening targets, or flood unbounded SQLite storage.
+

@@ -687,210 +687,73 @@ export function useRealtimeSync() {
       return staffId;
     }
 
-    // Firestore is empty -> perform 1-time migration from local SQLite (/api/legacy-export)
-    let legacy: {
-      hasData: boolean;
-      users: UserProfile[];
-      openings: OpeningEvent[];
-      assignments: Assignment[];
-      notifications: AppNotification[];
-    } = { hasData: false, users: [], openings: [], assignments: [], notifications: [] };
-
-    try {
-      const idToken = await user.getIdToken();
-      const resp = await fetch('/api/legacy-export', {
-        headers: { Authorization: `Bearer ${idToken}` },
-      });
-      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
-      if (resp.ok && contentType.includes('application/json')) {
-        legacy = (await resp.json()) as typeof legacy;
-      }
-    } catch {
-      // Fall back to minimal bootstrap admin record if legacy export unreachable
-    }
-
-    const legacyUsers: UserProfile[] =
-      legacy.users.length > 0
-        ? legacy.users
-        : [
-            {
-              id: 'usr_admin_1',
-              internalName: user.displayName || 'Quản trị Hệ thống',
-              username: 'admin',
-              role: 'admin',
-              phone: '',
-              department: 'Ban Điều hành',
-              isActive: true,
-              createdAt: new Date().toISOString(),
-            },
-          ];
-
-    const primaryAdmin = legacyUsers.find((u) => u.role === 'admin') || legacyUsers[0];
+    // Firestore is empty -> bootstrap primary admin account record cleanly
+    const adminStaffId = 'usr_admin_1';
+    const primaryAllowed = resolveAllowedWorkspaces(['opening', 'takeaway']);
+    const primaryDefault = resolveDefaultWorkspace('opening', primaryAllowed);
     const teamUids = boundTeamUids([uid]);
 
-    // Batch 1: staffProfiles + staffPrivate + members
     try {
-      const ops1: Array<(batch: WriteBatch) => void> = [];
-      for (const u of legacyUsers) {
-        const staffId = sanitizeId(u.id, 'usr');
-        const isPrimary = staffId === primaryAdmin.id;
-        const allowedWorkspaces = resolveAllowedWorkspaces(u.allowedWorkspaces);
-        const defaultWorkspace = resolveDefaultWorkspace(u.defaultWorkspace, allowedWorkspaces);
-        ops1.push((batch) => {
-          const role = normalizeUserRole(u.role);
-          batch.set(doc(db, 'staffProfiles', staffId), {
-            id: staffId,
-            internalName: clampString(u.internalName || 'Nhân sự', 120),
-            username: validateUsername(u.username || staffId.toLowerCase()),
-            role,
-            canScheduleOpenings: resolveCanScheduleOpenings(role, u.canScheduleOpenings),
-            canGoOpening: resolveCanGoOpening(u.canGoOpening),
-            allowedWorkspaces,
-            defaultWorkspace,
-            assignedKioskIds: role === 'store_manager' ? sanitizeKioskIds(u.assignedKioskIds) : [],
-            department: clampString(u.department, 120),
-            isActive: Boolean(u.isActive),
-            linkedUid: isPrimary ? uid : '',
+      const ops: Array<(batch: WriteBatch) => void> = [
+        (batch) => {
+          batch.set(doc(db, 'staffProfiles', adminStaffId), {
+            id: adminStaffId,
+            internalName: clampString(user.displayName || 'Quản trị Hệ thống', 120),
+            username: 'admin',
+            role: 'admin',
+            canScheduleOpenings: true,
+            canGoOpening: true,
+            allowedWorkspaces: primaryAllowed,
+            defaultWorkspace: primaryDefault,
+            assignedKioskIds: [],
+            department: 'Ban Điều hành',
+            isActive: true,
+            linkedUid: uid,
             teamUids,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-        });
-        ops1.push((batch) => {
-          batch.set(doc(db, 'staffPrivate', staffId), {
-            staffId,
-            phone: clampString(u.phone, 40),
-            email: isPrimary ? email : '',
-            linkedUid: isPrimary ? uid : '',
+        },
+        (batch) => {
+          batch.set(doc(db, 'staffPrivate', adminStaffId), {
+            staffId: adminStaffId,
+            phone: '',
+            email,
+            linkedUid: uid,
             updatedAt: serverTimestamp(),
           });
-        });
-      }
-      const primaryAllowed = resolveAllowedWorkspaces(primaryAdmin.allowedWorkspaces);
-      const primaryDefault = resolveDefaultWorkspace(primaryAdmin.defaultWorkspace, primaryAllowed);
-      ops1.push((batch) => {
-        batch.set(doc(db, 'members', uid), {
-          uid,
-          staffId: sanitizeId(primaryAdmin.id, 'usr'),
-          role: 'admin',
-          allowedWorkspaces: primaryAllowed,
-          defaultWorkspace: primaryDefault,
-          isActive: true,
-          inviteId: '',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      });
-      await commitInChunks(ops1);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'staffProfiles/batch1');
-    }
-
-    // Batch 2: openings
-    if (legacy.openings.length > 0) {
-      try {
-        const ops2: Array<(batch: WriteBatch) => void> = legacy.openings.map((op) => {
-          const openingId = sanitizeId(op.id, 'op');
-          const startDate = validateDateYMD(op.startDate);
-          const endDate = op.endDate >= startDate ? validateDateYMD(op.endDate) : startDate;
-          return (batch) => {
-            batch.set(doc(db, 'openings', openingId), {
-              id: openingId,
-              customerName: clampString(op.customerName || 'Khách hàng', 160),
-              locationName: clampString(op.locationName || op.customerName, 160),
-              address: clampString(op.address || 'Đang cập nhật', 400),
-              lat: clampCoord(op.lat, -90, 90),
-              lng: clampCoord(op.lng, -180, 180),
-              mapsUrl: sanitizeSafeHttpUrl(op.mapsUrl, 1000),
-              startDate,
-              endDate,
-              notes: clampString(op.notes, 2000),
-              status: VALID_OPENING_STATUSES.includes(op.status) ? op.status : 'active',
-              createdBy: clampString(op.createdBy || primaryAdmin.id, 128),
-              createdByUid: uid,
-              teamUids,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          };
-        });
-        await commitInChunks(ops2);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, 'openings/batch2');
-      }
-    }
-
-    // Batch 3: assignments + notifications + appMeta
-    const validOpeningIds = new Set(legacy.openings.map((o) => sanitizeId(o.id, 'op')));
-    const validUserIds = new Set(legacyUsers.map((u) => sanitizeId(u.id, 'usr')));
-
-    try {
-      const ops3: Array<(batch: WriteBatch) => void> = [];
-      for (const a of legacy.assignments) {
-        const opId = sanitizeId(a.openingId, 'op');
-        const userId = sanitizeId(a.userId, 'usr');
-        if (!validOpeningIds.has(opId) || !validUserIds.has(userId)) continue;
-        const asgId = sanitizeId(a.id, 'asg');
-        ops3.push((batch) => {
-          batch.set(doc(db, 'assignments', asgId), {
-            id: asgId,
-            openingId: opId,
-            userId,
-            assigneeUid: userId === primaryAdmin.id ? uid : '',
-            workDate: validateDateYMD(a.workDate),
-            session: VALID_SESSIONS.includes(a.session) ? a.session : 'full_day',
-            confirmationStatus: VALID_CONFIRMATIONS.includes(a.confirmationStatus)
-              ? a.confirmationStatus
-              : 'pending',
-            busyNote: clampString(a.busyNote, 500),
-            teamUids,
+        },
+        (batch) => {
+          batch.set(doc(db, 'members', uid), {
+            uid,
+            staffId: adminStaffId,
+            role: 'admin',
+            allowedWorkspaces: primaryAllowed,
+            defaultWorkspace: primaryDefault,
+            isActive: true,
+            inviteId: '',
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-        });
-      }
-
-      for (const n of legacy.notifications) {
-        const notifId = sanitizeId(n.id, 'ntf');
-        const recipientUserId = sanitizeId(n.recipientUserId, 'usr');
-        if (!validUserIds.has(recipientUserId)) continue;
-        ops3.push((batch) => {
-          batch.set(doc(db, 'notifications', notifId), {
-            id: notifId,
-            recipientUserId,
-            recipientUid: recipientUserId === primaryAdmin.id ? uid : '',
-            actorUserId: clampString(n.actorUserId || '', 128),
-            actorUid: uid,
-            openingId: clampString(n.openingId || '', 128),
-            type: VALID_NOTIFICATION_TYPES.includes(n.type) ? n.type : 'assigned',
-            title: clampString(n.title || 'Thông báo', 200),
-            message: clampString(n.message || 'Cập nhật lịch trình', 1000),
-            requiresConfirmation: Boolean(n.requiresConfirmation),
-            isRead: Boolean(n.isRead),
+        },
+        (batch) => {
+          batch.set(doc(db, 'appMeta', 'legacyMigration'), {
+            id: 'legacyMigration',
+            migratedBy: uid,
+            usersCount: 1,
+            openingsCount: 0,
+            assignmentsCount: 0,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-        });
-      }
-
-      ops3.push((batch) => {
-        batch.set(doc(db, 'appMeta', 'legacyMigration'), {
-          id: 'legacyMigration',
-          migratedBy: uid,
-          usersCount: legacyUsers.length,
-          openingsCount: legacy.openings.length,
-          assignmentsCount: legacy.assignments.length,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      });
-
-      await commitInChunks(ops3);
+        },
+      ];
+      await commitInChunks(ops);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'assignments/batch3');
+      handleFirestoreError(err, OperationType.WRITE, 'bootstrap/admin');
     }
 
-    return sanitizeId(primaryAdmin.id, 'usr');
+    return adminStaffId;
   }, []);
 
   const resolveSessionFromFirestore = useCallback(

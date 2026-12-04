@@ -77,7 +77,10 @@ export async function exportScheduleToExcel({
   conflicts,
   dateWindowLabel,
 }: ExportReportParams): Promise<void> {
-  const XLSX = await import('xlsx');
+  const excelModule = await import('exceljs');
+  const ExcelJS =
+    (excelModule as unknown as { default?: typeof excelModule }).default || excelModule;
+
   const userMap = new Map(users.map((u) => [u.id, u]));
   const openingMap = new Map(openings.map((o) => [o.id, o]));
   const assignmentsByOpening = new Map<string, Assignment[]>();
@@ -100,29 +103,65 @@ export async function exportScheduleToExcel({
     conflictedIds.add(c.assignmentBId);
   }
 
-  // Sheet 1: Openings Summary
-  const openingRows = openings.map((op, index) => {
-    const opAsgs = assignmentsByOpening.get(op.id) || [];
-    const uniqueUsers = Array.from(new Set(opAsgs.map((a) => a.userId)))
-      .map((uid) => userMap.get(uid)?.internalName || uid)
-      .join(', ');
-    const effectiveDates = getOpeningEffectiveDates(op, opAsgs);
-    const uniqueDays = new Set(opAsgs.map((a) => a.workDate)).size;
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'HCN Khai Trương';
+  workbook.created = new Date();
 
-    return {
-      STT: index + 1,
-      'Khách hàng': neutralizeSpreadsheetCell(op.customerName),
-      'Địa điểm': neutralizeSpreadsheetCell(op.locationName),
-      'Địa chỉ chi tiết': neutralizeSpreadsheetCell(op.address),
-      'Ngày khai trương': formatDateRunsSummary(effectiveDates, true),
-      'Số ngày hoạt động': uniqueDays,
-      'Trạng thái': op.status === 'active' ? 'Đang hoạt động' : 'Đã hủy',
-      'Người phụ trách (PIC)': neutralizeSpreadsheetCell(op.picName || ''),
-      'Nhân sự phân công': neutralizeSpreadsheetCell(uniqueUsers || 'Chưa phân công'),
-      'Link Google Maps': neutralizeSpreadsheetCell(getGoogleMapsOpenUrl(op)),
-      'Ghi chú': neutralizeSpreadsheetCell(op.notes || ''),
-    };
-  });
+  const styleHeaderRow = (ws: { getRow: (n: number) => { font?: Record<string, unknown>; eachCell?: (fn: (cell: { fill?: unknown; font?: unknown }) => void) => void } }) => {
+    const headerRow = ws.getRow(1);
+    headerRow.eachCell?.((cell) => {
+      cell.font = { bold: true, color: { argb: 'FF18181B' } };
+      cell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FFF4F4F5' },
+      };
+    });
+  };
+
+  // Sheet 1: Openings Summary
+  const ws1 = workbook.addWorksheet('Lịch khai trương');
+  ws1.columns = [
+    { header: 'STT', key: 'stt', width: 6 },
+    { header: 'Khách hàng', key: 'customerName', width: 22 },
+    { header: 'Địa điểm', key: 'locationName', width: 24 },
+    { header: 'Địa chỉ chi tiết', key: 'address', width: 36 },
+    { header: 'Ngày khai trương', key: 'openingDates', width: 28 },
+    { header: 'Số ngày hoạt động', key: 'activeDays', width: 16 },
+    { header: 'Trạng thái', key: 'status', width: 16 },
+    { header: 'Người phụ trách (PIC)', key: 'picName', width: 24 },
+    { header: 'Nhân sự phân công', key: 'staffNames', width: 34 },
+    { header: 'Link Google Maps', key: 'mapsUrl', width: 38 },
+    { header: 'Ghi chú', key: 'notes', width: 36 },
+  ];
+
+  if (openings.length === 0) {
+    ws1.addRow({ customerName: 'Chưa có dữ liệu lịch khai trương' });
+  } else {
+    openings.forEach((op, index) => {
+      const opAsgs = assignmentsByOpening.get(op.id) || [];
+      const uniqueUsers = Array.from(new Set(opAsgs.map((a) => a.userId)))
+        .map((uid) => userMap.get(uid)?.internalName || uid)
+        .join(', ');
+      const effectiveDates = getOpeningEffectiveDates(op, opAsgs);
+      const uniqueDays = new Set(opAsgs.map((a) => a.workDate)).size;
+
+      ws1.addRow({
+        stt: index + 1,
+        customerName: neutralizeSpreadsheetCell(op.customerName),
+        locationName: neutralizeSpreadsheetCell(op.locationName),
+        address: neutralizeSpreadsheetCell(op.address),
+        openingDates: formatDateRunsSummary(effectiveDates, true),
+        activeDays: uniqueDays,
+        status: op.status === 'active' ? 'Đang hoạt động' : 'Đã hủy',
+        picName: neutralizeSpreadsheetCell(op.picName || ''),
+        staffNames: neutralizeSpreadsheetCell(uniqueUsers || 'Chưa phân công'),
+        mapsUrl: neutralizeSpreadsheetCell(getGoogleMapsOpenUrl(op)),
+        notes: neutralizeSpreadsheetCell(op.notes || ''),
+      });
+    });
+  }
+  styleHeaderRow(ws1);
 
   // Sheet 2: Per-person at each location breakdown
   const personLocationMap = new Map<string, Assignment[]>();
@@ -135,7 +174,20 @@ export async function exportScheduleToExcel({
     personLocationMap.set(key, arr);
   }
 
-  const allocationRows: Array<Record<string, unknown>> = [];
+  const ws2 = workbook.addWorksheet('Phân bổ nhân sự');
+  ws2.columns = [
+    { header: 'STT', key: 'stt', width: 6 },
+    { header: 'Nhân sự', key: 'staffName', width: 22 },
+    { header: 'Khách hàng', key: 'customerName', width: 22 },
+    { header: 'Địa điểm', key: 'locationName', width: 24 },
+    { header: 'Trạng thái lịch', key: 'openingStatus', width: 14 },
+    { header: 'Số ngày tại địa điểm', key: 'dayCount', width: 18 },
+    { header: 'Chi tiết ngày & buổi', key: 'detailText', width: 46 },
+    { header: 'Xác nhận', key: 'confirmation', width: 15 },
+    { header: 'Ghi chú báo bận', key: 'busyNotes', width: 24 },
+    { header: 'Cảnh báo trùng', key: 'conflict', width: 16 },
+  ];
+
   let rowIdx = 1;
   for (const [key, list] of personLocationMap.entries()) {
     const [uid, oid] = key.split('|');
@@ -150,19 +202,23 @@ export async function exportScheduleToExcel({
     const busyNotes = Array.from(new Set(list.map((s) => s.busyNote).filter(Boolean))).join('; ');
     const hasConflict = list.some((s) => conflictedIds.has(s.id));
 
-    allocationRows.push({
-      STT: rowIdx++,
-      'Nhân sự': neutralizeSpreadsheetCell(user.internalName),
-      'Khách hàng': neutralizeSpreadsheetCell(op.customerName),
-      'Địa điểm': neutralizeSpreadsheetCell(op.locationName),
-      'Trạng thái lịch': op.status === 'active' ? 'Hoạt động' : 'Đã hủy',
-      'Số ngày tại địa điểm': dayCount,
-      'Chi tiết ngày & buổi': detailText,
-      'Xác nhận': statusText,
-      'Ghi chú báo bận': neutralizeSpreadsheetCell(busyNotes),
-      'Cảnh báo trùng': hasConflict ? 'CÓ TRÙNG LỊCH' : 'Không',
+    ws2.addRow({
+      stt: rowIdx++,
+      staffName: neutralizeSpreadsheetCell(user.internalName),
+      customerName: neutralizeSpreadsheetCell(op.customerName),
+      locationName: neutralizeSpreadsheetCell(op.locationName),
+      openingStatus: op.status === 'active' ? 'Hoạt động' : 'Đã hủy',
+      dayCount,
+      detailText,
+      confirmation: statusText,
+      busyNotes: neutralizeSpreadsheetCell(busyNotes),
+      conflict: hasConflict ? 'CÓ TRÙNG LỊCH' : 'Không',
     });
   }
+  if (rowIdx === 1) {
+    ws2.addRow({ staffName: 'Chưa có phân công nhân sự' });
+  }
+  styleHeaderRow(ws2);
 
   // Sheet 3: Staff total day summary
   const conflictCountByUser = new Map<string, number>();
@@ -170,9 +226,25 @@ export async function exportScheduleToExcel({
     conflictCountByUser.set(c.userId, (conflictCountByUser.get(c.userId) || 0) + 1);
   }
 
-  const staffSummaryRows = users
-    .filter((u) => u.isActive)
-    .map((u, idx) => {
+  const activeUsers = users.filter((u) => u.isActive);
+  const ws3 = workbook.addWorksheet('Tổng hợp ngày công');
+  ws3.columns = [
+    { header: 'STT', key: 'stt', width: 6 },
+    { header: 'Nhân sự', key: 'staffName', width: 22 },
+    { header: 'Tên đăng nhập', key: 'username', width: 16 },
+    { header: 'Bộ phận', key: 'department', width: 18 },
+    { header: 'Tổng ngày công', key: 'totalDays', width: 15 },
+    { header: 'Số địa điểm', key: 'totalSites', width: 14 },
+    { header: 'Buổi đã xác nhận', key: 'confirmedSlots', width: 16 },
+    { header: 'Buổi chờ xác nhận', key: 'pendingSlots', width: 16 },
+    { header: 'Buổi báo bận', key: 'busySlots', width: 14 },
+    { header: 'Cảnh báo trùng', key: 'conflictCount', width: 14 },
+  ];
+
+  if (activeUsers.length === 0) {
+    ws3.addRow({ staffName: 'Chưa có dữ liệu nhân sự' });
+  } else {
+    activeUsers.forEach((u, idx) => {
       const activeAsgs = activeAssignmentsByUser.get(u.id) || [];
       const totalDays = new Set(activeAsgs.map((a) => a.workDate)).size;
       const totalSites = new Set(activeAsgs.map((a) => a.openingId)).size;
@@ -185,35 +257,35 @@ export async function exportScheduleToExcel({
         else if (a.confirmationStatus === 'busy') busySlots++;
       }
 
-      return {
-        STT: idx + 1,
-        'Nhân sự': neutralizeSpreadsheetCell(u.internalName),
-        'Tên đăng nhập': neutralizeSpreadsheetCell(u.username),
-        'Bộ phận': neutralizeSpreadsheetCell(u.department || '-'),
-        'Tổng ngày công': totalDays,
-        'Số địa điểm': totalSites,
-        'Buổi đã xác nhận': confirmedSlots,
-        'Buổi chờ xác nhận': pendingSlots,
-        'Buổi báo bận': busySlots,
-        'Cảnh báo trùng': conflictCountByUser.get(u.id) || 0,
-      };
+      ws3.addRow({
+        stt: idx + 1,
+        staffName: neutralizeSpreadsheetCell(u.internalName),
+        username: neutralizeSpreadsheetCell(u.username),
+        department: neutralizeSpreadsheetCell(u.department || '-'),
+        totalDays,
+        totalSites,
+        confirmedSlots,
+        pendingSlots,
+        busySlots,
+        conflictCount: conflictCountByUser.get(u.id) || 0,
+      });
     });
-
-  const wb = XLSX.utils.book_new();
-  const ws1 = XLSX.utils.json_to_sheet(openingRows.length ? openingRows : [{ 'Thông báo': 'Chưa có dữ liệu lịch khai trương' }]);
-  const ws2 = XLSX.utils.json_to_sheet(allocationRows.length ? allocationRows : [{ 'Thông báo': 'Chưa có phân công nhân sự' }]);
-  const ws3 = XLSX.utils.json_to_sheet(staffSummaryRows.length ? staffSummaryRows : [{ 'Thông báo': 'Chưa có dữ liệu nhân sự' }]);
-
-  ws1['!cols'] = [{ wch: 5 }, { wch: 22 }, { wch: 24 }, { wch: 36 }, { wch: 28 }, { wch: 14 }, { wch: 16 }, { wch: 30 }, { wch: 38 }, { wch: 36 }];
-  ws2['!cols'] = [{ wch: 5 }, { wch: 22 }, { wch: 22 }, { wch: 24 }, { wch: 14 }, { wch: 16 }, { wch: 46 }, { wch: 15 }, { wch: 24 }, { wch: 16 }];
-  ws3['!cols'] = [{ wch: 5 }, { wch: 22 }, { wch: 16 }, { wch: 18 }, { wch: 15 }, { wch: 14 }, { wch: 16 }, { wch: 16 }, { wch: 14 }, { wch: 14 }];
-
-  XLSX.utils.book_append_sheet(wb, ws1, 'Lịch khai trương');
-  XLSX.utils.book_append_sheet(wb, ws2, 'Phân bổ nhân sự');
-  XLSX.utils.book_append_sheet(wb, ws3, 'Tổng hợp ngày công');
+  }
+  styleHeaderRow(ws3);
 
   const safeStamp = new Date().toISOString().slice(0, 10);
-  XLSX.writeFile(wb, `BaoCao_KhaiTruong_${safeStamp}.xlsx`);
+  const buffer = await workbook.xlsx.writeBuffer();
+  const blob = new Blob([buffer as ArrayBuffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `BaoCao_KhaiTruong_${safeStamp}.xlsx`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
   void dateWindowLabel;
 }
 

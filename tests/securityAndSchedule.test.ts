@@ -97,12 +97,19 @@ import {
 } from '../src/lib/pushDevice.ts';
 import { normalizeVapidSubject } from '../src/server/pushConfig.ts';
 import {
+  ALLOWED_PUSH_HOSTS,
+  AUDIT_LOG_DAILY_QUOTA_PER_USER,
+  AUDIT_LOG_MAX_ROWS,
+  AUDIT_LOG_RETENTION_DAYS,
   buildContentSecurityPolicy,
   canActorRecordAuditAction,
+  canActorWriteScopedAuditTarget,
   canCallerViewAuditEntry,
   canCallerViewAuditLogs,
   filterScopedPushRecipients,
+  isAllowedPushEndpoint,
   isBootstrapAdminEmailMatch,
+  isSensitiveServerPath,
   resolveAuditModuleSafe,
   shouldApplyHsts,
   type StaffDispatchProfile,
@@ -624,7 +631,8 @@ test('Live HTTP API Security: headers & unauthenticated rejection across protect
     { path: '/api/reminders/sync', method: 'POST', body: { openings: [], replaceAll: true } },
     { path: '/api/geocode?q=Hanoi', method: 'GET' },
     { path: '/api/resolve-maps-link', method: 'POST', body: { url: 'http://169.254.169.254/latest/meta-data/' } },
-    { path: '/api/legacy-export', method: 'GET' },
+    { path: '/api/audit/log', method: 'POST', body: { actionType: 'opening_create', targetType: 'opening', summary: 'test' } },
+    { path: '/api/audit/logs', method: 'GET' },
   ];
 
   for (const call of protectedCalls) {
@@ -2379,9 +2387,9 @@ test('v2.8.2 Optimization: lazy loading, dynamic export imports, and Vite chunk 
   assert.equal(fs.existsSync(fallbackPath), true, 'LazyLoadFallbacks.tsx must exist');
 
   const exportSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/utils/exportReports.ts'), 'utf8');
-  assert.equal(/^import\s+(?!type\b).*\s+from\s+['"]xlsx['"]/m.test(exportSrc), false, 'exportReports.ts must not statically import xlsx at runtime');
+  assert.equal(/^import\s+(?!type\b).*\s+from\s+['"]exceljs['"]/m.test(exportSrc), false, 'exportReports.ts must not statically import exceljs at runtime');
   assert.equal(/^import\s+(?!type\b).*\s+from\s+['"]jspdf['"]/m.test(exportSrc), false, 'exportReports.ts must not statically import jspdf at runtime');
-  assert.equal(exportSrc.includes("import('xlsx')"), true, 'exportReports.ts must dynamically import xlsx');
+  assert.equal(exportSrc.includes("import('exceljs')"), true, 'exportReports.ts must dynamically import exceljs');
   assert.equal(exportSrc.includes("import('jspdf')"), true, 'exportReports.ts must dynamically import jspdf');
 
   const ganttSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/GanttTimelineView.tsx'), 'utf8');
@@ -2719,8 +2727,10 @@ test('v2.8.11 Google AI Studio Dark Mode: scopes neutral charcoal palette to .da
   assert.equal(cssSrc.includes('background: #1e1f20;'), true, 'dark Gantt scrollbar track must use #1e1f20');
 
   const htmlSrc = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+  const themeInitSrc = fs.readFileSync(path.resolve(process.cwd(), 'public/theme-init.js'), 'utf8');
   assert.equal(htmlSrc.includes('<meta name="theme-color" content="#1e1f20" />'), true, 'index.html theme-color must default to #1e1f20');
-  assert.equal(htmlSrc.includes("themeMeta.setAttribute('content', isDark ? '#1e1f20' : '#f6f4ef')"), true, 'index.html boot script must sync theme-color');
+  assert.equal(htmlSrc.includes('<script src="/theme-init.js"></script>'), true, 'index.html must load /theme-init.js');
+  assert.equal(themeInitSrc.includes("themeMeta.setAttribute('content', isDark ? '#1e1f20' : '#f6f4ef')"), true, 'theme-init.js boot script must sync theme-color');
 
   const themePrefSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/utils/themePreference.ts'), 'utf8');
   assert.equal(
@@ -5007,10 +5017,10 @@ test('Security Hardening Rollup (8-Item Fix): VAPID/gitignore, scoped push dispa
     true
   );
   const aistudioAssets = fs.readdirSync(path.resolve(process.cwd(), 'public/assets/aistudio'));
-  assert.equal(
-    aistudioAssets.some((name) => name.startsWith('Screenshot_')),
-    false,
-    'Screenshots must be removed from public/assets/aistudio'
+  assert.deepEqual(
+    aistudioAssets,
+    ['Logo_HCN_Coffee_94717708.png'],
+    'public/assets/aistudio must retain only Logo_HCN_Coffee_94717708.png'
   );
 
   // 2. Server has zero hardcoded personal admin email & caches package version once at boot
@@ -5837,6 +5847,144 @@ test('Owner Conflict Exemption & Opening PIC Field (v3.9.0): exempts Owner from 
   assert.equal(appSrc.includes('onUpdatePic={updateOpeningPic}'), true);
 });
 
+test('Security Audit v3.8.2 Remediation (F1-F9) & Cleanup: blocks sensitive dev paths, enforces strict prod CSP & satellite map tiles, stops push SSRF, hardens audit logging, migrates to exceljs, and removes junk', () => {
+  // F1: Sensitive path matcher blocks DB, server sources, rules, scripts, tests, .env, .git, and Vite /@fs/ escapes
+  const blockedPaths = [
+    '/data/app.db',
+    '/data/app.db-wal',
+    '/server.ts',
+    '/firestore.rules',
+    '/src/server/securityHardening.ts',
+    '/scripts/rotate-vapid.ts',
+    '/tests/securityAndSchedule.test.ts',
+    '/.env',
+    '/.env.example',
+    '/.git/config',
+    '/package.json',
+    '/firebase-applet-config.json',
+    '/foo/../server.ts',
+    '/%2fdata/app.db',
+    '/@fs/app/applet/server.ts',
+  ];
+  for (const p of blockedPaths) {
+    assert.equal(isSensitiveServerPath(p), true, `Expected sensitive path to be blocked: ${p}`);
+  }
 
+  const allowedPaths = [
+    '/',
+    '/index.html',
+    '/theme-init.js',
+    '/src/main.tsx',
+    '/src/App.tsx',
+    '/assets/aistudio/Logo_HCN_Coffee_94717708.png',
+    '/api/health',
+    '/manifest.webmanifest',
+  ];
+  for (const p of allowedPaths) {
+    assert.equal(isSensitiveServerPath(p), false, `Expected public/client path to remain accessible: ${p}`);
+  }
 
+  const viteSrc = fs.readFileSync(path.resolve(process.cwd(), 'vite.config.ts'), 'utf8');
+  assert.equal(viteSrc.includes('deny:'), true);
+  assert.equal(viteSrc.includes("**/data/**"), true);
+  assert.equal(viteSrc.includes("**/server.ts"), true);
+  assert.equal(viteSrc.includes("**/firestore.rules*"), true);
 
+  // F3: Production CSP removes script-src 'unsafe-inline', adds ArcGIS satellite tiles, and trims unused connect-src hosts
+  const prodCsp = buildContentSecurityPolicy(true);
+  const scriptSrcDirective = prodCsp.split('; ').find((d) => d.startsWith('script-src ')) || '';
+  const imgSrcDirective = prodCsp.split('; ').find((d) => d.startsWith('img-src ')) || '';
+  const connectSrcDirective = prodCsp.split('; ').find((d) => d.startsWith('connect-src ')) || '';
+  assert.equal(scriptSrcDirective.includes("'unsafe-inline'"), false, 'Prod CSP script-src must disallow unsafe-inline');
+  assert.equal(imgSrcDirective.includes('https://server.arcgisonline.com'), true, 'CSP img-src must allow ArcGIS satellite tiles');
+  assert.equal(connectSrcDirective.includes('cloudfunctions.net'), false, 'CSP connect-src must remove unused cloudfunctions.net');
+  assert.equal(connectSrcDirective.includes('nominatim.openstreetmap.org'), false, 'Browser must not connect directly to nominatim');
+  assert.equal(connectSrcDirective.includes('photon.komoot.io'), false, 'Browser must not connect directly to photon');
+
+  const htmlSrc = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+  assert.equal(htmlSrc.includes('<script src="/theme-init.js"></script>'), true);
+  assert.equal(/<script(?![^>]*\bsrc=)/i.test(htmlSrc), false, 'index.html must contain zero inline <script> tags');
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'public/theme-init.js')), true);
+
+  // F5: Web Push SSRF allowlist rejects non-HTTPS, custom ports, embedded creds, lookalikes, and internal IPs
+  assert.equal(ALLOWED_PUSH_HOSTS.includes('fcm.googleapis.com'), true);
+  assert.equal(isAllowedPushEndpoint('https://fcm.googleapis.com/fcm/send/abc123'), true);
+  assert.equal(isAllowedPushEndpoint('https://updates.push.services.mozilla.com/wpush/v2/xyz'), true);
+  assert.equal(isAllowedPushEndpoint('https://web.push.apple.com/Qabcdef'), true);
+  assert.equal(isAllowedPushEndpoint('https://wns2-sg2p.notify.windows.com/?token=123'), true);
+
+  assert.equal(isAllowedPushEndpoint('http://fcm.googleapis.com/fcm/send/abc'), false);
+  assert.equal(isAllowedPushEndpoint('https://fcm.googleapis.com:8443/fcm/send/abc'), false);
+  assert.equal(isAllowedPushEndpoint('https://user:pass@fcm.googleapis.com/fcm/send/abc'), false);
+  assert.equal(isAllowedPushEndpoint('https://fcm.googleapis.com.evil.com/fcm/send/abc'), false);
+  assert.equal(isAllowedPushEndpoint('https://127.0.0.1/hook'), false);
+  assert.equal(isAllowedPushEndpoint('https://169.254.169.254/latest/meta-data/'), false);
+  assert.equal(isAllowedPushEndpoint('https://example.com/push'), false);
+
+  // F2 & F6: Audit log retention constants, Cloud Logging output, and scoped write enforcement
+  assert.equal(AUDIT_LOG_RETENTION_DAYS, 90);
+  assert.equal(AUDIT_LOG_MAX_ROWS, 5000);
+  assert.equal(AUDIT_LOG_DAILY_QUOTA_PER_USER, 400);
+
+  assert.equal(
+    canActorWriteScopedAuditTarget({
+      caller: {
+        role: 'store_manager',
+        canApproveGoogleLink: false,
+        canManageTakeawayChain: false,
+        assignedStoreIds: ['str_1'],
+        assignedKioskIds: ['ksk_1'],
+      },
+      actionType: 'kiosk_update',
+      storeId: 'str_2',
+      kioskId: 'ksk_2',
+    }),
+    false
+  );
+  assert.equal(
+    canActorWriteScopedAuditTarget({
+      caller: {
+        role: 'store_manager',
+        canApproveGoogleLink: false,
+        canManageTakeawayChain: false,
+        assignedStoreIds: ['str_1'],
+        assignedKioskIds: ['ksk_1'],
+      },
+      actionType: 'kiosk_update',
+      storeId: 'str_1',
+      kioskId: 'ksk_1',
+    }),
+    true
+  );
+
+  // F1/F2/F5/F6/F8/F9 wiring checks in server.ts, package.json, useRealtimeSync.ts & repo hygiene
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.equal(serverSrc.includes('isSensitiveServerPath'), true);
+  assert.equal(serverSrc.includes('isAllowedPushEndpoint'), true);
+  assert.equal(serverSrc.includes('pruneAuditLogsRetention'), true);
+  assert.equal(serverSrc.includes('emitStructuredAuditLog'), true);
+  assert.equal(serverSrc.includes("severity: 'NOTICE'"), true);
+  assert.equal(serverSrc.includes('canActorWriteScopedAuditTarget'), true);
+  assert.equal(serverSrc.includes('/api/legacy-export'), false);
+  assert.equal(serverSrc.includes('readLegacySqliteSnapshot'), false);
+
+  const syncSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useRealtimeSync.ts'), 'utf8');
+  assert.equal(syncSrc.includes('/api/legacy-export'), false);
+
+  const exportSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/utils/exportReports.ts'), 'utf8');
+  assert.equal(exportSrc.includes('new ExcelJS.Workbook()'), true);
+  assert.equal(exportSrc.includes('xlsx'), true); // .xlsx MIME / method only, no sheetjs import
+  assert.equal(exportSrc.includes("import('xlsx')"), false);
+
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as {
+    scripts?: Record<string, string>;
+    dependencies?: Record<string, string>;
+  };
+  assert.equal(pkg.scripts?.start, 'NODE_ENV=production node server.ts');
+  assert.equal(pkg.scripts?.['test:rules']?.includes('npx --yes firebase-tools@15'), true);
+  assert.equal(Boolean(pkg.dependencies?.exceljs), true);
+  assert.equal(Boolean(pkg.dependencies?.xlsx), false);
+  assert.equal(Boolean(pkg.dependencies?.['@google/genai']), false);
+  assert.equal(Boolean(pkg.dependencies?.['@vis.gl/react-google-maps']), false);
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'favicon.ico')), false, 'Duplicate root favicon.ico must be deleted');
+});

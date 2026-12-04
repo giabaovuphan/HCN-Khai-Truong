@@ -27,13 +27,19 @@ import {
   verifyFirebaseIdTokenWithProject,
 } from './src/server/firebaseAuth.ts';
 import {
+  AUDIT_LOG_DAILY_QUOTA_PER_USER,
+  AUDIT_LOG_MAX_ROWS,
+  AUDIT_LOG_RETENTION_DAYS,
   type AuditViewerContext,
   buildContentSecurityPolicy,
   canActorRecordAuditAction,
+  canActorWriteScopedAuditTarget,
   canCallerViewAuditEntry,
   canCallerViewAuditLogs,
   filterScopedPushRecipients,
+  isAllowedPushEndpoint,
   isBootstrapAdminEmailMatch,
+  isSensitiveServerPath,
   resolveAuditModuleSafe,
   shouldApplyHsts,
   type StaffDispatchProfile,
@@ -59,21 +65,12 @@ import {
 } from './src/lib/firestoreValidation.ts';
 import type {
   AppModuleId,
-  AppNotification,
-  Assignment,
   AuditLogActionType,
   AuditLogChangeItem,
   AuditLogModule,
   AuditLogTargetType,
-  ConfirmationStatus,
-  LegacyUserRole,
-  NotificationType,
-  OpeningEvent,
-  OpeningStatus,
   SessionCapabilities,
-  UserProfile,
   UserRole,
-  WorkSession,
 } from './src/shared/types.ts';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -394,111 +391,6 @@ function createRateLimiter(maxRequests: number, windowMs: number) {
   };
 }
 
-function readLegacySqliteSnapshot(): {
-  hasData: boolean;
-  users: UserProfile[];
-  openings: OpeningEvent[];
-  assignments: Assignment[];
-  notifications: AppNotification[];
-} {
-  if (!fs.existsSync(DB_PATH)) {
-    return { hasData: false, users: [], openings: [], assignments: [], notifications: [] };
-  }
-
-  let sqliteDb: Database.Database | null = null;
-  try {
-    sqliteDb = new Database(DB_PATH, { readonly: true });
-    const tables = sqliteDb
-      .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
-      .all() as { name: string }[];
-    const tableSet = new Set(tables.map((t) => t.name));
-    if (!tableSet.has('users') || !tableSet.has('openings') || !tableSet.has('assignments')) {
-      return { hasData: false, users: [], openings: [], assignments: [], notifications: [] };
-    }
-
-    const userRows = sqliteDb
-      .prepare(
-        'SELECT id, internal_name, username, role, phone, department, is_active, created_at FROM users ORDER BY role ASC, internal_name ASC'
-      )
-      .all() as Record<string, unknown>[];
-    const openingRows = sqliteDb
-      .prepare('SELECT * FROM openings ORDER BY start_date ASC, created_at DESC')
-      .all() as Record<string, unknown>[];
-    const assignmentRows = sqliteDb
-      .prepare('SELECT * FROM assignments ORDER BY work_date ASC, session ASC')
-      .all() as Record<string, unknown>[];
-    const notificationRows = tableSet.has('notifications')
-      ? (sqliteDb.prepare('SELECT * FROM notifications ORDER BY created_at DESC LIMIT 200').all() as Record<
-          string,
-          unknown
-        >[])
-      : [];
-
-    const users: UserProfile[] = userRows.map((row) => ({
-      id: String(row.id),
-      internalName: String(row.internal_name),
-      username: String(row.username),
-      role: normalizeUserRole(row.role as LegacyUserRole),
-      phone: String(row.phone || ''),
-      department: String(row.department || ''),
-      isActive: Number(row.is_active) === 1,
-      createdAt: String(row.created_at),
-    }));
-
-    const openings: OpeningEvent[] = openingRows.map((row) => ({
-      id: String(row.id),
-      customerName: String(row.customer_name),
-      locationName: String(row.location_name),
-      address: String(row.address),
-      lat: row.lat !== null && row.lat !== undefined ? Number(row.lat) : null,
-      lng: row.lng !== null && row.lng !== undefined ? Number(row.lng) : null,
-      mapsUrl: String(row.maps_url || ''),
-      startDate: String(row.start_date),
-      endDate: String(row.end_date),
-      notes: String(row.notes || ''),
-      status: row.status as OpeningStatus,
-      createdBy: String(row.created_by),
-      createdAt: String(row.created_at),
-      updatedAt: String(row.updated_at),
-    }));
-
-    const assignments: Assignment[] = assignmentRows.map((row) => ({
-      id: String(row.id),
-      openingId: String(row.opening_id),
-      userId: String(row.user_id),
-      workDate: String(row.work_date),
-      session: row.session as WorkSession,
-      confirmationStatus: row.confirmation_status as ConfirmationStatus,
-      busyNote: String(row.busy_note || ''),
-      updatedAt: String(row.updated_at),
-    }));
-
-    const notifications: AppNotification[] = notificationRows.map((row) => ({
-      id: String(row.id),
-      recipientUserId: String(row.recipient_user_id),
-      actorUserId: row.actor_user_id ? String(row.actor_user_id) : null,
-      openingId: row.opening_id ? String(row.opening_id) : null,
-      type: row.type as NotificationType,
-      title: String(row.title),
-      message: String(row.message),
-      requiresConfirmation: Number(row.requires_confirmation) === 1,
-      isRead: Number(row.is_read) === 1,
-      createdAt: String(row.created_at),
-    }));
-
-    return {
-      hasData: users.length > 0 || openings.length > 0 || assignments.length > 0,
-      users,
-      openings,
-      assignments,
-      notifications,
-    };
-  } catch {
-    return { hasData: false, users: [], openings: [], assignments: [], notifications: [] };
-  } finally {
-    sqliteDb?.close();
-  }
-}
 
 const SERVER_MAPS_API_KEY =
   process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY || '';
@@ -942,6 +834,14 @@ async function startServer(): Promise<void> {
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     next();
   });
+  // Block direct access to local DB, server sources, rules, scripts, tests, and config across ALL modes (dev & prod)
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (isSensitiveServerPath(req.originalUrl || req.path || '')) {
+      res.status(404).type('text/plain').send('Not Found');
+      return;
+    }
+    next();
+  });
   app.use(express.json({ limit: '2mb' }));
 
   const geocodeLimiter = createRateLimiter(30, 60_000);
@@ -1039,6 +939,25 @@ async function startServer(): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_audit_logs_opening_id ON audit_logs (opening_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_audit_logs_kiosk_id ON audit_logs (kiosk_id, created_at DESC);
   `);
+
+  function pruneAuditLogsRetention(): void {
+    try {
+      const cutoffIso = new Date(Date.now() - AUDIT_LOG_RETENTION_DAYS * 86_400_000).toISOString();
+      pushDb.prepare('DELETE FROM audit_logs WHERE created_at < ?').run(cutoffIso);
+      pushDb
+        .prepare(
+          `DELETE FROM audit_logs
+           WHERE id NOT IN (
+             SELECT id FROM audit_logs ORDER BY created_at DESC LIMIT ?
+           )`
+        )
+        .run(AUDIT_LOG_MAX_ROWS);
+    } catch {
+      // Best-effort SQLite audit retention pruning
+    }
+  }
+  pruneAuditLogsRetention();
+  setInterval(pruneAuditLogsRetention, 6 * 60 * 60 * 1000).unref();
 
   function getOrCreateVapidKeys(): { publicKey: string; privateKey: string } {
     const envPub = (process.env.VAPID_PUBLIC_KEY || '').trim();
@@ -1218,7 +1137,7 @@ async function startServer(): Promise<void> {
         const deviceId = String(f.deviceId?.stringValue || '').trim();
         const p256dh = String(f.p256dh?.stringValue || '').trim();
         const authKey = String(f.auth?.stringValue || '').trim();
-        if (!endpoint || !endpoint.startsWith('https://') || !uid || !staffId || !p256dh || !authKey) {
+        if (!endpoint || !isAllowedPushEndpoint(endpoint) || !uid || !staffId || !p256dh || !authKey) {
           continue;
         }
         if (options.targetStaffIds && options.targetStaffIds.length > 0 && !options.targetStaffIds.includes(staffId)) {
@@ -1338,8 +1257,28 @@ async function startServer(): Promise<void> {
 
     await Promise.allSettled(
       rows.map(async (row) => {
+        if (!isAllowedPushEndpoint(row.endpoint)) {
+          pushDb.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(row.endpoint);
+          failures.push({
+            statusCode: 400,
+            host: 'disallowed-host',
+            reason: 'Blocked disallowed push endpoint host',
+            pruned: true,
+          });
+          return;
+        }
         try {
           const sub = JSON.parse(row.subscription_json) as WebPushSubscription;
+          if (!sub?.endpoint || !isAllowedPushEndpoint(sub.endpoint) || sub.endpoint !== row.endpoint) {
+            pushDb.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(row.endpoint);
+            failures.push({
+              statusCode: 400,
+              host: 'disallowed-host',
+              reason: 'Blocked malformed push subscription endpoint',
+              pruned: true,
+            });
+            return;
+          }
           await webpush.sendNotification(sub, message, {
             TTL: 86400,
             urgency: 'high',
@@ -1855,8 +1794,8 @@ async function startServer(): Promise<void> {
     const reminderBeforeDay = req.body?.reminderBeforeDay === false ? 0 : 1;
     const userAgent = String(req.body?.userAgent || req.headers['user-agent'] || '').slice(0, 300);
 
-    if (!safeEndpoint || !safeEndpoint.startsWith('https://')) {
-      res.status(400).json({ error: 'Endpoint thông báo đẩy không hợp lệ.' });
+    if (!safeEndpoint || !isAllowedPushEndpoint(safeEndpoint)) {
+      res.status(400).json({ error: 'Endpoint thông báo đẩy không thuộc dịch vụ hợp lệ (FCM/Mozilla/Apple/Windows).' });
       return;
     }
 
@@ -2408,6 +2347,52 @@ async function startServer(): Promise<void> {
     return ctx;
   }
 
+  type FirestoreRestDocResult = {
+    status: number;
+    fields?: Record<string, { stringValue?: string } | undefined>;
+  };
+
+  async function fetchFirestoreDocForAudit(
+    bearerToken: string,
+    collectionId: string,
+    docId: string
+  ): Promise<FirestoreRestDocResult> {
+    try {
+      const projectId = firebaseConfig.projectId;
+      const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        projectId
+      )}/databases/${encodeURIComponent(dbId)}/documents/${encodeURIComponent(
+        collectionId
+      )}/${encodeURIComponent(docId)}`;
+      const resp = await fetch(url, {
+        headers: { Authorization: `Bearer ${bearerToken}` },
+        signal: AbortSignal.timeout(3000),
+      });
+      if (!resp.ok) {
+        return { status: resp.status };
+      }
+      const json = (await resp.json()) as {
+        fields?: Record<string, { stringValue?: string } | undefined>;
+      };
+      return { status: resp.status, fields: json.fields };
+    } catch {
+      return { status: 0 };
+    }
+  }
+
+  function emitStructuredAuditLog(entry: Record<string, unknown>): void {
+    console.log(
+      JSON.stringify({
+        severity: 'NOTICE',
+        message: 'audit',
+        audit: entry,
+      })
+    );
+  }
+
+  let auditInsertCounter = 0;
+
   app.post('/api/audit/log', requireFirebaseAuth, requireActiveMember, auditLimiter, async (req: AuthedRequest, res: Response) => {
     const access = req.memberAccess!;
     const validated = validateAuditLogPayload(req.body);
@@ -2421,14 +2406,160 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const actorUid = req.firebaseClaims!.uid;
+    const todayPrefix = new Date().toISOString().slice(0, 10);
+    const dailyCountRow = pushDb
+      .prepare('SELECT COUNT(*) as cnt FROM audit_logs WHERE actor_uid = ? AND created_at >= ?')
+      .get(actorUid, `${todayPrefix}T00:00:00.000Z`) as { cnt?: number } | undefined;
+    if (Number(dailyCountRow?.cnt || 0) >= AUDIT_LOG_DAILY_QUOTA_PER_USER) {
+      res.status(429).json({ error: 'Bạn đã đạt giới hạn số bản ghi nhật ký kiểm toán trong ngày.' });
+      return;
+    }
+
     const resolvedModule = resolveAuditModuleSafe(validated.module, validated.actionType);
-    const storeId = validated.storeId || '';
-    const kioskId = validated.kioskId || '';
-    const openingId = validated.openingId || '';
+    let storeId = validated.storeId || '';
+    const kioskId =
+      validated.kioskId || (validated.targetType === 'kiosk' ? validated.targetId : '');
+    const openingId =
+      validated.openingId || (validated.targetType === 'opening' ? validated.targetId : '');
+
+    if (!canActorWriteScopedAuditTarget({
+      caller: access,
+      actionType: validated.actionType,
+      storeId: storeId || undefined,
+      kioskId: kioskId || undefined,
+    })) {
+      res.status(403).json({ error: 'Cửa hàng hoặc quầy takeaway nằm ngoài phạm vi quản lý của bạn.' });
+      return;
+    }
+
+    // Server-side existence & scope verification against Firestore documents (F6)
+    const token = req.firebaseToken!;
+    if (kioskId) {
+      const kioskDoc = await fetchFirestoreDocForAudit(token, 'takeawayKiosks', kioskId);
+      if (kioskDoc.status === 404) {
+        res.status(400).json({ error: 'Không tìm thấy quầy takeaway trong hệ thống.' });
+        return;
+      }
+      if (kioskDoc.status === 200 && kioskDoc.fields) {
+        const authoritativeStoreId = String(kioskDoc.fields.storeId?.stringValue || '').trim();
+        if (storeId && authoritativeStoreId && storeId !== authoritativeStoreId) {
+          res.status(403).json({ error: 'Mã cửa hàng không khớp với quầy takeaway thực tế.' });
+          return;
+        }
+        if (authoritativeStoreId) {
+          storeId = authoritativeStoreId;
+        }
+        if (!canActorWriteScopedAuditTarget({
+          caller: access,
+          actionType: validated.actionType,
+          storeId: storeId || undefined,
+          kioskId,
+        })) {
+          res.status(403).json({ error: 'Quầy takeaway không thuộc cửa hàng bạn quản lý.' });
+          return;
+        }
+      }
+    }
+
+    if (storeId && !kioskId && validated.actionType !== 'unit_delete') {
+      const storeDoc = await fetchFirestoreDocForAudit(token, 'stores', storeId);
+      if (storeDoc.status === 404) {
+        res.status(400).json({ error: 'Không tìm thấy cửa hàng hoặc đơn vị trong hệ thống.' });
+        return;
+      }
+    }
+
+    if (openingId && validated.actionType !== 'opening_delete') {
+      const openingDoc = await fetchFirestoreDocForAudit(token, 'openings', openingId);
+      if (openingDoc.status === 404) {
+        res.status(400).json({ error: 'Không tìm thấy lịch khai trương mục tiêu.' });
+        return;
+      }
+    }
+
+    if (validated.targetId) {
+      if (validated.targetType === 'attendance') {
+        const attDoc = await fetchFirestoreDocForAudit(token, 'kioskAttendances', validated.targetId);
+        if (attDoc.status === 404) {
+          res.status(400).json({ error: 'Không tìm thấy bản ghi chấm công mục tiêu.' });
+          return;
+        }
+        if (attDoc.status === 200 && attDoc.fields) {
+          const attKioskId = String(attDoc.fields.kioskId?.stringValue || '').trim();
+          const attUserUid = String(attDoc.fields.userUid?.stringValue || '').trim();
+          if (kioskId && attKioskId && attKioskId !== kioskId) {
+            res.status(403).json({ error: 'Bản ghi chấm công không khớp với quầy takeaway.' });
+            return;
+          }
+          if (attUserUid && attUserUid !== actorUid && access.role === 'staff') {
+            res.status(403).json({ error: 'Không thể ghi nhật ký chấm công cho nhân sự khác.' });
+            return;
+          }
+        }
+      } else if (validated.targetType === 'feedback') {
+        const fbDoc = await fetchFirestoreDocForAudit(token, 'kioskFeedbacks', validated.targetId);
+        if (fbDoc.status === 404) {
+          res.status(400).json({ error: 'Không tìm thấy phản hồi mục tiêu.' });
+          return;
+        }
+        if (fbDoc.status === 200 && fbDoc.fields) {
+          const fbKioskId = String(fbDoc.fields.kioskId?.stringValue || '').trim();
+          const fbAuthorUid = String(fbDoc.fields.authorUid?.stringValue || '').trim();
+          if (kioskId && fbKioskId && fbKioskId !== kioskId) {
+            res.status(403).json({ error: 'Phản hồi không khớp với quầy takeaway.' });
+            return;
+          }
+          if (validated.actionType === 'feedback_create' && fbAuthorUid && fbAuthorUid !== actorUid && access.role === 'staff') {
+            res.status(403).json({ error: 'Không thể ghi nhật ký phản hồi thay cho người khác.' });
+            return;
+          }
+        }
+      } else if (validated.targetType === 'assignment') {
+        const asgDoc = await fetchFirestoreDocForAudit(token, 'assignments', validated.targetId);
+        if (asgDoc.status === 404) {
+          res.status(400).json({ error: 'Không tìm thấy phân công mục tiêu.' });
+          return;
+        }
+        if (
+          asgDoc.status === 200 &&
+          asgDoc.fields &&
+          !access.canScheduleOpenings &&
+          access.role !== 'admin' &&
+          access.role !== 'owner'
+        ) {
+          const asgUserId = String(asgDoc.fields.userId?.stringValue || '').trim();
+          const asgUid = String(asgDoc.fields.assigneeUid?.stringValue || '').trim();
+          if ((asgUserId && access.staffId && asgUserId !== access.staffId) && asgUid !== actorUid) {
+            res.status(403).json({ error: 'Không thể ghi nhật ký xác nhận phân công của người khác.' });
+            return;
+          }
+        }
+      } else if (validated.targetType === 'dayoff' && validated.actionType !== 'dayoff_delete') {
+        const dayOffDoc = await fetchFirestoreDocForAudit(token, 'staffDayOffs', validated.targetId);
+        if (dayOffDoc.status === 404) {
+          res.status(400).json({ error: 'Không tìm thấy lịch off mục tiêu.' });
+          return;
+        }
+        if (
+          dayOffDoc.status === 200 &&
+          dayOffDoc.fields &&
+          !isChainOperatorRole(access.role) &&
+          access.role !== 'admin' &&
+          access.role !== 'owner'
+        ) {
+          const dayOffUserId = String(dayOffDoc.fields.userId?.stringValue || '').trim();
+          if (dayOffUserId && access.staffId && dayOffUserId !== access.staffId) {
+            res.status(403).json({ error: 'Không thể ghi nhật ký lịch off cho nhân sự khác.' });
+            return;
+          }
+        }
+      }
+    }
+
     const changes = validated.changes || [];
     const changesJson = JSON.stringify(changes);
 
-    const actorUid = req.firebaseClaims!.uid;
     const actorUserId = access.staffId || actorUid;
     const actorRole = access.role;
     const actorName = await resolveAuthoritativeActorName(req);
@@ -2464,25 +2595,34 @@ async function startServer(): Promise<void> {
         createdAt
       );
 
+    auditInsertCounter += 1;
+    if (auditInsertCounter % 50 === 0) {
+      pruneAuditLogsRetention();
+    }
+
+    const publicEntry = {
+      id,
+      actorUid,
+      actorUserId,
+      actorName,
+      actorRole,
+      module: resolvedModule,
+      actionType: validated.actionType,
+      targetType: validated.targetType,
+      targetId: validated.targetId,
+      targetLabel: validated.targetLabel,
+      storeId: storeId || undefined,
+      kioskId: kioskId || undefined,
+      openingId: openingId || undefined,
+      changes: changes.length > 0 ? changes : undefined,
+      summary: validated.summary,
+      createdAt,
+    };
+
+    emitStructuredAuditLog(publicEntry);
+
     res.status(201).json({
-      entry: {
-        id,
-        actorUid,
-        actorUserId,
-        actorName,
-        actorRole,
-        module: resolvedModule,
-        actionType: validated.actionType,
-        targetType: validated.targetType,
-        targetId: validated.targetId,
-        targetLabel: validated.targetLabel,
-        storeId: storeId || undefined,
-        kioskId: kioskId || undefined,
-        openingId: openingId || undefined,
-        changes: changes.length > 0 ? changes : undefined,
-        summary: validated.summary,
-        createdAt,
-      },
+      entry: publicEntry,
     });
   });
 
@@ -2740,16 +2880,6 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // --- ONE-TIME LEGACY SQLITE EXPORT (Protected for Admin / Bootstrap Admin only) ---
-  app.get('/api/legacy-export', requireFirebaseAuth, async (req: AuthedRequest, res: Response) => {
-    const claims = req.firebaseClaims!;
-    const access = await resolveMemberAccess(claims, req.firebaseToken!);
-    if (!isBootstrapAdminEmail(claims.email) && access?.role !== 'admin') {
-      res.status(403).json({ error: 'Chỉ Quản trị viên hệ thống mới có quyền đọc dữ liệu chuyển đổi.' });
-      return;
-    }
-    res.json(readLegacySqliteSnapshot());
-  });
 
   // --- GEOCODING & GOOGLE MAPS LINK RESOLVER ---
   app.get('/api/geocode', requireFirebaseAuth, requireActiveMember, geocodeLimiter, async (req: AuthedRequest, res: Response) => {

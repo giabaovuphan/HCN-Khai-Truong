@@ -94,6 +94,7 @@ export default defineConfig(() => {
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
           'pwa-badge-96x96.png',
+          'theme-init.js',
         ],
         manifest: {
           id: '/',
@@ -197,6 +198,23 @@ export default defineConfig(() => {
       hmr: false as const,
       ws: false as const,
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      fs: {
+        deny: [
+          '**/data/**',
+          '**/*.db',
+          '**/*.db-*',
+          '**/*.sqlite*',
+          '**/server.ts',
+          '**/server.js',
+          '**/firestore.rules*',
+          '**/firebase-applet-config.json',
+          '**/src/server/**',
+          '**/scripts/**',
+          '**/tests/**',
+          '**/.env*',
+          '**/.git/**',
+        ],
+      },
     },
   };
 });

@@ -1,3 +1,4 @@
+import path from 'node:path';
 import {
   hasGlobalTakeawayAccessRole,
   inferAuditModuleFromAction,
@@ -17,6 +18,114 @@ import type {
   UserRole,
 } from '../shared/types.ts';
 
+const SENSITIVE_PATH_PREFIXES = [
+  '/data/',
+  '/.git/',
+  '/.aistudio/',
+  '/src/server/',
+  '/scripts/',
+  '/tests/',
+  '/node_modules/',
+];
+
+const SENSITIVE_EXACT_PATHS = new Set([
+  '/data',
+  '/.git',
+  '/.aistudio',
+  '/src/server',
+  '/scripts',
+  '/tests',
+  '/node_modules',
+]);
+
+const SENSITIVE_FILENAMES = new Set([
+  'server.ts',
+  'server.js',
+  'firestore.rules',
+  'firestore.rules.test.ts',
+  'firebase-blueprint.json',
+  'firebase.json',
+  'firebase-applet-config.json',
+  'security_spec.md',
+  'walkthrough.md',
+  'versioning.md',
+  'package.json',
+  'package-lock.json',
+  'bun.lock',
+  'tsconfig.json',
+  'vite.config.ts',
+  'eslint.config.js',
+  'metadata.json',
+]);
+
+const SENSITIVE_EXTENSIONS = [
+  '.db',
+  '.db-wal',
+  '.db-shm',
+  '.db-journal',
+  '.sqlite',
+  '.sqlite3',
+  '.rules',
+  '.bak',
+  '.sql',
+];
+
+export function isSensitiveServerPath(rawUrlPath: string): boolean {
+  const withoutQuery = String(rawUrlPath || '').split('?')[0].split('#')[0];
+  let decoded = withoutQuery;
+  try {
+    decoded = decodeURIComponent(withoutQuery);
+  } catch {
+    return true;
+  }
+
+  const slashNormalized = decoded.replace(/\\/g, '/').replace(/\/+/g, '/');
+  const candidates = [slashNormalized];
+  if (slashNormalized.startsWith('/@fs/')) {
+    const rest = slashNormalized.slice(4);
+    candidates.push(rest);
+  }
+
+  for (const candidate of candidates) {
+    const normalized = path.posix.normalize(candidate.startsWith('/') ? candidate : `/${candidate}`).toLowerCase();
+    if (SENSITIVE_EXACT_PATHS.has(normalized)) return true;
+    for (const prefix of SENSITIVE_PATH_PREFIXES) {
+      if (normalized.startsWith(prefix) || normalized.includes(prefix)) {
+        return true;
+      }
+    }
+    const base = path.posix.basename(normalized);
+    if (base.startsWith('.env') || base.startsWith('.version-state')) return true;
+    if (SENSITIVE_FILENAMES.has(base)) return true;
+    for (const ext of SENSITIVE_EXTENSIONS) {
+      if (base.endsWith(ext)) return true;
+    }
+  }
+
+  return false;
+}
+
+export const ALLOWED_PUSH_HOSTS = [
+  'fcm.googleapis.com',
+  'updates.push.services.mozilla.com',
+  'push.services.mozilla.com',
+  'push.apple.com',
+  'notify.windows.com',
+] as const;
+
+export function isAllowedPushEndpoint(raw: string): boolean {
+  try {
+    const u = new URL(String(raw || '').trim());
+    if (u.protocol !== 'https:') return false;
+    if (u.port && u.port !== '443') return false;
+    if (u.username || u.password) return false;
+    const host = u.hostname.toLowerCase();
+    return ALLOWED_PUSH_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+  } catch {
+    return false;
+  }
+}
+
 export const AI_STUDIO_FRAME_ANCESTORS = [
   "'self'",
   'https://aistudio.google.com',
@@ -28,7 +137,7 @@ export const AI_STUDIO_FRAME_ANCESTORS = [
 export function buildContentSecurityPolicy(isProduction: boolean): string {
   const scriptSrc = [
     "'self'",
-    "'unsafe-inline'",
+    ...(isProduction ? [] : ["'unsafe-inline'"]),
     'https://apis.google.com',
     'https://www.gstatic.com',
   ];
@@ -37,15 +146,13 @@ export function buildContentSecurityPolicy(isProduction: boolean): string {
     "'self'",
     'https://*.googleapis.com',
     'https://*.firebaseio.com',
-    'https://*.cloudfunctions.net',
     'https://firestore.googleapis.com',
     'https://identitytoolkit.googleapis.com',
     'https://securetoken.googleapis.com',
-    'https://nominatim.openstreetmap.org',
-    'https://photon.komoot.io',
     'https://maps.googleapis.com',
     'https://*.tile.openstreetmap.org',
     'https://*.basemaps.cartocdn.com',
+    'https://server.arcgisonline.com',
   ];
 
   if (!isProduction) {
@@ -61,7 +168,7 @@ export function buildContentSecurityPolicy(isProduction: boolean): string {
     `script-src ${scriptSrc.join(' ')}`,
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' data: https://fonts.gstatic.com",
-    "img-src 'self' data: blob: https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com https://maps.gstatic.com https://maps.googleapis.com https://*.googleusercontent.com",
+    "img-src 'self' data: blob: https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com https://server.arcgisonline.com https://maps.gstatic.com https://maps.googleapis.com https://*.googleusercontent.com",
     `connect-src ${connectSrc.join(' ')}`,
     "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://*.google.com",
     "worker-src 'self' blob:",
@@ -447,6 +554,57 @@ export function canActorRecordAuditAction(
     );
   }
   return caller.canCreateStaff || caller.canApproveGoogleLink;
+}
+
+export const AUDIT_LOG_RETENTION_DAYS = 90;
+export const AUDIT_LOG_MAX_ROWS = 5000;
+export const AUDIT_LOG_DAILY_QUOTA_PER_USER = 400;
+
+export function canActorWriteScopedAuditTarget(input: {
+  caller: {
+    role: UserRole;
+    canApproveGoogleLink: boolean;
+    canManageTakeawayChain: boolean;
+    assignedStoreIds: string[];
+    assignedKioskIds: string[];
+  };
+  actionType: AuditLogActionType;
+  storeId?: string;
+  kioskId?: string;
+}): boolean {
+  const { caller, actionType, storeId, kioskId } = input;
+  if (
+    caller.role === 'admin' ||
+    caller.role === 'owner' ||
+    caller.canApproveGoogleLink ||
+    caller.canManageTakeawayChain
+  ) {
+    return true;
+  }
+
+  const callerStores = sanitizeStoreIds(caller.assignedStoreIds);
+  const callerKiosks = sanitizeKioskIds(caller.assignedKioskIds);
+  const isUnscopedChainMgr =
+    caller.role === 'chain_manager' && callerStores.length === 0 && callerKiosks.length === 0;
+  if (isUnscopedChainMgr) {
+    return true;
+  }
+
+  if (TAKEAWAY_MANAGER_ACTIONS.has(actionType)) {
+    if (kioskId && callerKiosks.includes(kioskId)) return true;
+    if (storeId && callerStores.includes(storeId)) return true;
+    return false;
+  }
+
+  if (actionType.startsWith('unit_') && storeId) {
+    return callerStores.includes(storeId);
+  }
+
+  if (storeId && !STAFF_SELF_SERVICE_ACTIONS.has(actionType) && !OPENING_MANAGER_ACTIONS.has(actionType)) {
+    return callerStores.includes(storeId);
+  }
+
+  return true;
 }
 
 export interface AuditViewerContext {
