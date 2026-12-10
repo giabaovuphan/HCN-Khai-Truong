@@ -64,6 +64,33 @@ function attachNoStoreMiddleware(
   });
 }
 
+function readFirebaseClientConfig(): Record<string, string> {
+  try {
+    const raw = fs.readFileSync(path.resolve(ROOT_DIR, 'firebase-applet-config.json'), 'utf8');
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const allowedKeys = [
+      'projectId',
+      'appId',
+      'apiKey',
+      'authDomain',
+      'firestoreDatabaseId',
+      'storageBucket',
+      'messagingSenderId',
+      'oAuthClientId',
+    ];
+    const clean: Record<string, string> = {};
+    for (const key of allowedKeys) {
+      const value = parsed[key];
+      if (typeof value === 'string' && value.trim()) {
+        clean[key] = value.trim();
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
 export default defineConfig(() => {
   const appVersion = readPackageVersion();
   return {
@@ -71,6 +98,21 @@ export default defineConfig(() => {
       __APP_VERSION__: JSON.stringify(appVersion),
     },
     plugins: [
+      {
+        name: 'firebase-client-config-virtual-module',
+        resolveId(id: string) {
+          if (id === 'virtual:firebase-client-config') {
+            return '\0virtual:firebase-client-config';
+          }
+          return undefined;
+        },
+        load(id: string) {
+          if (id === '\0virtual:firebase-client-config') {
+            return `export default ${JSON.stringify(readFirebaseClientConfig())};\n`;
+          }
+          return undefined;
+        },
+      },
       {
         name: 'pwa-no-store-headers',
         configureServer(server) {
@@ -98,10 +140,10 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'HCN Khai Trương',
-          short_name: 'HCN Khai Trương',
+          name: 'HCN Staff',
+          short_name: 'HCN Staff',
           description:
-            'Ứng dụng HCN Khai Trương quản lý danh sách nhân sự đi khai trương theo thời gian thực trên desktop và mobile.',
+            'Ứng dụng HCN Staff quản lý nhân sự, chấm công quầy Takeaway và điều phối lịch khai trương theo thời gian thực trên desktop và mobile.',
           theme_color: '#1e1f20',
           background_color: '#f6f4ef',
           display: 'standalone',

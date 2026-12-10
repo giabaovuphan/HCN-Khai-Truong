@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BellRing,
@@ -33,12 +33,15 @@ import {
   collectDayOffConflicts,
   collectSubmissionConflicts,
   confirmationLabel,
+  evaluateOpeningConfirmAction,
   formatDateRunsSummary,
   formatDisplayDate,
   formatSessionsList,
   getGoogleMapsDirectionsUrl,
   getGoogleMapsOpenUrl,
   getOpeningEffectiveDates,
+  getOpeningLocationMissingInfo,
+  hasNavigableOpeningLocation,
   isUserPendingOpeningNoteConfirmation,
   roleLabel,
   sessionLabel,
@@ -107,6 +110,8 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
   const [confirmRestoreStep, setConfirmRestoreStep] = useState(false);
   const [confirmDeleteStep, setConfirmDeleteStep] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [optimisticConfirmed, setOptimisticConfirmed] = useState(false);
+  const respondLockRef = useRef(false);
   const [picSaving, setPicSaving] = useState(false);
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -116,12 +121,19 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
     setBusyNoteInput('');
     setShowBusyBox(false);
     setSelectedDates([]);
+    setOptimisticConfirmed(false);
+    setSubmitting(false);
+    respondLockRef.current = false;
     setConfirmCancelStep(false);
     setConfirmRestoreStep(false);
     setConfirmDeleteStep(false);
     setHistoryExpanded(false);
     setFetchedHistoryLogs([]);
   }, [opening?.id]);
+
+  useEffect(() => {
+    setOptimisticConfirmed(false);
+  }, [opening?.id, opening?.notesRevision]);
 
   const canViewOpeningHistory = Boolean(
     canManageSchedule || canScheduleOpenings || currentUser.role === 'admin' || currentUser.role === 'owner'
@@ -333,15 +345,27 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
     : [];
   const targetExistingBusyNote =
     targetDateEntries.find((e) => e.busyNote)?.busyNote || myGroup?.busyNote || '';
+  const myUserAssignments = useMemo(
+    () => openingAssignments.filter((a) => a.userId === currentUser.id),
+    [openingAssignments, currentUser.id]
+  );
   const targetAllConfirmed =
     targetDateEntries.length > 0 && targetDateEntries.every((e) => e.status === 'confirmed');
   const myNeedsNoteConfirm = Boolean(myGroup?.needsNoteConfirmation);
   const myNoteOnlyConfirm = Boolean(
     targetAllConfirmed && myNeedsNoteConfirm && !activeTargetDates
   );
+  const confirmActionState = evaluateOpeningConfirmAction({
+    opening,
+    userAssignments: myUserAssignments,
+    targetDates: activeTargetDates,
+    acknowledgeNoteOnly: myNoteOnlyConfirm,
+  });
+  const isConfirmLocked = !confirmActionState.canConfirm || optimisticConfirmed;
 
   function handleToggleDate(workDate: string) {
     if (!myGroup) return;
+    setOptimisticConfirmed(false);
     const allDates = myGroup.dateEntries.map((e) => e.workDate);
     setSelectedDates((prev) => {
       let next: string[];
@@ -376,7 +400,12 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
   }
 
   async function handleRespond(status: ConfirmationStatus) {
-    if (!opening) return;
+    if (!opening || respondLockRef.current) return;
+    if (status === 'confirmed' && isConfirmLocked) return;
+    respondLockRef.current = true;
+    if (status === 'confirmed') {
+      setOptimisticConfirmed(true);
+    }
     setSubmitting(true);
     try {
       const options: RespondAssignmentOptions | undefined =
@@ -386,10 +415,19 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
           ? { workDates: activeTargetDates }
           : undefined;
       await onRespond(opening.id, status, status === 'busy' ? busyNoteInput : '', options);
+      if (status === 'busy') {
+        setOptimisticConfirmed(false);
+      }
       setShowBusyBox(false);
       setBusyNoteInput('');
       setSelectedDates([]);
+    } catch (err) {
+      if (status === 'confirmed') {
+        setOptimisticConfirmed(false);
+      }
+      throw err;
     } finally {
+      respondLockRef.current = false;
       setSubmitting(false);
     }
   }
@@ -437,17 +475,62 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
               </div>
             </div>
 
-            <div className="flex items-start gap-2.5 text-sm text-zinc-800 dark:text-zinc-200">
-              <MapPin className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0 mt-0.5" />
-              <div className="min-w-0 flex-1">
-                <div>{opening.address}</div>
-                {opening.lat !== null && opening.lng !== null && (
-                  <div className="text-xs font-mono text-zinc-500 dark:text-zinc-400 mt-0.5 tabular-nums">
-                    {opening.lat.toFixed(5)}, {opening.lng.toFixed(5)}
+            {(() => {
+              const locationInfo = getOpeningLocationMissingInfo(opening);
+              return (
+                <>
+                  <div className="flex items-start gap-2.5 text-sm text-zinc-800 dark:text-zinc-200">
+                    <MapPin
+                      className={`w-4 h-4 shrink-0 mt-0.5 ${
+                        locationInfo.isMissingLocation
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-zinc-500 dark:text-zinc-400'
+                      }`}
+                    />
+                    <div className="min-w-0 flex-1">
+                      {opening.address ? (
+                        <div>{opening.address}</div>
+                      ) : (
+                        <div className="text-amber-700 dark:text-amber-300 font-medium">
+                          Chưa cập nhật địa chỉ
+                        </div>
+                      )}
+                      {opening.lat !== null && opening.lng !== null ? (
+                        <div className="text-xs font-mono text-zinc-500 dark:text-zinc-400 mt-0.5 tabular-nums">
+                          {opening.lat.toFixed(5)}, {opening.lng.toFixed(5)}
+                        </div>
+                      ) : (
+                        <div className="text-xs text-amber-700 dark:text-amber-300 mt-0.5">
+                          Chưa ghim tọa độ bản đồ
+                        </div>
+                      )}
+                    </div>
                   </div>
-                )}
-              </div>
-            </div>
+
+                  {locationInfo.isMissingLocation && opening.status === 'active' && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 dark:border-amber-500/40 bg-amber-50/75 dark:bg-amber-950/35 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <span>
+                          <strong className="font-semibold">{locationInfo.summaryLabel}</strong>
+                          {' — '}Vui lòng cập nhật để điều hướng chính xác.
+                        </span>
+                      </div>
+                      {canManageSchedule && canScheduleOpenings && (
+                        <button
+                          type="button"
+                          onClick={() => onEdit(opening)}
+                          className="min-h-[36px] px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0 touch-manipulation"
+                        >
+                          <Edit3 className="w-3 h-3" />
+                          <span>Cập nhật vị trí</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
 
             <div className="flex items-start gap-2.5 text-sm text-zinc-800 dark:text-zinc-200">
               <UserCheck className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0 mt-1" />
@@ -506,24 +589,32 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
             </div>
 
             <div className="flex flex-wrap gap-2 pt-1">
-              <a
-                href={getGoogleMapsDirectionsUrl(opening)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[44px] px-3.5 bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5"
-              >
-                <Navigation className="w-3.5 h-3.5" />
-                <span>Chỉ đường Google Maps</span>
-              </a>
-              <a
-                href={getGoogleMapsOpenUrl(opening)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[44px] px-3.5 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-100 text-xs font-medium rounded-lg inline-flex items-center gap-1.5"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Xem ghim vị trí</span>
-              </a>
+              {hasNavigableOpeningLocation(opening) ? (
+                <>
+                  <a
+                    href={getGoogleMapsDirectionsUrl(opening)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[44px] px-3.5 bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5"
+                  >
+                    <Navigation className="w-3.5 h-3.5" />
+                    <span>Chỉ đường Google Maps</span>
+                  </a>
+                  <a
+                    href={getGoogleMapsOpenUrl(opening)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[44px] px-3.5 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-100 text-xs font-medium rounded-lg inline-flex items-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Xem ghim vị trí</span>
+                  </a>
+                </>
+              ) : (
+                <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                  Cần bổ sung địa chỉ hoặc tọa độ để chỉ đường trên Google Maps.
+                </span>
+              )}
             </div>
           </div>
 
@@ -621,18 +712,25 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  disabled={submitting}
-                  onClick={() => handleRespond('confirmed')}
-                  className="min-h-[44px] px-4 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors bg-emerald-600 hover:bg-emerald-700 text-white touch-manipulation"
+                  disabled={submitting || isConfirmLocked}
+                  aria-disabled={submitting || isConfirmLocked}
+                  onClick={() => void handleRespond('confirmed')}
+                  className={`min-h-[44px] px-4 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors touch-manipulation ${
+                    isConfirmLocked
+                      ? 'bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-500/35 text-emerald-700 dark:text-emerald-300 cursor-default'
+                      : 'bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white cursor-pointer'
+                  }`}
                 >
                   <CheckCircle2 className="w-4 h-4 shrink-0" />
                   <span>
-                    {activeTargetDates
+                    {isConfirmLocked
+                      ? myNoteOnlyConfirm && optimisticConfirmed
+                        ? 'Đã xác nhận nắm lưu ý mới'
+                        : 'Đã xác nhận tham gia'
+                      : activeTargetDates
                       ? `Xác nhận ${activeTargetDates.length} ngày đã chọn`
                       : myNoteOnlyConfirm
                       ? 'Xác nhận đã nắm lưu ý mới'
-                      : targetAllConfirmed
-                      ? 'Đã xác nhận tham gia'
                       : myNeedsNoteConfirm
                       ? 'Xác nhận tham gia & lưu ý'
                       : 'Xác nhận đi khai trương'}
@@ -642,7 +740,7 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
                   type="button"
                   disabled={submitting}
                   onClick={handleToggleBusyBox}
-                  className="min-h-[44px] px-4 rounded-xl bg-white dark:bg-zinc-800 border border-red-200 dark:border-red-500/40 hover:bg-red-50 dark:hover:bg-red-950/40 text-red-700 dark:text-red-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
+                  className="min-h-[44px] px-4 rounded-xl bg-white dark:bg-zinc-800 border border-red-200 dark:border-red-500/40 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-60 text-red-700 dark:text-red-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
                 >
                   <XCircle className="w-4 h-4" />
                   <span>
@@ -667,18 +765,19 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
                   <div className="flex justify-end gap-2">
                     <button
                       type="button"
+                      disabled={submitting}
                       onClick={() => setShowBusyBox(false)}
-                      className="min-h-[44px] px-3 text-xs text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg cursor-pointer touch-manipulation"
+                      className="min-h-[44px] px-3 text-xs text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-60 rounded-lg cursor-pointer touch-manipulation"
                     >
                       Đóng
                     </button>
                     <button
                       type="button"
                       disabled={submitting}
-                      onClick={() => handleRespond('busy')}
-                      className="min-h-[44px] px-4 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-lg cursor-pointer touch-manipulation"
+                      onClick={() => void handleRespond('busy')}
+                      className="min-h-[44px] px-4 bg-red-600 hover:bg-red-700 disabled:bg-red-400 text-white text-xs font-semibold rounded-lg cursor-pointer touch-manipulation"
                     >
-                      Gửi báo bận
+                      {submitting ? 'Đang gửi...' : 'Gửi báo bận'}
                     </button>
                   </div>
                 </div>

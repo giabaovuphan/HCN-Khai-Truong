@@ -104,7 +104,7 @@ export async function exportScheduleToExcel({
   }
 
   const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'HCN Khai Trương';
+  workbook.creator = 'HCN Staff';
   workbook.created = new Date();
 
   const styleHeaderRow = (ws: { getRow: (n: number) => { font?: Record<string, unknown>; eachCell?: (fn: (cell: { fill?: unknown; font?: unknown }) => void) => void } }) => {
@@ -150,13 +150,13 @@ export async function exportScheduleToExcel({
         stt: index + 1,
         customerName: neutralizeSpreadsheetCell(op.customerName),
         locationName: neutralizeSpreadsheetCell(op.locationName),
-        address: neutralizeSpreadsheetCell(op.address),
+        address: neutralizeSpreadsheetCell(op.address || 'Chưa cập nhật địa chỉ'),
         openingDates: formatDateRunsSummary(effectiveDates, true),
         activeDays: uniqueDays,
         status: op.status === 'active' ? 'Đang hoạt động' : 'Đã hủy',
         picName: neutralizeSpreadsheetCell(op.picName || ''),
         staffNames: neutralizeSpreadsheetCell(uniqueUsers || 'Chưa phân công'),
-        mapsUrl: neutralizeSpreadsheetCell(getGoogleMapsOpenUrl(op)),
+        mapsUrl: neutralizeSpreadsheetCell(getGoogleMapsOpenUrl(op) || '-'),
         notes: neutralizeSpreadsheetCell(op.notes || ''),
       });
     });
@@ -343,7 +343,7 @@ export async function exportScheduleToPdf({
     return [
       String(i + 1),
       op.customerName,
-      `${op.locationName}\n${op.address}`,
+      `${op.locationName}\n${op.address || 'Chưa cập nhật địa chỉ'}`,
       formatDateRunsSummary(effectiveDates, true),
       op.status === 'active' ? 'Hoạt động' : 'Đã hủy',
       staffNames || 'Chưa phân công',

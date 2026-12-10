@@ -33,6 +33,7 @@ import type {
   SendUpcoming24hRemindersResult,
   StaffDayOff,
   UserProfile,
+  WorkSession,
 } from '../shared/types';
 import {
   addDays,
@@ -40,6 +41,7 @@ import {
   collectUpcoming24hPendingReminders,
   computeScheduleOverviewStats,
   confirmationLabel,
+  evaluateOpeningConfirmAction,
   filterScheduleForDisplayAndExport,
   formatDateRunsSummary,
   formatDisplayDate,
@@ -48,9 +50,11 @@ import {
   type GanttBarSegment,
   getGoogleMapsDirectionsUrl,
   getOpeningEffectiveDates,
+  getOpeningLocationMissingInfo,
   getVisibleDatesForScale,
   getWeekdayLabel,
   groupContiguousDateRuns,
+  hasNavigableOpeningLocation,
   parseYMD,
   partitionGanttPersonnelRows,
   sessionLabel,
@@ -63,6 +67,17 @@ import { DayOffCellModal, type SelectedDayOffCell } from './DayOffCellModal';
 import { UpcomingRemindersModal } from './UpcomingRemindersModal';
 
 const EMPTY_ASSIGNMENTS: Assignment[] = [];
+
+type FilterableShiftSession = 'morning' | 'afternoon' | 'evening';
+
+const SHIFT_FILTER_OPTIONS: ReadonlyArray<{
+  id: FilterableShiftSession;
+  label: string;
+}> = [
+  { id: 'morning', label: 'Sáng' },
+  { id: 'afternoon', label: 'Chiều' },
+  { id: 'evening', label: 'Tối' },
+];
 
 interface GanttTimelineViewProps {
   currentUser: UserProfile;
@@ -130,9 +145,16 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
   const [anchorDate, setAnchorDate] = useState<string>(() => formatYMD(new Date()));
   const [scaleMode, setScaleMode] = useState<'week' | 'month'>('week');
   const [searchQuery, setSearchQuery] = useState('');
+  const [selectedSessions, setSelectedSessions] = useState<FilterableShiftSession[]>([]);
   const [showCancelled, setShowCancelled] = useState(false);
   const [onlyMySchedule, setOnlyMySchedule] = useState(false);
   const [isUnscheduledExpanded, setIsUnscheduledExpanded] = useState(false);
+
+  function toggleSessionFilter(session: FilterableShiftSession) {
+    setSelectedSessions((prev) =>
+      prev.includes(session) ? prev.filter((s) => s !== session) : [...prev, session]
+    );
+  }
   const [viewMode, setViewMode] = useState<'gantt' | 'events'>('gantt');
   const [eventsSubView, setEventsSubView] = useState<'list' | 'timeline'>('list');
   const [exportingExcel, setExportingExcel] = useState(false);
@@ -145,6 +167,8 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
   const [quickBusyOpeningId, setQuickBusyOpeningId] = useState<string | null>(null);
   const [quickBusyNote, setQuickBusyNote] = useState('');
   const [respondingOpeningId, setRespondingOpeningId] = useState<string | null>(null);
+  const [pendingConfirmOpeningIds, setPendingConfirmOpeningIds] = useState<string[]>([]);
+  const respondLockRef = useRef<Set<string>>(new Set());
 
   const ganttScrollRef = useRef<HTMLDivElement | null>(null);
   const eventScrollRef = useRef<HTMLDivElement | null>(null);
@@ -361,15 +385,6 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
     [visibleDates]
   );
   const openingMap = useMemo(() => new Map(openings.map((o) => [o.id, o])), [openings]);
-  const assignmentsByOpeningId = useMemo(() => {
-    const map = new Map<string, Assignment[]>();
-    for (const a of assignments) {
-      const arr = map.get(a.openingId);
-      if (arr) arr.push(a);
-      else map.set(a.openingId, [a]);
-    }
-    return map;
-  }, [assignments]);
   const dayOffByUserDate = useMemo(() => {
     const map = new Map<string, StaffDayOff[]>();
     for (const off of dayOffs) {
@@ -397,6 +412,7 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
         showCancelled,
         searchQuery,
         currentUserId: currentUser.id,
+        selectedSessions,
       }),
     [
       openings,
@@ -407,8 +423,19 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
       showCancelled,
       searchQuery,
       currentUser.id,
+      selectedSessions,
     ]
   );
+
+  const exportAssignmentsByOpeningId = useMemo(() => {
+    const map = new Map<string, Assignment[]>();
+    for (const a of exportAssignments) {
+      const arr = map.get(a.openingId);
+      if (arr) arr.push(a);
+      else map.set(a.openingId, [a]);
+    }
+    return map;
+  }, [exportAssignments]);
 
   const filteredOpeningMap = useMemo(
     () => new Map(filteredOpenings.map((o) => [o.id, o])),
@@ -498,7 +525,7 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
     const winEnd = visibleDates[visibleDates.length - 1];
 
     return filteredOpenings.map((op) => {
-      const opAsgs = assignmentsByOpeningId.get(op.id) || EMPTY_ASSIGNMENTS;
+      const opAsgs = exportAssignmentsByOpeningId.get(op.id) || EMPTY_ASSIGNMENTS;
       const byStaff = new Map<string, Assignment[]>();
       const workDays = new Set<string>();
       let hasConflict = false;
@@ -558,7 +585,7 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
         segments,
       };
     });
-  }, [filteredOpenings, assignmentsByOpeningId, conflictedAssignmentIds, visibleDates, visibleDateIndexMap]);
+  }, [filteredOpenings, exportAssignmentsByOpeningId, conflictedAssignmentIds, visibleDates, visibleDateIndexMap]);
 
   const dateWindowLabel = useMemo(() => {
     if (scaleMode === 'month') {
@@ -575,7 +602,8 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
     return `7 ngày (${formatFullDisplayDate(primaryStart)} – ${formatFullDisplayDate(primaryEnd)})`;
   }, [visibleDates, scaleMode]);
 
-  const activeFilterCount = (onlyMySchedule ? 1 : 0) + (showCancelled ? 1 : 0);
+  const activeFilterCount =
+    (onlyMySchedule ? 1 : 0) + (showCancelled ? 1 : 0) + selectedSessions.length;
 
   const canCreateOpenings = canScheduleOpenings ?? canManageSchedule;
 
@@ -773,6 +801,9 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
         'bg-zinc-100 dark:bg-zinc-800 border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300';
     }
 
+    const locationInfo = getOpeningLocationMissingInfo(bar.opening);
+    const showMissingLoc = bar.opening.status === 'active' && locationInfo.isMissingLocation;
+
     return (
       <button
         key={bar.key}
@@ -784,31 +815,43 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
           top: `${topPx}px`,
           height: `${barHeight}px`,
         }}
-        title={`${bar.opening.customerName} - ${bar.opening.locationName} (${bar.totalDaysAtLocation} ngày · ${bar.sessionsSummary}${bar.opening.picName ? ` · PIC: ${bar.opening.picName}` : ''})`}
+        title={`${bar.opening.customerName} - ${bar.opening.locationName} (${bar.totalDaysAtLocation} ngày · ${bar.sessionsSummary}${bar.opening.picName ? ` · PIC: ${bar.opening.picName}` : ''}${showMissingLoc ? ` · ⚠ ${locationInfo.summaryLabel}` : ''})`}
         className={`absolute rounded-lg border text-left transition-all flex flex-col justify-center overflow-hidden cursor-pointer px-2 py-0.5 ${barColors}`}
       >
         <div className="flex items-center justify-between gap-1">
           <span className="text-[11px] font-semibold truncate leading-tight">
             {bar.opening.customerName} - {bar.opening.locationName}
           </span>
-          {bar.hasConflict ? (
-            <AlertTriangle className="w-3 h-3 text-red-600 dark:text-red-400 shrink-0" />
-          ) : bar.aggregateStatus === 'confirmed' ? (
-            <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          ) : bar.aggregateStatus === 'busy' ? (
-            <XCircle className="w-3 h-3 text-zinc-500 dark:text-zinc-400 shrink-0" />
-          ) : (
-            <Clock className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-          )}
+          <span className="inline-flex items-center gap-0.5 shrink-0">
+            {showMissingLoc && (
+              <span title={locationInfo.summaryLabel} className="inline-flex items-center">
+                <MapPin className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+              </span>
+            )}
+            {bar.hasConflict ? (
+              <AlertTriangle className="w-3 h-3 text-red-600 dark:text-red-400 shrink-0" />
+            ) : bar.aggregateStatus === 'confirmed' ? (
+              <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            ) : bar.aggregateStatus === 'busy' ? (
+              <XCircle className="w-3 h-3 text-zinc-500 dark:text-zinc-400 shrink-0" />
+            ) : (
+              <Clock className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+            )}
+          </span>
         </div>
         {bar.opening.picName && (
           <div className="text-[10px] font-medium opacity-90 truncate leading-tight mt-0.5">
             PIC: {bar.opening.picName}
           </div>
         )}
-        <div className="text-[10px] opacity-80 truncate font-mono tabular-nums leading-tight mt-0.5">
+        <div className="text-[10px] opacity-85 truncate font-mono tabular-nums leading-tight mt-0.5">
           {`${bar.totalDaysAtLocation}n · ${bar.sessionsSummary}`}
           {bar.hasConflict ? ' · TRÙNG' : ''}
+          {showMissingLoc && (
+            <span className="font-sans font-semibold text-amber-700 dark:text-amber-300">
+              {' · Thiếu vị trí'}
+            </span>
+          )}
         </div>
       </button>
     );
@@ -1146,6 +1189,46 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
             </button>
 
             <div className="hidden sm:flex flex-wrap items-center gap-2 ml-auto">
+              <div
+                role="group"
+                aria-label="Lọc theo ca trực"
+                title="Chọn một hoặc nhiều ca trực (tự động bao gồm ca Cả ngày)"
+                className="inline-flex items-center p-0.5 bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg gap-0.5"
+              >
+                <span className="px-2 text-[11px] font-medium text-zinc-500 dark:text-zinc-400 inline-flex items-center gap-1 select-none whitespace-nowrap">
+                  <Clock className="w-3 h-3" />
+                  <span>Ca:</span>
+                </span>
+                {SHIFT_FILTER_OPTIONS.map((opt) => {
+                  const isActive = selectedSessions.includes(opt.id);
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => toggleSessionFilter(opt.id)}
+                      className={`h-7 px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        isActive
+                          ? 'bg-orange-600 text-white shadow-xs'
+                          : 'text-zinc-600 dark:text-zinc-300 hover:bg-white/80 dark:hover:bg-zinc-700/70 hover:text-zinc-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+                {selectedSessions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSessions([])}
+                    title="Bỏ lọc ca trực (hiện tất cả)"
+                    className="h-7 px-2 text-[11px] font-semibold text-orange-700 dark:text-orange-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Tất cả
+                  </button>
+                )}
+              </div>
+
               <button
                 type="button"
                 onClick={() => setOnlyMySchedule((v) => !v)}
@@ -1173,50 +1256,90 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
           </div>
 
           {mobileFiltersOpen && (
-            <div className="sm:hidden pt-1.5 flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setOnlyMySchedule((v) => !v)}
-                className={`h-8 px-2.5 text-xs font-medium rounded-lg border whitespace-nowrap cursor-pointer ${
-                  onlyMySchedule
-                    ? 'bg-orange-50 dark:bg-orange-950/40 border-orange-300 dark:border-orange-500/40 text-orange-700 dark:text-orange-300'
-                    : 'bg-white dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200'
-                }`}
+            <div className="sm:hidden pt-1.5 space-y-1.5">
+              <div
+                role="group"
+                aria-label="Lọc theo ca trực trên di động"
+                className="flex flex-wrap items-center gap-1"
               >
-                {!canManageSchedule ? 'Riêng tôi' : 'Lịch của tôi'}
-              </button>
+                <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mr-0.5 inline-flex items-center gap-1">
+                  <Clock className="w-3 h-3" />
+                  <span>Ca:</span>
+                </span>
+                {SHIFT_FILTER_OPTIONS.map((opt) => {
+                  const isActive = selectedSessions.includes(opt.id);
+                  return (
+                    <button
+                      key={`mob_${opt.id}`}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => toggleSessionFilter(opt.id)}
+                      className={`h-8 px-2.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        isActive
+                          ? 'bg-orange-600 border-orange-600 text-white'
+                          : 'bg-white dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+                {selectedSessions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSessions([])}
+                    className="h-8 px-2 text-xs font-semibold text-orange-700 dark:text-orange-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Tất cả
+                  </button>
+                )}
+              </div>
 
-              <button
-                type="button"
-                onClick={() => setShowCancelled((v) => !v)}
-                className={`h-8 px-2.5 text-xs font-medium rounded-lg border whitespace-nowrap cursor-pointer ${
-                  showCancelled
-                    ? 'bg-orange-600 border-orange-600 text-white'
-                    : 'bg-white dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200'
-                }`}
-              >
-                {showCancelled ? 'Hiện lịch hủy' : 'Ẩn lịch hủy'}
-              </button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setOnlyMySchedule((v) => !v)}
+                  className={`h-8 px-2.5 text-xs font-medium rounded-lg border whitespace-nowrap cursor-pointer ${
+                    onlyMySchedule
+                      ? 'bg-orange-50 dark:bg-orange-950/40 border-orange-300 dark:border-orange-500/40 text-orange-700 dark:text-orange-300'
+                      : 'bg-white dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200'
+                  }`}
+                >
+                  {!canManageSchedule ? 'Riêng tôi' : 'Lịch của tôi'}
+                </button>
 
-              <button
-                type="button"
-                disabled={exportingExcel}
-                onClick={handleExportExcel}
-                className="h-8 px-2.5 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 disabled:opacity-60 text-zinc-800 dark:text-zinc-100 text-xs font-medium rounded-lg inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>{exportingExcel ? '...' : 'Excel'}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCancelled((v) => !v)}
+                  className={`h-8 px-2.5 text-xs font-medium rounded-lg border whitespace-nowrap cursor-pointer ${
+                    showCancelled
+                      ? 'bg-orange-600 border-orange-600 text-white'
+                      : 'bg-white dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200'
+                  }`}
+                >
+                  {showCancelled ? 'Hiện lịch hủy' : 'Ẩn lịch hủy'}
+                </button>
 
-              <button
-                type="button"
-                disabled={exportingPdf}
-                onClick={handleExportPdf}
-                className="h-8 px-2.5 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-100 text-xs font-medium rounded-lg inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
-              >
-                <FileText className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
-                <span>{exportingPdf ? '...' : 'PDF'}</span>
-              </button>
+                <button
+                  type="button"
+                  disabled={exportingExcel}
+                  onClick={handleExportExcel}
+                  className="h-8 px-2.5 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 disabled:opacity-60 text-zinc-800 dark:text-zinc-100 text-xs font-medium rounded-lg inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>{exportingExcel ? '...' : 'Excel'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={exportingPdf}
+                  onClick={handleExportPdf}
+                  className="h-8 px-2.5 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-100 text-xs font-medium rounded-lg inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
+                  <span>{exportingPdf ? '...' : 'PDF'}</span>
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -1657,29 +1780,45 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
           {filteredOpenings.length === 0 ? (
             <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-10 text-center">
               <CalendarIcon className="w-8 h-8 text-zinc-300 dark:text-zinc-600 mx-auto mb-3" />
-              <div className="text-base font-semibold text-zinc-900 dark:text-zinc-100">Chưa có lịch khai trương nào</div>
+              <div className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                {selectedSessions.length > 0
+                  ? 'Không có sự kiện khớp bộ lọc ca trực'
+                  : 'Chưa có lịch khai trương nào'}
+              </div>
               <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">
-                {canCreateOpenings
+                {selectedSessions.length > 0
+                  ? 'Thử chọn thêm ca trực khác hoặc bỏ lọc ca để xem toàn bộ danh sách.'
+                  : canCreateOpenings
                   ? 'Bắt đầu bằng cách tạo yêu cầu khai trương và phân công nhân sự.'
                   : canManageSchedule
                   ? 'Chưa có lịch khai trương nào trên hệ thống.'
                   : 'Khi Quản lý xếp lịch cho bạn, thông tin sẽ tự động đồng bộ tại đây.'}
               </p>
-              {canCreateOpenings && (
+              {selectedSessions.length > 0 ? (
                 <button
                   type="button"
-                  onClick={onOpenCreate}
+                  onClick={() => setSelectedSessions([])}
                   className="mt-4 h-10 px-4 bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  <Plus className="w-4 h-4" />
-                  <span>Tạo lịch khai trương</span>
+                  <span>Hiện tất cả ca trực</span>
                 </button>
+              ) : (
+                canCreateOpenings && (
+                  <button
+                    type="button"
+                    onClick={onOpenCreate}
+                    className="mt-4 h-10 px-4 bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Tạo lịch khai trương</span>
+                  </button>
+                )
               )}
             </div>
           ) : eventsSubView === 'list' ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               {filteredOpenings.map((op) => {
-                const opAsgs = assignmentsByOpeningId.get(op.id) || EMPTY_ASSIGNMENTS;
+                const opAsgs = exportAssignmentsByOpeningId.get(op.id) || EMPTY_ASSIGNMENTS;
                 const myAsgs = opAsgs.filter((a) => a.userId === currentUser.id);
                 const staffCount = new Set(opAsgs.map((a) => a.userId)).size;
                 const dayCount = new Set(opAsgs.map((a) => a.workDate)).size;
@@ -1694,8 +1833,15 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
                   ? 'confirmed'
                   : 'pending';
                 const myExistingBusyNote = myAsgs.find((a) => a.busyNote)?.busyNote || '';
+                const confirmActionState = evaluateOpeningConfirmAction({
+                  opening: op,
+                  userAssignments: myAsgs,
+                });
+                const isConfirmPending = pendingConfirmOpeningIds.includes(op.id);
                 const isQuickBusyOpen = quickBusyOpeningId === op.id;
-                const isSubmittingThis = respondingOpeningId === op.id;
+                const isSubmittingThis = respondingOpeningId === op.id || isConfirmPending;
+                const isConfirmLocked = !confirmActionState.canConfirm || isConfirmPending;
+                const displayMyStatus: ConfirmationStatus = isConfirmPending ? 'confirmed' : myStatus;
 
                 return (
                   <div
@@ -1729,10 +1875,39 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
                         </span>
                       </div>
                       <h3 className="text-base font-bold text-zinc-900 dark:text-zinc-100 mt-1">{op.locationName}</h3>
-                      <div className="text-xs text-zinc-600 dark:text-zinc-400 mt-1.5 flex items-start gap-1.5">
-                        <MapPin className="w-3.5 h-3.5 text-zinc-400 shrink-0 mt-0.5" />
-                        <span className="line-clamp-2">{op.address}</span>
-                      </div>
+                      {(() => {
+                        const locationInfo = getOpeningLocationMissingInfo(op);
+                        const showWarn = op.status === 'active' && locationInfo.isMissingLocation;
+                        return (
+                          <div className="mt-1.5 space-y-1">
+                            <div className="text-xs text-zinc-600 dark:text-zinc-400 flex items-start gap-1.5">
+                              <MapPin
+                                className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
+                                  locationInfo.missingAddress
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-zinc-400'
+                                }`}
+                              />
+                              {locationInfo.missingAddress ? (
+                                <span className="font-medium text-amber-700 dark:text-amber-300">
+                                  Chưa có địa chỉ — cần cập nhật
+                                  {!locationInfo.missingCoords && op.lat !== null && op.lng !== null
+                                    ? ` (${op.lat.toFixed(4)}, ${op.lng.toFixed(4)})`
+                                    : ''}
+                                </span>
+                              ) : (
+                                <span className="line-clamp-2">{op.address}</span>
+                              )}
+                            </div>
+                            {showWarn && !locationInfo.missingAddress && locationInfo.missingCoords && (
+                              <div className="text-[11px] font-medium text-amber-700 dark:text-amber-300 flex items-center gap-1">
+                                <AlertTriangle className="w-3 h-3 shrink-0" />
+                                <span>Chưa ghim tọa độ bản đồ</span>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                       <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400 font-mono tabular-nums">
                         <span>{formatDateRunsSummary(effectiveDates, true)}</span>
                         <span aria-hidden="true">·</span>
@@ -1762,17 +1937,25 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
                             Phản hồi của bạn:{' '}
                             <strong
                               className={
-                                myStatus === 'confirmed'
+                                displayMyStatus === 'confirmed'
                                   ? 'text-emerald-700 dark:text-emerald-400'
-                                  : myStatus === 'busy'
+                                  : displayMyStatus === 'busy'
                                   ? 'text-red-700 dark:text-red-400'
                                   : 'text-amber-700 dark:text-amber-400'
                               }
                             >
-                              {confirmationLabel(myStatus)}
+                              {confirmationLabel(displayMyStatus)}
                             </strong>
                           </span>
-                          {myStatus === 'busy' && myExistingBusyNote && (
+                          {confirmActionState.needsNoteConfirmation && !isConfirmPending && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-semibold text-amber-700 dark:text-amber-400">
+                                Chờ xác nhận lưu ý mới
+                              </span>
+                            </>
+                          )}
+                          {displayMyStatus === 'busy' && myExistingBusyNote && (
                             <>
                               <span aria-hidden="true">·</span>
                               <span className="text-red-700 dark:text-red-300 truncate max-w-full">
@@ -1784,40 +1967,77 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
                       )}
 
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <a
-                          href={getGoogleMapsDirectionsUrl(op)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={(e) => e.stopPropagation()}
-                          className="min-h-[44px] sm:min-h-0 sm:h-9 px-3 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-900 dark:text-zinc-100 text-xs font-medium rounded-lg inline-flex items-center gap-1.5"
-                        >
-                          <Navigation className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
-                          <span>Mở Google Maps</span>
-                        </a>
+                        {hasNavigableOpeningLocation(op) ? (
+                          <a
+                            href={getGoogleMapsDirectionsUrl(op)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="min-h-[44px] sm:min-h-0 sm:h-9 px-3 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-900 dark:text-zinc-100 text-xs font-medium rounded-lg inline-flex items-center gap-1.5"
+                          >
+                            <Navigation className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
+                            <span>Mở Google Maps</span>
+                          </a>
+                        ) : (
+                          <span className="min-h-[44px] sm:min-h-0 sm:h-9 px-3 bg-amber-50/80 dark:bg-amber-950/35 border border-amber-200/80 dark:border-amber-500/35 text-amber-800 dark:text-amber-300 text-xs font-medium rounded-lg inline-flex items-center gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            <span>Chưa có vị trí Maps</span>
+                          </span>
+                        )}
 
                         {op.status === 'active' && myAsgs.length > 0 && (
                           <div className="flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-                            {myStatus !== 'confirmed' && (
-                              <button
-                                type="button"
-                                disabled={isSubmittingThis}
-                                onClick={async () => {
-                                  setRespondingOpeningId(op.id);
-                                  try {
-                                    await onQuickRespond(op.id, 'confirmed');
-                                    if (isQuickBusyOpen) {
-                                      setQuickBusyOpeningId(null);
-                                      setQuickBusyNote('');
-                                    }
-                                  } finally {
-                                    setRespondingOpeningId(null);
+                            <button
+                              type="button"
+                              disabled={isConfirmLocked || isSubmittingThis}
+                              aria-disabled={isConfirmLocked || isSubmittingThis}
+                              onClick={async () => {
+                                if (isConfirmLocked || respondLockRef.current.has(op.id)) return;
+                                respondLockRef.current.add(op.id);
+                                setPendingConfirmOpeningIds((prev) =>
+                                  prev.includes(op.id) ? prev : [...prev, op.id]
+                                );
+                                setRespondingOpeningId(op.id);
+                                try {
+                                  await onQuickRespond(
+                                    op.id,
+                                    'confirmed',
+                                    '',
+                                    confirmActionState.isNoteOnlyConfirm
+                                      ? { acknowledgeNoteOnly: true }
+                                      : undefined
+                                  );
+                                  if (isQuickBusyOpen) {
+                                    setQuickBusyOpeningId(null);
+                                    setQuickBusyNote('');
                                   }
-                                }}
-                                className="min-h-[44px] sm:min-h-0 sm:h-9 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-xs font-semibold rounded-lg cursor-pointer touch-manipulation"
-                              >
-                                Xác nhận
-                              </button>
-                            )}
+                                } finally {
+                                  respondLockRef.current.delete(op.id);
+                                  setPendingConfirmOpeningIds((prev) =>
+                                    prev.filter((id) => id !== op.id)
+                                  );
+                                  setRespondingOpeningId(null);
+                                }
+                              }}
+                              className={`min-h-[44px] sm:min-h-0 sm:h-9 px-3 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 touch-manipulation transition-colors ${
+                                isConfirmLocked
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-500/35 text-emerald-700 dark:text-emerald-300 cursor-default'
+                                  : 'bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white cursor-pointer'
+                              }`}
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                {isConfirmLocked
+                                  ? confirmActionState.isNoteOnlyConfirm && isConfirmPending
+                                    ? 'Đã xác nhận lưu ý'
+                                    : 'Đã xác nhận'
+                                  : confirmActionState.isNoteOnlyConfirm
+                                  ? 'Xác nhận lưu ý'
+                                  : confirmActionState.needsNoteConfirmation
+                                  ? 'Xác nhận & lưu ý'
+                                  : 'Xác nhận'}
+                              </span>
+                            </button>
                             <button
                               type="button"
                               disabled={isSubmittingThis}
@@ -1829,9 +2049,9 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
                                   setQuickBusyNote(myExistingBusyNote);
                                 }
                               }}
-                              className="min-h-[44px] sm:min-h-0 sm:h-9 px-3 bg-white dark:bg-zinc-800 border border-red-200 dark:border-red-500/40 hover:bg-red-50 dark:hover:bg-red-950/30 text-red-700 dark:text-red-300 text-xs font-semibold rounded-lg cursor-pointer touch-manipulation"
+                              className="min-h-[44px] sm:min-h-0 sm:h-9 px-3 bg-white dark:bg-zinc-800 border border-red-200 dark:border-red-500/40 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-60 text-red-700 dark:text-red-300 text-xs font-semibold rounded-lg cursor-pointer touch-manipulation"
                             >
-                              {myStatus === 'busy' ? 'Cập nhật báo bận' : 'Báo bận'}
+                              {displayMyStatus === 'busy' ? 'Cập nhật báo bận' : 'Báo bận'}
                             </button>
                           </div>
                         )}
@@ -1856,12 +2076,15 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
                             type="button"
                             disabled={isSubmittingThis}
                             onClick={async () => {
+                              if (respondLockRef.current.has(op.id)) return;
+                              respondLockRef.current.add(op.id);
                               setRespondingOpeningId(op.id);
                               try {
                                 await onQuickRespond(op.id, 'busy', quickBusyNote);
                                 setQuickBusyOpeningId(null);
                                 setQuickBusyNote('');
                               } finally {
+                                respondLockRef.current.delete(op.id);
                                 setRespondingOpeningId(null);
                               }
                             }}
@@ -2046,48 +2269,68 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
                                 })}
 
                                 {segments.length > 0 ? (
-                                  segments.map((seg) => (
-                                    <button
-                                      key={`${opening.id}_${seg.startIndex}`}
-                                      type="button"
-                                      onClick={() => onSelectOpening(opening)}
-                                      style={{
-                                        left: `${seg.startIndex * eventDayColWidth + 3}px`,
-                                        width: `${Math.max(
-                                          eventDayColWidth - 6,
-                                          seg.spanCols * eventDayColWidth - 6
-                                        )}px`,
-                                        height: `${rowHeight - 10}px`,
-                                      }}
-                                      title={`${opening.customerName} - ${opening.locationName} (${formatDateRunsSummary(
-                                        effectiveDates,
-                                        true
-                                      )} · ${staffCount} NS · ${totalDays} ngày${opening.picName ? ` · PIC: ${opening.picName}` : ''})`}
-                                      className={`absolute rounded-lg border text-left flex flex-col justify-center overflow-hidden cursor-pointer px-2 py-1 ${barStyle}`}
-                                    >
-                                      <div className="flex items-center justify-between gap-1.5">
-                                        <span className="text-[11px] font-semibold truncate leading-tight">
-                                          {opening.customerName} - {opening.locationName}
-                                        </span>
-                                        {hasConflict && (
-                                          <AlertTriangle className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
-                                        )}
-                                      </div>
-                                      {opening.picName && (
-                                        <div className="text-[10px] font-medium opacity-90 truncate leading-tight mt-0.5">
-                                          PIC: {opening.picName}
+                                  segments.map((seg) => {
+                                    const locationInfo = getOpeningLocationMissingInfo(opening);
+                                    const showMissingLoc =
+                                      !isCancelled && locationInfo.isMissingLocation;
+                                    return (
+                                      <button
+                                        key={`${opening.id}_${seg.startIndex}`}
+                                        type="button"
+                                        onClick={() => onSelectOpening(opening)}
+                                        style={{
+                                          left: `${seg.startIndex * eventDayColWidth + 3}px`,
+                                          width: `${Math.max(
+                                            eventDayColWidth - 6,
+                                            seg.spanCols * eventDayColWidth - 6
+                                          )}px`,
+                                          height: `${rowHeight - 10}px`,
+                                        }}
+                                        title={`${opening.customerName} - ${opening.locationName} (${formatDateRunsSummary(
+                                          effectiveDates,
+                                          true
+                                        )} · ${staffCount} NS · ${totalDays} ngày${opening.picName ? ` · PIC: ${opening.picName}` : ''}${showMissingLoc ? ` · ⚠ ${locationInfo.summaryLabel}` : ''})`}
+                                        className={`absolute rounded-lg border text-left flex flex-col justify-center overflow-hidden cursor-pointer px-2 py-1 ${barStyle}`}
+                                      >
+                                        <div className="flex items-center justify-between gap-1.5">
+                                          <span className="text-[11px] font-semibold truncate leading-tight">
+                                            {opening.customerName} - {opening.locationName}
+                                          </span>
+                                          <span className="inline-flex items-center gap-0.5 shrink-0">
+                                            {showMissingLoc && (
+                                              <span
+                                                title={locationInfo.summaryLabel}
+                                                className="inline-flex items-center"
+                                              >
+                                                <MapPin className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+                                              </span>
+                                            )}
+                                            {hasConflict && (
+                                              <AlertTriangle className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
+                                            )}
+                                          </span>
                                         </div>
-                                      )}
-                                      <div className="text-[10px] opacity-80 font-mono tabular-nums truncate leading-tight mt-0.5">
-                                        {isCancelled
-                                          ? 'Đã hủy'
-                                          : seg.spanCols === 1 && segments.length > 1
-                                          ? `${formatDisplayDate(seg.dates[0])} · ${confirmedStaff}/${staffCount}`
-                                          : `${confirmedStaff}/${staffCount} xác nhận · ${totalDays}n`}
-                                        {hasConflict ? ' · TRÙNG' : ''}
-                                      </div>
-                                    </button>
-                                  ))
+                                        {opening.picName && (
+                                          <div className="text-[10px] font-medium opacity-90 truncate leading-tight mt-0.5">
+                                            PIC: {opening.picName}
+                                          </div>
+                                        )}
+                                        <div className="text-[10px] opacity-85 font-mono tabular-nums truncate leading-tight mt-0.5">
+                                          {isCancelled
+                                            ? 'Đã hủy'
+                                            : seg.spanCols === 1 && segments.length > 1
+                                            ? `${formatDisplayDate(seg.dates[0])} · ${confirmedStaff}/${staffCount}`
+                                            : `${confirmedStaff}/${staffCount} xác nhận · ${totalDays}n`}
+                                          {hasConflict ? ' · TRÙNG' : ''}
+                                          {showMissingLoc && (
+                                            <span className="font-sans font-semibold text-amber-700 dark:text-amber-300">
+                                              {' · Thiếu vị trí'}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </button>
+                                    );
+                                  })
                                 ) : (
                                   <button
                                     type="button"

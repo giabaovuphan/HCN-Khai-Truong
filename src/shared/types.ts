@@ -26,8 +26,14 @@ export type AuditLogTargetType =
   | 'kiosk'
   | 'kiosk_shift'
   | 'attendance'
+  | 'attendance_adjustment'
+  | 'salary_advance'
+  | 'payroll_standard_days'
+  | 'payroll_shift_rate'
+  | 'payroll_entry'
   | 'feedback'
   | 'user'
+  | 'staff_code_config'
   | 'unit'
   | 'google_request'
   | 'system';
@@ -50,12 +56,28 @@ export type AuditLogActionType =
   | 'kiosk_shift_delete'
   | 'kiosk_checkin'
   | 'kiosk_checkout'
+  | 'attendance_manual_create'
+  | 'attendance_manual_update'
+  | 'attendance_manual_delete'
+  | 'attendance_adjust_request'
+  | 'attendance_adjust_review'
+  | 'attendance_adjust_cancel'
+  | 'salary_advance_request'
+  | 'salary_advance_review'
+  | 'salary_advance_disburse'
+  | 'salary_advance_cancel'
+  | 'payroll_standard_days_save'
+  | 'payroll_shift_rate_save'
+  | 'payroll_entry_save'
+  | 'payroll_entry_delete'
   | 'feedback_create'
   | 'feedback_update'
   | 'user_create'
   | 'user_update'
   | 'user_lock_toggle'
   | 'user_delete'
+  | 'staff_code_config'
+  | 'staff_code_backfill'
   | 'google_approve'
   | 'google_dismiss'
   | 'unit_create'
@@ -91,6 +113,14 @@ export interface AuditLogEntry {
   createdAt: string;
 }
 
+export type AuditLogTimeframePreset = '90d' | '180d' | '365d' | 'all';
+
+export interface AuditLogsFetchResult {
+  logs: AuditLogEntry[];
+  hasMore: boolean;
+  nextBefore: string | null;
+}
+
 export type WorkSession = 'morning' | 'afternoon' | 'evening' | 'full_day';
 
 export type ConfirmationStatus = 'pending' | 'confirmed' | 'busy';
@@ -104,7 +134,11 @@ export type NotificationType =
   | 'confirmation_requested'
   | 'staff_response'
   | 'kiosk_shift_assigned'
-  | 'kiosk_feedback';
+  | 'kiosk_feedback'
+  | 'attendance_adjustment_request'
+  | 'attendance_adjustment_result'
+  | 'salary_advance_request'
+  | 'salary_advance_result';
 
 export interface RespondAssignmentOptions {
   workDates?: string[];
@@ -112,8 +146,40 @@ export interface RespondAssignmentOptions {
   acknowledgeNoteOnly?: boolean;
 }
 
+export type StaffCodeSeparator = '-' | '_' | '';
+
+export interface StaffCodeConfig {
+  id: string;
+  enabled: boolean;
+  prefix: string;
+  separator: StaffCodeSeparator;
+  padLength: number;
+  nextSequence: number;
+  updatedAt: string;
+  updatedByUid?: string;
+}
+
+export interface StaffCodeConfigInput {
+  enabled: boolean;
+  prefix: string;
+  separator: StaffCodeSeparator;
+  padLength: number;
+  nextSequence: number;
+}
+
+export type StaffStatusFilter = 'all' | 'active' | 'locked' | 'unlinked';
+
+export type StaffSortOption =
+  | 'default'
+  | 'code_asc'
+  | 'code_desc'
+  | 'name_asc'
+  | 'name_desc'
+  | 'newest';
+
 export interface UserProfile {
   id: string;
+  staffCode?: string;
   internalName: string;
   username: string;
   role: UserRole;
@@ -125,6 +191,8 @@ export interface UserProfile {
   assignedStoreIds?: string[];
   assignedKioskIds?: string[];
   createdByUid?: string;
+  directManagerId?: string;
+  directManagerUid?: string;
   phone: string;
   department: string;
   isActive: boolean;
@@ -151,6 +219,15 @@ export interface SessionCapabilities {
   defaultWorkspace?: AppModuleId;
   isBootstrapSession: boolean;
   staffId: string | null;
+}
+
+export interface AdminRoleSimulationConfig {
+  role: UserRole;
+  assignedStoreIds: string[];
+  assignedKioskIds: string[];
+  allowedWorkspaces: AppModuleId[];
+  defaultWorkspace?: AppModuleId;
+  canScheduleOpenings: boolean;
 }
 
 export interface JoinRequestItem {
@@ -298,6 +375,8 @@ export interface KioskShift {
   lateGraceMinutes: number;
   status: KioskShiftStatus;
   notes: string;
+  sourceType?: 'scheduled' | 'supplemental_request' | 'manual_manager';
+  adjustmentRequestId?: string;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -342,8 +421,209 @@ export interface KioskAttendance {
   checkOutGpsWarning: boolean;
   checkOutStatus: 'completed' | 'early_checkout' | null;
   checkOutNote: string;
+  sourceType?: 'kiosk_qr_gps' | 'supplemental_request' | 'manual_manager';
+  adjustmentRequestId?: string;
+  editedByUserId?: string;
+  editedByUid?: string;
+  editedByName?: string;
+  manualEditNote?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface KioskAttendanceManualCreateInput {
+  userId: string;
+  kioskId: string;
+  workDate: string; // YYYY-MM-DD
+  shiftId?: string; // If omitted/empty, creates an ad-hoc manual_manager KioskShift + KioskAttendance atomically
+  shiftName: string;
+  expectedStartTime: string; // HH:mm
+  expectedEndTime: string; // HH:mm
+  checkInTime: string; // HH:mm (required)
+  checkOutTime: string; // HH:mm or ''
+  checkInStatus?: 'early' | 'on_time' | 'late';
+  checkOutStatus?: 'completed' | 'early_checkout' | null;
+  note: string;
+}
+
+export interface KioskAttendanceManualUpdateInput {
+  attendanceId: string;
+  checkInTime: string; // HH:mm
+  checkOutTime: string; // HH:mm or ''
+  checkInStatus?: 'early' | 'on_time' | 'late';
+  checkOutStatus?: 'completed' | 'early_checkout' | null;
+  note: string;
+}
+
+export interface KioskAttendanceManualDeleteInput {
+  attendanceId: string;
+  reason?: string;
+  cancelManualShiftIfCreated?: boolean;
+}
+
+export type PayrollSalaryUnitType = 'per_shift' | 'per_hour';
+
+export interface PayrollShiftRateSlot {
+  slotIndex: 1 | 2 | 3;
+  shiftName: string;
+  unitType: PayrollSalaryUnitType;
+  amount: number;
+}
+
+export interface PayrollStandardDaysConfig {
+  id: string; // e.g. global_2026 or <storeId>_2026
+  scopeKey: string; // 'global' or storeId
+  year: number;
+  months: Record<string, number>; // "01".."12" -> standard working days
+  updatedByUserId: string;
+  updatedByUid: string;
+  updatedByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StaffPayrollRateConfig {
+  id: string; // equals userId
+  userId: string;
+  userName: string;
+  storeId: string;
+  shiftRates: PayrollShiftRateSlot[]; // max 3 shifts per day
+  note: string;
+  updatedByUserId: string;
+  updatedByUid: string;
+  updatedByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PayrollEntryKind = 'allowance' | 'bonus' | 'deduction';
+export type PayrollEntryRecurrence = 'monthly_fixed' | 'monthly_adhoc';
+
+export interface PayrollAdjustmentEntry {
+  id: string;
+  kind: PayrollEntryKind;
+  userId: string;
+  userName: string;
+  userCode: string;
+  storeId: string;
+  title: string;
+  amount: number;
+  recurrence: PayrollEntryRecurrence;
+  targetMonth: string; // YYYY-MM (effective start month if fixed, or specific month if adhoc)
+  isActive: boolean;
+  note: string;
+  createdByUserId: string;
+  createdByUid: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PayrollAdjustmentEntryInput {
+  id?: string;
+  kind: PayrollEntryKind;
+  userId: string;
+  storeId?: string;
+  title: string;
+  amount: number;
+  recurrence: PayrollEntryRecurrence;
+  targetMonth: string; // YYYY-MM
+  isActive: boolean;
+  note: string;
+}
+
+export type AttendanceAdjustmentRequestType = 'scheduled_shift' | 'unscheduled_shift';
+export type AttendanceAdjustmentTarget = 'check_in' | 'check_out' | 'both';
+export type AttendanceAdjustmentStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+
+export interface AttendanceAdjustmentRequest {
+  id: string;
+  requestType: AttendanceAdjustmentRequestType;
+  userId: string;
+  userUid: string;
+  userName: string;
+  userCode: string;
+  storeId: string;
+  kioskId: string;
+  shiftId: string;
+  workDate: string; // YYYY-MM-DD
+  shiftName: string;
+  adjustmentTarget: AttendanceAdjustmentTarget;
+  proposedCheckInTime: string; // HH:mm or ''
+  proposedCheckOutTime: string; // HH:mm or ''
+  reason: string;
+  status: AttendanceAdjustmentStatus;
+  reviewedByUserId: string;
+  reviewedByUid: string;
+  reviewedByName: string;
+  reviewedAt: string | null;
+  reviewNote: string;
+  appliedShiftId: string;
+  appliedAttendanceId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AttendanceAdjustmentPayloadInput {
+  requestType: AttendanceAdjustmentRequestType;
+  storeId?: string;
+  kioskId?: string;
+  shiftId?: string;
+  workDate: string;
+  shiftName: string;
+  adjustmentTarget: AttendanceAdjustmentTarget;
+  proposedCheckInTime: string;
+  proposedCheckOutTime: string;
+  reason: string;
+}
+
+export type SalaryAdvanceStatus =
+  | 'pending'
+  | 'manager_approved'
+  | 'approved'
+  | 'rejected'
+  | 'disbursed'
+  | 'cancelled';
+
+export interface SalaryAdvanceRequest {
+  id: string;
+  userId: string;
+  userUid: string;
+  userName: string;
+  userCode: string;
+  storeId: string;
+  kioskId: string;
+  amount: number;
+  targetMonth: string; // YYYY-MM
+  neededDate: string; // YYYY-MM-DD
+  reason: string;
+  status: SalaryAdvanceStatus;
+  managerReviewedByUserId?: string;
+  managerReviewedByUid?: string;
+  managerReviewedByName?: string;
+  managerReviewedAt?: string | null;
+  managerReviewNote?: string;
+  reviewedByUserId: string;
+  reviewedByUid: string;
+  reviewedByName: string;
+  reviewedAt: string | null;
+  reviewNote: string;
+  disbursedByUserId: string;
+  disbursedByUid: string;
+  disbursedByName: string;
+  disbursedAt: string | null;
+  disbursementNote: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SalaryAdvancePayloadInput {
+  storeId: string;
+  kioskId?: string;
+  amount: number;
+  targetMonth: string;
+  neededDate: string;
+  reason: string;
 }
 
 export type KioskFeedbackCategory =
@@ -480,6 +760,12 @@ export interface BackupPayload {
   kioskShifts?: KioskShift[];
   kioskAttendances?: KioskAttendance[];
   kioskFeedbacks?: KioskFeedback[];
+  staffCodeConfig?: StaffCodeConfig;
+  attendanceAdjustmentRequests?: AttendanceAdjustmentRequest[];
+  salaryAdvanceRequests?: SalaryAdvanceRequest[];
+  payrollStandardDays?: PayrollStandardDaysConfig[];
+  staffPayrollRates?: StaffPayrollRateConfig[];
+  payrollAdjustmentEntries?: PayrollAdjustmentEntry[];
 }
 
 export interface StaffScheduleEntryInput {

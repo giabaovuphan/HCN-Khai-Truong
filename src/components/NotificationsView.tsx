@@ -1,47 +1,36 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   BellOff,
   BellRing,
-  BookOpen,
   CalendarClock,
   Check,
   CheckCheck,
   CheckCircle2,
-  Compass,
   Copy,
   ExternalLink,
-  LayoutGrid,
   MessageSquareMore,
-  Monitor,
-  Moon,
   RefreshCw,
-  RotateCcw,
   Send,
   Share,
   Smartphone,
-  Sun,
   Vibrate,
   Volume2,
   XCircle,
 } from 'lucide-react';
 import type {
-  AppModuleId,
   AppNotification,
   Assignment,
   ConfirmationStatus,
   OpeningEvent,
   RespondAssignmentOptions,
   TakeawayKiosk,
-  ThemePreference,
   UserProfile,
 } from '../shared/types';
-import { APP_VERSION_DISPLAY_TAG } from '../shared/appVersion';
-import { APP_MODULES, resolveDefaultWorkspace } from '../lib/firestoreValidation';
-import { forceRefreshPwaApplication } from '../lib/pwaCacheReset';
 import {
   addDays,
   confirmationLabel,
+  evaluateOpeningConfirmAction,
   formatFullDisplayDate,
   formatYMD,
   isUserPendingOpeningNoteConfirmation,
@@ -78,13 +67,6 @@ interface NotificationsViewProps {
   assignments: Assignment[];
   kiosks?: TakeawayKiosk[];
   pushState: PushNotificationControls;
-  themePreference: ThemePreference;
-  effectiveTheme: 'light' | 'dark';
-  onChangeTheme: (next: ThemePreference) => void;
-  onboardingSeenAt: string | null;
-  onboardingRoleLabel: string;
-  onReplayOnboardingTips: () => void;
-  onOpenUserGuide?: () => void;
   onMarkAllRead: () => Promise<void>;
   onMarkRead: (id: string) => Promise<void>;
   onRespond: (
@@ -94,11 +76,8 @@ interface NotificationsViewProps {
     options?: RespondAssignmentOptions
   ) => Promise<void>;
   onOpenOpening?: (opening: OpeningEvent) => void;
-  onOpenTakeaway?: (tab?: 'tk_attendance' | 'tk_kiosks' | 'tk_feedback') => void;
+  onOpenTakeaway?: (tab?: 'tk_attendance' | 'tk_salary' | 'tk_kiosks' | 'tk_feedback') => void;
   onTestSoundAndPopup: () => Promise<void> | void;
-  allowedWorkspaces?: AppModuleId[];
-  defaultWorkspace?: AppModuleId;
-  onUpdateSelfDefaultWorkspace?: (workspace: AppModuleId) => Promise<void>;
 }
 
 export const NotificationsView: React.FC<NotificationsViewProps> = ({
@@ -108,31 +87,60 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   assignments,
   kiosks = [],
   pushState,
-  themePreference,
-  effectiveTheme,
-  onChangeTheme,
-  onboardingSeenAt,
-  onboardingRoleLabel,
-  onReplayOnboardingTips,
-  onOpenUserGuide,
   onMarkAllRead,
   onMarkRead,
   onRespond,
   onOpenOpening,
   onOpenTakeaway,
   onTestSoundAndPopup,
-  allowedWorkspaces = [],
-  defaultWorkspace = 'opening',
-  onUpdateSelfDefaultWorkspace,
 }) => {
   const [filter, setFilter] = useState<'all' | 'unread' | 'action'>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [busyNote, setBusyNote] = useState('');
+  const [pendingConfirmOpeningIds, setPendingConfirmOpeningIds] = useState<string[]>([]);
+  const [pendingBusyOpeningIds, setPendingBusyOpeningIds] = useState<string[]>([]);
+  const respondLockRef = useRef<Set<string>>(new Set());
   const [copiedSafariUrl, setCopiedSafariUrl] = useState(false);
-  const [refreshingCache, setRefreshingCache] = useState(false);
-  const [savingDefaultWs, setSavingDefaultWs] = useState(false);
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const { prefs: devicePrefs, updatePrefs: updateDevicePrefs } = useDeviceNotificationPrefs();
+
+  const handleConfirmResponse = useCallback(
+    async (openingId: string, acknowledgeNoteOnly: boolean, canConfirm: boolean) => {
+      if (!canConfirm || respondLockRef.current.has(openingId)) return;
+      respondLockRef.current.add(openingId);
+      setPendingConfirmOpeningIds((prev) => (prev.includes(openingId) ? prev : [...prev, openingId]));
+      try {
+        await onRespond(
+          openingId,
+          'confirmed',
+          '',
+          acknowledgeNoteOnly ? { acknowledgeNoteOnly: true } : undefined
+        );
+        setBusyId((prevBusy) => (prevBusy ? null : prevBusy));
+      } finally {
+        respondLockRef.current.delete(openingId);
+        setPendingConfirmOpeningIds((prev) => prev.filter((id) => id !== openingId));
+      }
+    },
+    [onRespond]
+  );
+
+  const handleBusyResponse = useCallback(
+    async (openingId: string, note: string) => {
+      if (respondLockRef.current.has(openingId)) return;
+      respondLockRef.current.add(openingId);
+      setPendingBusyOpeningIds((prev) => (prev.includes(openingId) ? prev : [...prev, openingId]));
+      try {
+        await onRespond(openingId, 'busy', note);
+        setBusyId(null);
+        setBusyNote('');
+      } finally {
+        respondLockRef.current.delete(openingId);
+        setPendingBusyOpeningIds((prev) => prev.filter((id) => id !== openingId));
+      }
+    },
+    [onRespond]
+  );
 
   const openingMap = useMemo(() => new Map(openings.map((o) => [o.id, o])), [openings]);
   const kioskMap = useMemo(() => new Map(kiosks.map((k) => [k.id, k])), [kiosks]);
@@ -211,163 +219,11 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         </button>
       </div>
 
-      {/* Personal Default Workspace Selector when > 1 module is granted */}
-      {allowedWorkspaces.length > 1 && onUpdateSelfDefaultWorkspace && (
-        <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-orange-50 dark:bg-orange-950/50 border border-orange-200/80 dark:border-orange-500/30 text-orange-600 dark:text-orange-400 flex items-center justify-center shrink-0 mt-0.5">
-              <LayoutGrid className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                Phân hệ mặc định khi mở ứng dụng
-              </h3>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                Chọn phân hệ tự động hiển thị đầu tiên mỗi khi bạn đăng nhập.
-              </p>
-            </div>
-          </div>
-
-          <div
-            role="group"
-            aria-label="Chọn phân hệ mặc định cá nhân"
-            className="inline-flex items-center p-1 bg-zinc-100 dark:bg-zinc-800 rounded-xl shrink-0"
-          >
-            {APP_MODULES.filter((m) => allowedWorkspaces.includes(m.id)).map((mod) => {
-              const resolvedDefault = resolveDefaultWorkspace(defaultWorkspace, allowedWorkspaces);
-              const active = resolvedDefault === mod.id;
-              return (
-                <button
-                  key={mod.id}
-                  type="button"
-                  disabled={savingDefaultWs}
-                  onClick={async () => {
-                    if (active || savingDefaultWs) return;
-                    setSavingDefaultWs(true);
-                    try {
-                      await onUpdateSelfDefaultWorkspace(mod.id);
-                    } finally {
-                      setSavingDefaultWs(false);
-                    }
-                  }}
-                  className={`min-h-[44px] sm:min-h-0 sm:h-8 px-3.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 ${
-                    active
-                      ? 'bg-orange-600 text-white shadow-sm'
-                      : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
-                  }`}
-                >
-                  {mod.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Theme Appearance Card */}
-      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Giao diện hiển thị
-            </h3>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-              {themePreference === 'system'
-                ? `Đang đồng bộ theo thiết bị (hiện tại: ${effectiveTheme === 'dark' ? 'Tối' : 'Sáng'})`
-                : themePreference === 'dark'
-                ? 'Đang dùng chế độ Nền tối dịu mắt'
-                : 'Đang dùng chế độ Nền sáng tiêu chuẩn'}
-            </p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-3 gap-2">
-          {(
-            [
-              { id: 'light', label: 'Sáng', Icon: Sun },
-              { id: 'dark', label: 'Tối', Icon: Moon },
-              { id: 'system', label: 'Theo thiết bị', Icon: Monitor },
-            ] as const
-          ).map(({ id, label, Icon }) => {
-            const active = themePreference === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => onChangeTheme(id)}
-                className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors touch-manipulation whitespace-nowrap ${
-                  active
-                    ? 'bg-orange-600 border-orange-600 text-white shadow-xs'
-                    : 'bg-zinc-50 dark:bg-zinc-800/80 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800'
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span>{label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Onboarding Tips Replay Card */}
-      <div
-        data-tour="replay-tips-card"
-        className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-      >
-        <div className="flex items-start gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-xl bg-orange-50 dark:bg-orange-950/50 border border-orange-200/80 dark:border-orange-500/30 text-orange-600 dark:text-orange-400 flex items-center justify-center shrink-0 mt-0.5">
-            <Compass className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Hướng dẫn sử dụng (Tips)
-            </h3>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-              Hướng dẫn từng bước và cẩm nang chi tiết cho vai trò <strong className="text-zinc-700 dark:text-zinc-200 font-medium">{onboardingRoleLabel}</strong> trên cả Khai Trương, Quầy Takeaway &amp; Cấu hình.
-            </p>
-            <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-              <span>
-                Trạng thái:{' '}
-                <strong className="text-zinc-700 dark:text-zinc-200 font-medium">
-                  {onboardingSeenAt ? 'Đã xem hướng dẫn' : 'Chưa hoàn tất'}
-                </strong>
-              </span>
-              {onboardingSeenAt && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums">
-                    Lần cuối: {new Date(onboardingSeenAt).toLocaleString('vi-VN')}
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {onOpenUserGuide && (
-            <button
-              type="button"
-              onClick={onOpenUserGuide}
-              className="min-h-[44px] px-3.5 border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-100 text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
-            >
-              <BookOpen className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
-              <span>Cẩm nang 6 vai trò</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={onReplayOnboardingTips}
-            className="min-h-[44px] px-4 bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Xem lại hướng dẫn (Tips)</span>
-          </button>
-        </div>
-      </div>
-
       {/* Background Web Push & 18:00 Reminder Card */}
-      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-4 space-y-3.5">
+      <div
+        data-tour="notifications-push-card"
+        className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-4 space-y-3.5"
+      >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="space-y-1">
             <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
@@ -588,7 +444,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                     → <strong>Thêm vào Màn hình chính</strong>.
                   </div>
                   <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-lg p-2.5">
-                    <span className="font-bold text-orange-600 dark:text-orange-400">3.</span> Mở icon <strong>HCN Khai Trương</strong> trên màn hình chính và bật thông báo.
+                    <span className="font-bold text-orange-600 dark:text-orange-400">3.</span> Mở icon <strong>HCN Staff</strong> trên màn hình chính và bật thông báo.
                   </div>
                 </div>
 
@@ -612,7 +468,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
 
         {!pushState.isIOSNeedsInstall && pushState.permission === 'denied' && (
           <div className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/40 rounded-xl px-3.5 py-2.5 text-xs text-red-800 dark:text-red-200 leading-relaxed">
-            Quyền thông báo đang bị tắt trong hệ điều hành. Hãy mở <strong>Cài đặt</strong> trên máy → tìm <strong>{pushState.isIOS ? 'HCN Khai Trương / Safari' : 'Trình duyệt'}</strong> → <strong>Thông báo</strong> → bật <strong>Cho phép thông báo</strong>, sau đó quay lại bấm <strong>Kiểm tra lại quyền</strong>.
+            Quyền thông báo đang bị tắt trong hệ điều hành. Hãy mở <strong>Cài đặt</strong> trên máy → tìm <strong>{pushState.isIOS ? 'HCN Staff / Safari' : 'Trình duyệt'}</strong> → <strong>Thông báo</strong> → bật <strong>Cho phép thông báo</strong>, sau đó quay lại bấm <strong>Kiểm tra lại quyền</strong>.
           </div>
         )}
 
@@ -744,34 +600,6 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         </div>
       </div>
 
-      {/* App Version & Force PWA Cache Reset */}
-      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-2 flex-wrap">
-            <span>Phiên bản & Bộ nhớ đệm ứng dụng</span>
-            <span className="font-mono text-xs font-semibold tabular-nums text-orange-600 dark:text-orange-400 whitespace-nowrap">
-              {APP_VERSION_DISPLAY_TAG}
-            </span>
-          </h3>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
-            Nếu thiết bị vẫn giữ giao diện hoặc tên phiên bản cũ, bấm làm mới để xóa bộ nhớ đệm PWA và tải lại bản mới nhất từ máy chủ (vẫn giữ đăng nhập).
-          </p>
-        </div>
-
-        <button
-          type="button"
-          disabled={refreshingCache}
-          onClick={() => {
-            setRefreshingCache(true);
-            void forceRefreshPwaApplication({ unregisterSw: true });
-          }}
-          className="min-h-[44px] px-4 py-2 bg-zinc-950 hover:bg-zinc-800 dark:bg-zinc-800 dark:hover:bg-zinc-700 disabled:opacity-60 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors touch-manipulation"
-        >
-          <RefreshCw className={`w-4 h-4 ${refreshingCache ? 'animate-spin' : ''}`} />
-          <span>{refreshingCache ? 'Đang làm mới...' : 'Ép làm mới & Xóa cache PWA'}</span>
-        </button>
-      </div>
-
       {/* Filter tabs */}
       <div className="inline-flex items-center p-1 bg-zinc-200/80 dark:bg-zinc-800 rounded-xl">
         {(
@@ -831,6 +659,24 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                 isUserPendingOpeningNoteConfirmation(linkedOpening, myAsgsForOpening)
             );
             const isNoteAckOnlyAction = myStatus === 'confirmed' && needsNoteAck;
+            const confirmState = evaluateOpeningConfirmAction({
+              opening: linkedOpening,
+              userAssignments: myAsgsForOpening,
+              acknowledgeNoteOnly: isNoteAckOnlyAction,
+            });
+            const isSubmittingConfirm = Boolean(
+              linkedOpening && pendingConfirmOpeningIds.includes(linkedOpening.id)
+            );
+            const isSubmittingBusy = Boolean(
+              linkedOpening && pendingBusyOpeningIds.includes(linkedOpening.id)
+            );
+            const isSubmittingThis = isSubmittingConfirm || isSubmittingBusy;
+            const isConfirmedLocked = Boolean(
+              linkedOpening && (!confirmState.canConfirm || isSubmittingConfirm)
+            );
+            const displayMyStatus: ConfirmationStatus = isSubmittingConfirm
+              ? 'confirmed'
+              : myStatus;
 
             const showActionButtons = Boolean(
               linkedOpening &&
@@ -890,20 +736,36 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                         <ExternalLink className="w-3 h-3" />
                       </button>
                     )}
-                    {!linkedOpening && notif.kioskId && onOpenTakeaway && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onOpenTakeaway(
-                            notif.type === 'kiosk_feedback' ? 'tk_feedback' : 'tk_attendance'
-                          )
-                        }
-                        className="min-h-[44px] px-3 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-medium rounded-lg inline-flex items-center gap-1 cursor-pointer touch-manipulation"
-                      >
-                        <span>Mở Quầy Takeaway</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </button>
-                    )}
+                    {!linkedOpening &&
+                      onOpenTakeaway &&
+                      (notif.kioskId ||
+                        notif.type === 'attendance_adjustment_request' ||
+                        notif.type === 'attendance_adjustment_result' ||
+                        notif.type === 'salary_advance_request' ||
+                        notif.type === 'salary_advance_result') && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenTakeaway(
+                              notif.type === 'kiosk_feedback'
+                                ? 'tk_feedback'
+                                : notif.type === 'salary_advance_request' ||
+                                  notif.type === 'salary_advance_result'
+                                ? 'tk_salary'
+                                : 'tk_attendance'
+                            )
+                          }
+                          className="min-h-[44px] px-3 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-medium rounded-lg inline-flex items-center gap-1 cursor-pointer touch-manipulation"
+                        >
+                          <span>
+                            {notif.type === 'salary_advance_request' ||
+                            notif.type === 'salary_advance_result'
+                              ? 'Mở Ứng lương'
+                              : 'Mở Quầy Takeaway'}
+                          </span>
+                          <ExternalLink className="w-3 h-3" />
+                        </button>
+                      )}
                   </div>
                 </div>
 
@@ -914,17 +776,17 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                         Trạng thái của bạn:{' '}
                         <strong
                           className={
-                            myStatus === 'confirmed'
+                            displayMyStatus === 'confirmed'
                               ? 'text-emerald-700 dark:text-emerald-400'
-                              : myStatus === 'busy'
+                              : displayMyStatus === 'busy'
                               ? 'text-red-700 dark:text-red-400'
                               : 'text-amber-700 dark:text-amber-400'
                           }
                         >
-                          {confirmationLabel(myStatus)}
+                          {confirmationLabel(displayMyStatus)}
                         </strong>
                       </span>
-                      {needsNoteAck && (
+                      {needsNoteAck && !isSubmittingConfirm && (
                         <>
                           <span aria-hidden="true">·</span>
                           <span className="font-semibold text-amber-700 dark:text-amber-400">
@@ -932,7 +794,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                           </span>
                         </>
                       )}
-                      {myStatus === 'busy' && existingBusyNote && (
+                      {displayMyStatus === 'busy' && existingBusyNote && (
                         <>
                           <span aria-hidden="true">·</span>
                           <span className="text-red-700 dark:text-red-300">Lý do: {existingBusyNote}</span>
@@ -943,29 +805,39 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
+                        disabled={isConfirmedLocked || isSubmittingBusy}
+                        aria-disabled={isConfirmedLocked || isSubmittingBusy}
                         onClick={() =>
-                          onRespond(
+                          void handleConfirmResponse(
                             linkedOpening.id,
-                            'confirmed',
-                            '',
-                            isNoteAckOnlyAction ? { acknowledgeNoteOnly: true } : undefined
+                            isNoteAckOnlyAction,
+                            confirmState.canConfirm && !isSubmittingThis
                           )
                         }
-                        className="min-h-[44px] px-4 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
+                        className={`min-h-[44px] px-4 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 touch-manipulation transition-colors ${
+                          isConfirmedLocked
+                            ? 'bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-500/35 text-emerald-700 dark:text-emerald-300 cursor-default'
+                            : 'bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white cursor-pointer'
+                        }`}
                       >
                         <CheckCircle2 className="w-4 h-4 shrink-0" />
                         <span>
-                          {isNoteAckOnlyAction
+                          {isConfirmedLocked
+                            ? isNoteAckOnlyAction && !isSubmittingConfirm
+                              ? 'Đã xác nhận tham gia'
+                              : isNoteAckOnlyAction
+                              ? 'Đã xác nhận nắm lưu ý'
+                              : 'Đã xác nhận tham gia'
+                            : isNoteAckOnlyAction
                             ? 'Xác nhận đã nắm lưu ý'
                             : needsNoteAck
                             ? 'Xác nhận tham gia & lưu ý'
-                            : myStatus === 'confirmed'
-                            ? 'Đã xác nhận tham gia'
                             : 'Xác nhận tham gia'}
                         </span>
                       </button>
                       <button
                         type="button"
+                        disabled={isSubmittingThis}
                         onClick={() => {
                           if (busyId === notif.id) {
                             setBusyId(null);
@@ -974,10 +846,10 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                             setBusyNote(existingBusyNote);
                           }
                         }}
-                        className="min-h-[44px] px-4 bg-white dark:bg-zinc-800 border border-red-200 dark:border-red-500/40 hover:bg-red-50 dark:hover:bg-red-950/30 text-red-700 dark:text-red-300 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
+                        className="min-h-[44px] px-4 bg-white dark:bg-zinc-800 border border-red-200 dark:border-red-500/40 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-60 text-red-700 dark:text-red-300 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
                       >
                         <XCircle className="w-4 h-4" />
-                        <span>{myStatus === 'busy' ? 'Cập nhật báo bận' : 'Báo bận'}</span>
+                        <span>{displayMyStatus === 'busy' ? 'Cập nhật báo bận' : 'Báo bận'}</span>
                       </button>
                     </div>
 
@@ -995,14 +867,11 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                         />
                         <button
                           type="button"
-                          onClick={async () => {
-                            await onRespond(linkedOpening.id, 'busy', busyNote);
-                            setBusyId(null);
-                            setBusyNote('');
-                          }}
-                          className="min-h-[44px] px-4 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-lg cursor-pointer touch-manipulation shrink-0"
+                          disabled={isSubmittingThis}
+                          onClick={() => void handleBusyResponse(linkedOpening.id, busyNote)}
+                          className="min-h-[44px] px-4 bg-red-600 hover:bg-red-700 disabled:bg-red-400 text-white text-xs font-semibold rounded-lg cursor-pointer touch-manipulation shrink-0"
                         >
-                          Gửi
+                          {isSubmittingBusy ? 'Đang gửi...' : 'Gửi'}
                         </button>
                       </div>
                     )}

@@ -1,6 +1,9 @@
 import type { WriteBatch } from 'firebase/firestore';
 import {
   clampRadiusMeters,
+  DEFAULT_STAFF_CODE_CONFIG,
+  normalizeStaffCodeConfig,
+  normalizeStandardWorkDaysMap,
   normalizeUnitType,
   normalizeUserRole,
   resolveAllowedWorkspaces,
@@ -9,8 +12,12 @@ import {
   resolveDefaultWorkspace,
   resolveEffectiveUserStoreIds,
   sanitizeKioskIds,
+  sanitizePayrollShiftRates,
   sanitizeSafeHttpUrl,
   sanitizeShiftTemplates,
+  VALID_ATTENDANCE_ADJUSTMENT_STATUSES,
+  VALID_ATTENDANCE_ADJUSTMENT_TARGETS,
+  VALID_ATTENDANCE_ADJUSTMENT_TYPES,
   VALID_AUDIT_ACTION_TYPES,
   VALID_AUDIT_MODULES,
   VALID_AUDIT_TARGET_TYPES,
@@ -18,6 +25,9 @@ import {
   VALID_FEEDBACK_PRIORITIES,
   VALID_FEEDBACK_STATUSES,
   VALID_KIOSK_SHIFT_STATUSES,
+  VALID_PAYROLL_ENTRY_KINDS,
+  VALID_PAYROLL_RECURRENCES,
+  VALID_SALARY_ADVANCE_STATUSES,
   VALID_SESSIONS,
   inferAuditModuleFromAction,
 } from './firestoreValidation';
@@ -25,6 +35,10 @@ import type {
   AppModuleId,
   AppNotification,
   Assignment,
+  AttendanceAdjustmentRequest,
+  AttendanceAdjustmentRequestType,
+  AttendanceAdjustmentStatus,
+  AttendanceAdjustmentTarget,
   AuditLogActionType,
   AuditLogEntry,
   AuditLogModule,
@@ -41,7 +55,17 @@ import type {
   NotificationType,
   OpeningEvent,
   OpeningStatus,
+  PayrollAdjustmentEntry,
+  PayrollEntryKind,
+  PayrollEntryRecurrence,
+  PayrollStandardDaysConfig,
+  SalaryAdvanceRequest,
+  SalaryAdvanceStatus,
+  StaffCodeConfig,
   StaffDayOff,
+  StaffPayrollRateConfig,
+  StaffSortOption,
+  StaffStatusFilter,
   TakeawayKiosk,
   TakeawayStore,
   UserProfile,
@@ -53,6 +77,7 @@ export const FIRESTORE_BATCH_LIMIT = 450;
 
 export interface RawStaffProfile {
   id: string;
+  staffCode: string;
   internalName: string;
   username: string;
   role: UserRole;
@@ -67,6 +92,8 @@ export interface RawStaffProfile {
   isActive: boolean;
   linkedUid: string;
   createdByUid: string;
+  directManagerId: string;
+  directManagerUid: string;
   teamUids: string[];
   createdAt: string;
 }
@@ -171,6 +198,7 @@ export function mapStaffProfileDoc(d: FirestoreDocLike): RawStaffProfile {
   const allowedWorkspaces = resolveAllowedWorkspaces(data.allowedWorkspaces);
   return {
     id: d.id,
+    staffCode: String(data.staffCode || '').trim().toUpperCase(),
     internalName: String(data.internalName || ''),
     username: String(data.username || ''),
     role,
@@ -188,6 +216,8 @@ export function mapStaffProfileDoc(d: FirestoreDocLike): RawStaffProfile {
     isActive: Boolean(data.isActive),
     linkedUid: String(data.linkedUid || ''),
     createdByUid: String(data.createdByUid || ''),
+    directManagerId: String(data.directManagerId || '').trim(),
+    directManagerUid: String(data.directManagerUid || '').trim(),
     teamUids: Array.isArray(data.teamUids) ? (data.teamUids as string[]) : [],
     createdAt: tsToIso(data.createdAt),
   };
@@ -338,6 +368,15 @@ export function mapKioskShiftDoc(d: FirestoreDocLike): KioskShift {
       : 10,
     status: VALID_KIOSK_SHIFT_STATUSES.includes(rawStatus) ? rawStatus : 'scheduled',
     notes: String(data.notes || ''),
+    sourceType:
+      data.sourceType === 'supplemental_request'
+        ? 'supplemental_request'
+        : data.sourceType === 'manual_manager'
+        ? 'manual_manager'
+        : 'scheduled',
+    ...(typeof data.adjustmentRequestId === 'string' && data.adjustmentRequestId
+      ? { adjustmentRequestId: data.adjustmentRequestId }
+      : {}),
     createdBy: String(data.createdBy || ''),
     createdAt: tsToIso(data.createdAt),
     updatedAt: tsToIso(data.updatedAt),
@@ -388,6 +427,27 @@ export function mapKioskAttendanceDoc(d: FirestoreDocLike): KioskAttendance {
         ? checkOutStatusRaw
         : null,
     checkOutNote: String(data.checkOutNote || ''),
+    sourceType:
+      data.sourceType === 'supplemental_request'
+        ? 'supplemental_request'
+        : data.sourceType === 'manual_manager'
+        ? 'manual_manager'
+        : 'kiosk_qr_gps',
+    ...(typeof data.adjustmentRequestId === 'string' && data.adjustmentRequestId
+      ? { adjustmentRequestId: data.adjustmentRequestId }
+      : {}),
+    ...(typeof data.editedByUserId === 'string' && data.editedByUserId
+      ? { editedByUserId: data.editedByUserId }
+      : {}),
+    ...(typeof data.editedByUid === 'string' && data.editedByUid
+      ? { editedByUid: data.editedByUid }
+      : {}),
+    ...(typeof data.editedByName === 'string' && data.editedByName
+      ? { editedByName: data.editedByName }
+      : {}),
+    ...(typeof data.manualEditNote === 'string' && data.manualEditNote
+      ? { manualEditNote: data.manualEditNote }
+      : {}),
     createdAt: tsToIso(data.createdAt),
     updatedAt: tsToIso(data.updatedAt),
   };
@@ -595,7 +655,303 @@ export function mapAuditLogDoc(d: FirestoreDocLike): AuditLogEntry {
   };
 }
 
-export function sortAuditLogsList(list: AuditLogEntry[], maxItems = 250): AuditLogEntry[] {
-  return [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, maxItems);
+export function sortAuditLogsList(list: AuditLogEntry[], maxItems?: number): AuditLogEntry[] {
+  const sorted = [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  if (typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems > 0) {
+    return sorted.slice(0, Math.floor(maxItems));
+  }
+  return sorted;
 }
+
+export function mapStaffCodeConfigDoc(d: FirestoreDocLike): StaffCodeConfig {
+  const data = d.data();
+  if (!data || Object.keys(data).length === 0) {
+    return { ...DEFAULT_STAFF_CODE_CONFIG };
+  }
+  return normalizeStaffCodeConfig({
+    enabled: data.enabled !== false,
+    prefix: typeof data.prefix === 'string' ? data.prefix : DEFAULT_STAFF_CODE_CONFIG.prefix,
+    separator:
+      data.separator === '_' || data.separator === '' || data.separator === '-'
+        ? data.separator
+        : DEFAULT_STAFF_CODE_CONFIG.separator,
+    padLength: Number(data.padLength ?? DEFAULT_STAFF_CODE_CONFIG.padLength),
+    nextSequence: Number(data.nextSequence ?? DEFAULT_STAFF_CODE_CONFIG.nextSequence),
+    updatedAt: nullableTsToIso(data.updatedAt) || '',
+    updatedByUid: typeof data.updatedByUid === 'string' ? data.updatedByUid : undefined,
+  });
+}
+
+export function mapAttendanceAdjustmentDoc(d: FirestoreDocLike): AttendanceAdjustmentRequest {
+  const data = d.data();
+  const rawType = String(data.requestType || 'scheduled_shift') as AttendanceAdjustmentRequestType;
+  const rawTarget = String(data.adjustmentTarget || 'both') as AttendanceAdjustmentTarget;
+  const rawStatus = String(data.status || 'pending') as AttendanceAdjustmentStatus;
+  return {
+    id: d.id,
+    requestType: VALID_ATTENDANCE_ADJUSTMENT_TYPES.includes(rawType) ? rawType : 'scheduled_shift',
+    userId: String(data.userId || ''),
+    userUid: String(data.userUid || ''),
+    userName: String(data.userName || ''),
+    userCode: String(data.userCode || ''),
+    storeId: String(data.storeId || ''),
+    kioskId: String(data.kioskId || ''),
+    shiftId: String(data.shiftId || ''),
+    workDate: String(data.workDate || ''),
+    shiftName: String(data.shiftName || ''),
+    adjustmentTarget: VALID_ATTENDANCE_ADJUSTMENT_TARGETS.includes(rawTarget) ? rawTarget : 'both',
+    proposedCheckInTime: String(data.proposedCheckInTime || ''),
+    proposedCheckOutTime: String(data.proposedCheckOutTime || ''),
+    reason: String(data.reason || ''),
+    status: VALID_ATTENDANCE_ADJUSTMENT_STATUSES.includes(rawStatus) ? rawStatus : 'pending',
+    reviewedByUserId: String(data.reviewedByUserId || ''),
+    reviewedByUid: String(data.reviewedByUid || ''),
+    reviewedByName: String(data.reviewedByName || ''),
+    reviewedAt: nullableTsToIso(data.reviewedAt),
+    reviewNote: String(data.reviewNote || ''),
+    appliedShiftId: String(data.appliedShiftId || ''),
+    appliedAttendanceId: String(data.appliedAttendanceId || ''),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
+export function sortAttendanceAdjustmentsList(
+  list: AttendanceAdjustmentRequest[]
+): AttendanceAdjustmentRequest[] {
+  const statusWeight: Record<AttendanceAdjustmentStatus, number> = {
+    pending: 0,
+    approved: 1,
+    rejected: 2,
+    cancelled: 3,
+  };
+  return [...list].sort(
+    (a, b) =>
+      statusWeight[a.status] - statusWeight[b.status] ||
+      b.workDate.localeCompare(a.workDate) ||
+      b.createdAt.localeCompare(a.createdAt)
+  );
+}
+
+export function mapSalaryAdvanceDoc(d: FirestoreDocLike): SalaryAdvanceRequest {
+  const data = d.data();
+  const rawStatus = String(data.status || 'pending') as SalaryAdvanceStatus;
+  const amountRaw = Number(data.amount);
+  return {
+    id: d.id,
+    userId: String(data.userId || ''),
+    userUid: String(data.userUid || ''),
+    userName: String(data.userName || ''),
+    userCode: String(data.userCode || ''),
+    storeId: String(data.storeId || ''),
+    kioskId: String(data.kioskId || ''),
+    amount: Number.isFinite(amountRaw) ? Math.max(0, Math.round(amountRaw)) : 0,
+    targetMonth: String(data.targetMonth || ''),
+    neededDate: String(data.neededDate || ''),
+    reason: String(data.reason || ''),
+    status: VALID_SALARY_ADVANCE_STATUSES.includes(rawStatus) ? rawStatus : 'pending',
+    managerReviewedByUserId: String(data.managerReviewedByUserId || ''),
+    managerReviewedByUid: String(data.managerReviewedByUid || ''),
+    managerReviewedByName: String(data.managerReviewedByName || ''),
+    managerReviewedAt: nullableTsToIso(data.managerReviewedAt),
+    managerReviewNote: String(data.managerReviewNote || ''),
+    reviewedByUserId: String(data.reviewedByUserId || ''),
+    reviewedByUid: String(data.reviewedByUid || ''),
+    reviewedByName: String(data.reviewedByName || ''),
+    reviewedAt: nullableTsToIso(data.reviewedAt),
+    reviewNote: String(data.reviewNote || ''),
+    disbursedByUserId: String(data.disbursedByUserId || ''),
+    disbursedByUid: String(data.disbursedByUid || ''),
+    disbursedByName: String(data.disbursedByName || ''),
+    disbursedAt: nullableTsToIso(data.disbursedAt),
+    disbursementNote: String(data.disbursementNote || ''),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
+export function sortSalaryAdvancesList(list: SalaryAdvanceRequest[]): SalaryAdvanceRequest[] {
+  const statusWeight: Record<SalaryAdvanceStatus, number> = {
+    pending: 0,
+    manager_approved: 1,
+    approved: 2,
+    disbursed: 3,
+    rejected: 4,
+    cancelled: 5,
+  };
+  return [...list].sort(
+    (a, b) =>
+      statusWeight[a.status] - statusWeight[b.status] ||
+      b.createdAt.localeCompare(a.createdAt)
+  );
+}
+
+export interface StaffFilterSortParams {
+  search?: string;
+  roleFilter?: UserRole | 'all';
+  storeFilter?: string;
+  statusFilter?: StaffStatusFilter;
+  sortBy?: StaffSortOption;
+}
+
+export function filterAndSortUsers(
+  users: UserProfile[],
+  params: StaffFilterSortParams
+): UserProfile[] {
+  const q = String(params.search || '').trim().toLowerCase();
+  const roleFilter = params.roleFilter || 'all';
+  const storeFilter = String(params.storeFilter || 'all');
+  const statusFilter: StaffStatusFilter = params.statusFilter || 'all';
+  const sortBy: StaffSortOption = params.sortBy || 'default';
+
+  const filtered = users.filter((user) => {
+    if (roleFilter !== 'all' && normalizeUserRole(user.role) !== roleFilter) {
+      return false;
+    }
+
+    const effectiveStores = resolveEffectiveUserStoreIds({
+      assignedStoreIds: user.assignedStoreIds,
+      storeId: user.storeId,
+    });
+    if (storeFilter === '__unassigned__') {
+      if (effectiveStores.length > 0) return false;
+    } else if (storeFilter !== 'all') {
+      if (!effectiveStores.includes(storeFilter)) return false;
+    }
+
+    if (statusFilter === 'active' && !user.isActive) return false;
+    if (statusFilter === 'locked' && user.isActive) return false;
+    if (statusFilter === 'unlinked' && Boolean(user.linkedUid)) return false;
+
+    if (q) {
+      const haystacks = [
+        user.staffCode || '',
+        user.internalName || '',
+        user.username || '',
+        user.phone || '',
+        user.linkedEmail || '',
+        user.department || '',
+      ];
+      const matches = haystacks.some((val) => val.toLowerCase().includes(q));
+      if (!matches) return false;
+    }
+
+    return true;
+  });
+
+  if (sortBy === 'default') {
+    return sortUsersList(filtered);
+  }
+
+  return [...filtered].sort((a, b) => {
+    if (sortBy === 'code_asc') {
+      return compareNaturalCodeOrName(
+        a.staffCode || '',
+        b.staffCode || '',
+        a.internalName,
+        b.internalName
+      );
+    }
+    if (sortBy === 'code_desc') {
+      const ca = String(a.staffCode || '').trim();
+      const cb = String(b.staffCode || '').trim();
+      const hasCodeDiff = (ca ? 0 : 1) - (cb ? 0 : 1);
+      if (hasCodeDiff !== 0) return hasCodeDiff;
+      return (
+        cb.localeCompare(ca, 'vi', { numeric: true, sensitivity: 'base' }) ||
+        cb.localeCompare(ca, 'vi', { numeric: true }) ||
+        compareVietnameseNames(a.internalName, b.internalName)
+      );
+    }
+    if (sortBy === 'name_asc') {
+      return compareVietnameseNames(a.internalName, b.internalName);
+    }
+    if (sortBy === 'name_desc') {
+      return compareVietnameseNames(b.internalName, a.internalName);
+    }
+    if (sortBy === 'newest') {
+      return (
+        b.createdAt.localeCompare(a.createdAt) ||
+        compareVietnameseNames(a.internalName, b.internalName)
+      );
+    }
+    return compareUsersByRoleAndVietnameseName(a, b);
+  });
+}
+
+export function mapPayrollStandardDaysDoc(d: FirestoreDocLike): PayrollStandardDaysConfig {
+  const data = d.data();
+  const parsedYear = Number(data.year);
+  const year =
+    Number.isFinite(parsedYear) && parsedYear >= 2000 && parsedYear <= 2099
+      ? Math.round(parsedYear)
+      : new Date().getFullYear();
+  return {
+    id: d.id,
+    scopeKey: String(data.scopeKey || 'global'),
+    year,
+    months: normalizeStandardWorkDaysMap(year, data.months),
+    updatedByUserId: String(data.updatedByUserId || ''),
+    updatedByUid: String(data.updatedByUid || ''),
+    updatedByName: String(data.updatedByName || ''),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
+export function mapStaffPayrollRateDoc(d: FirestoreDocLike): StaffPayrollRateConfig {
+  const data = d.data();
+  return {
+    id: d.id,
+    userId: String(data.userId || d.id),
+    userName: String(data.userName || ''),
+    storeId: String(data.storeId || ''),
+    shiftRates: sanitizePayrollShiftRates(data.shiftRates),
+    note: String(data.note || ''),
+    updatedByUserId: String(data.updatedByUserId || ''),
+    updatedByUid: String(data.updatedByUid || ''),
+    updatedByName: String(data.updatedByName || ''),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
+export function mapPayrollEntryDoc(d: FirestoreDocLike): PayrollAdjustmentEntry {
+  const data = d.data();
+  const rawKind = String(data.kind || 'allowance') as PayrollEntryKind;
+  const rawRecurrence = String(data.recurrence || 'monthly_fixed') as PayrollEntryRecurrence;
+  const rawAmount = Number(data.amount);
+  return {
+    id: d.id,
+    kind: VALID_PAYROLL_ENTRY_KINDS.includes(rawKind) ? rawKind : 'allowance',
+    userId: String(data.userId || ''),
+    userName: String(data.userName || ''),
+    userCode: String(data.userCode || ''),
+    storeId: String(data.storeId || ''),
+    title: String(data.title || ''),
+    amount: Number.isFinite(rawAmount) ? Math.max(0, Math.round(rawAmount)) : 0,
+    recurrence: VALID_PAYROLL_RECURRENCES.includes(rawRecurrence)
+      ? rawRecurrence
+      : 'monthly_fixed',
+    targetMonth: String(data.targetMonth || ''),
+    isActive: data.isActive !== false,
+    note: String(data.note || ''),
+    createdByUserId: String(data.createdByUserId || ''),
+    createdByUid: String(data.createdByUid || ''),
+    createdByName: String(data.createdByName || ''),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
+export function sortPayrollEntriesList(list: PayrollAdjustmentEntry[]): PayrollAdjustmentEntry[] {
+  return [...list].sort(
+    (a, b) =>
+      Number(b.isActive) - Number(a.isActive) ||
+      b.targetMonth.localeCompare(a.targetMonth) ||
+      b.updatedAt.localeCompare(a.updatedAt)
+  );
+}
+
+
 

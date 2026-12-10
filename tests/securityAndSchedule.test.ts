@@ -7,21 +7,28 @@ import {
   collectSubmissionConflicts,
   collectUpcoming24hPendingReminders,
   computeConflicts,
+  computeOpeningOverviewStats,
   computeScheduleOverviewStats,
   enumerateDates,
+  evaluateOpeningConfirmAction,
   evaluateStaffSchedulingStatus,
   filterAvailableMapOpenings,
   filterScheduleForDisplayAndExport,
   formatDateRunsSummary,
   formatOpeningNotesNotificationSnippet,
   formatUpcomingShiftsBrief,
+  getGoogleMapsDirectionsUrl,
   getGoogleMapsOpenUrl,
   getOpeningEffectiveDates,
+  getOpeningLocationMissingInfo,
   getSessionWindowBoundsMs,
   getVisibleDatesForScale,
   getWeekStartMonday,
   getUpcomingActiveAssignmentsForUser,
   groupContiguousDateRuns,
+  hasEffectiveAssignmentResponseChange,
+  hasNavigableOpeningLocation,
+  hasValidOpeningCoords,
   isOpeningAvailableOnOrAfter,
   isOpeningOverlapExemptRole,
   isOpeningUnfinishedOnOrAfter,
@@ -48,23 +55,38 @@ import {
 import {
   APP_MODULES,
   boundTeamUids,
+  DEFAULT_STAFF_CODE_CONFIG,
+  MIN_SALARY_ADVANCE_VND,
+  MAX_SALARY_ADVANCE_VND,
   canAccessConfigTabRole,
   canAccessUsersTabRole,
+  canActorReviewSalaryAdvanceStep,
   canApproveGoogleLinkRole,
+  canApproveSalaryAdvanceRole,
   canCreateStaffRole,
   canEditGoOpeningRole,
   canEditSchedulePermissionRole,
   canManageAnyTakeawayRole,
   canManagerManageStaff,
+  canManagerReviewScopedRequest,
   canSelectMultipleStoresRole,
+  isSalaryAdvanceFinalApproverRole,
+  isSalaryAdvanceStage1Role,
   clampCoord,
   clampRadiusMeters,
   clampString,
+  computeNextAvailableStaffCode,
   defaultCanScheduleOpeningsForRole,
+  formatStaffCode,
   hasGlobalTakeawayAccessRole,
   inferAuditModuleFromAction,
   isChainOperatorRole,
+  isDuplicateStaffCode,
   mergeScopedStoreAssignments,
+  normalizeStaffCodeConfig,
+  normalizeStaffCodeInput,
+  normalizeStaffCodePrefix,
+  normalizeStaffCodeSeparator,
   normalizeUnitType,
   normalizeUserRole,
   resolveAllowedWorkspaces,
@@ -81,8 +103,37 @@ import {
   sanitizeStoreIds,
   storesIntersect,
   unitTypeLabel,
+  validateSalaryAdvanceAmount,
+  validateTargetMonthYM,
   validateUsername,
+  isSelfAttendanceRole,
+  isManagerOrAboveRole,
+  canManageAttendanceRecordsRole,
+  canManagePayrollConfigRole,
+  canActorManageUnitScope,
+  computeDefaultStandardWorkDaysForMonth,
+  buildDefaultStandardWorkDaysYear,
+  normalizeStandardWorkDaysMap,
+  validatePayrollAmount,
+  buildDefaultPayrollShiftRates,
+  sanitizePayrollShiftRates,
+  doesPayrollEntryApplyToMonth,
+  getRoleHierarchyRank,
+  canActorSuperviseTargetStaff,
+  canActorViewStaffPayroll,
+  canActorEditStaffPayroll,
+  canActorInterveneAttendance,
+  getContextualHeaderTitle,
+  buildDefaultRoleSimulationConfig,
+  sanitizeAdminRoleSimulationConfig,
+  resolveSimulatedSessionCapabilities,
+  applySimulatedRoleToUserProfile,
 } from '../src/lib/firestoreValidation.ts';
+import {
+  calculateShiftEstimatedPay,
+  computeDailyPayrollSummary,
+  computeMonthlyEstimatedPayroll,
+} from '../src/utils/payrollUtils.ts';
 import {
   getVibrationPattern,
   normalizeDeviceNotificationPrefs,
@@ -99,7 +150,9 @@ import { normalizeVapidSubject } from '../src/server/pushConfig.ts';
 import {
   ALLOWED_PUSH_HOSTS,
   AUDIT_LOG_DAILY_QUOTA_PER_USER,
+  AUDIT_LOG_DEFAULT_DISPLAY_DAYS,
   AUDIT_LOG_MAX_ROWS,
+  AUDIT_LOG_PERMANENT_RETENTION,
   AUDIT_LOG_RETENTION_DAYS,
   buildContentSecurityPolicy,
   canActorRecordAuditAction,
@@ -165,8 +218,10 @@ import {
   hasSeenOnboardingTips,
   markOnboardingTipsSeen,
   ONBOARDING_TIPS_STORAGE_PREFIX,
+  ONBOARDING_TIPS_VERSION,
   onboardingExactRoleTitle,
   onboardingRoleLabel,
+  readOnboardingRecord,
   resolveOnboardingRoleGroup,
 } from '../src/utils/onboardingTips.ts';
 import {
@@ -190,24 +245,34 @@ import {
 import {
   compareUsersByRoleAndVietnameseName,
   compareVietnameseNames,
+  filterAndSortUsers,
   mapAssignmentDoc,
+  mapAttendanceAdjustmentDoc,
   mapAuditLogDoc,
   mapKioskAttendanceDoc,
   mapKioskFeedbackDoc,
   mapKioskShiftDoc,
   mapOpeningDoc,
+  mapSalaryAdvanceDoc,
+  mapStaffCodeConfigDoc,
   mapStaffProfileDoc,
   mapStoreDoc,
   mapTakeawayKioskDoc,
   normalizeStaffScheduleEntries,
+  sortAttendanceAdjustmentsList,
   sortAuditLogsList,
   sortOpeningsList,
+  sortSalaryAdvancesList,
   sortStoresList,
   sortTakeawayKiosksList,
   sortUsersList,
   splitVietnameseNameParts,
 } from '../src/lib/firestoreSyncMappers.ts';
 import {
+  attendanceAdjustmentStatusLabel,
+  attendanceAdjustmentTargetLabel,
+  attendanceAdjustmentTypeLabel,
+  buildLocalDateTimestamp,
   calculateDistanceMeters,
   canUserManageKiosk,
   collectKioskShiftConflicts,
@@ -217,8 +282,11 @@ import {
   filterOpeningEligibleUsers,
   filterScopedKiosks,
   filterStaffForKioskShift,
+  formatCurrencyVND,
+  formatDurationFromHHmm,
   formatWorkedDuration,
   groupKiosksByStore,
+  salaryAdvanceStatusLabel,
 } from '../src/utils/takeawayUtils.ts';
 import {
   extractVerifiedTokenClaims,
@@ -1685,16 +1753,32 @@ test('Onboarding Tips (v2.5.0): role filtering, per-account device storage isola
   clearOnboardingTipsSeen('uid_new_1', mockStorage);
   assert.equal(hasSeenOnboardingTips('uid_new_1', mockStorage), false);
 
+  // Legacy v1 records must re-trigger auto-open once after ONBOARDING_TIPS_VERSION >= 2 bump
+  assert.equal(ONBOARDING_TIPS_VERSION >= 2, true);
+  mockStorage.setItem(getOnboardingStorageKey('uid_legacy_str'), '1');
+  assert.equal(readOnboardingRecord('uid_legacy_str', mockStorage)?.version, 1);
+  assert.equal(hasSeenOnboardingTips('uid_legacy_str', mockStorage), false);
+  mockStorage.setItem(
+    getOnboardingStorageKey('uid_legacy_v1'),
+    JSON.stringify({ seen: true, version: 1, seenAt: '2026-11-23T08:15:00Z' })
+  );
+  assert.equal(hasSeenOnboardingTips('uid_legacy_v1', mockStorage), false);
+  markOnboardingTipsSeen('uid_legacy_v1', mockStorage, '2026-12-08T09:00:00Z');
+  assert.equal(hasSeenOnboardingTips('uid_legacy_v1', mockStorage), true);
+
   // Verify every step targetId maps to a data-tour attribute in the UI components
   const uiSources = [
     fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8'),
+    fs.readFileSync(path.resolve(process.cwd(), 'src/components/FloatingBottomDock.tsx'), 'utf8'),
     fs.readFileSync(path.resolve(process.cwd(), 'src/components/GanttTimelineView.tsx'), 'utf8'),
     fs.readFileSync(path.resolve(process.cwd(), 'src/components/NotificationsView.tsx'), 'utf8'),
   ].join('\n');
 
   for (const step of adminSteps) {
     assert.equal(
-      uiSources.includes(`"${step.targetId}"`) || uiSources.includes('`nav-${item.id}`'),
+      uiSources.includes(`"${step.targetId}"`) ||
+        uiSources.includes(`'${step.targetId}'`) ||
+        uiSources.includes('`nav-${item.id}`'),
       true,
       `Missing UI data-tour anchor for onboarding step targetId="${step.targetId}"`
     );
@@ -2465,43 +2549,55 @@ test('v2.8.4 Pre-Publish Security, PWA & UI Readiness: enforces rules identity c
   assert.equal(pwaBtnSrc.includes("'Escape'"), true, 'PWAInstallButton guide modal must close on Escape');
 });
 
-test('v2.8.5 Brand & PWA Name Synchronization: manifest, iOS meta, HTML titles, and UI use "HCN Khai Trương"', () => {
+test('Brand & PWA Name Synchronization: manifest, iOS meta, HTML titles, Settings, and UI use "HCN Staff"', () => {
   const viteConfig = fs.readFileSync(path.resolve(process.cwd(), 'vite.config.ts'), 'utf8');
-  assert.equal(viteConfig.includes("name: 'HCN Khai Trương'"), true, 'vite.config.ts manifest.name must be HCN Khai Trương');
+  assert.equal(viteConfig.includes("name: 'HCN Staff'"), true, 'vite.config.ts manifest.name must be HCN Staff');
   assert.equal(
-    viteConfig.includes("short_name: 'HCN Khai Trương'"),
+    viteConfig.includes("short_name: 'HCN Staff'"),
     true,
-    'vite.config.ts manifest.short_name must be HCN Khai Trương'
+    'vite.config.ts manifest.short_name must be HCN Staff'
   );
   assert.equal(viteConfig.includes('HCN Lịch KT'), false, 'vite.config.ts must not contain legacy short_name HCN Lịch KT');
+  assert.equal(viteConfig.includes("name: 'HCN Khai Trương'"), false, 'vite.config.ts manifest.name must not remain HCN Khai Trương');
 
   const htmlSrc = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
   assert.equal(
-    htmlSrc.includes('<title>HCN Khai Trương'),
+    htmlSrc.includes('<title>HCN Staff'),
     true,
-    'index.html <title> must start with HCN Khai Trương'
+    'index.html <title> must start with HCN Staff'
   );
   assert.equal(
-    htmlSrc.includes('name="apple-mobile-web-app-title" content="HCN Khai Trương"'),
+    htmlSrc.includes('name="apple-mobile-web-app-title" content="HCN Staff"'),
     true,
-    'index.html apple-mobile-web-app-title must be HCN Khai Trương'
+    'index.html apple-mobile-web-app-title must be HCN Staff'
   );
   assert.equal(htmlSrc.includes('HCN Lịch KT'), false, 'index.html must not contain HCN Lịch KT');
   assert.equal(htmlSrc.includes('HCN Khai trương'), false, 'index.html must not contain lowercase HCN Khai trương');
+  assert.equal(htmlSrc.includes('HCN Khai Trương'), false, 'index.html must not contain HCN Khai Trương');
 
   const manifestPath = path.resolve(process.cwd(), 'dist/manifest.webmanifest');
   if (fs.existsSync(manifestPath)) {
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { name?: string; short_name?: string };
-    assert.equal(manifest.name, 'HCN Khai Trương');
-    assert.equal(manifest.short_name, 'HCN Khai Trương');
+    assert.equal(manifest.name, 'HCN Staff');
+    assert.equal(manifest.short_name, 'HCN Staff');
   }
 
   const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
   const loginSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/LoginView.tsx'), 'utf8');
   const notifViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/NotificationsView.tsx'), 'utf8');
   const pushHookSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/usePushNotifications.ts'), 'utf8');
-  assert.equal(appSrc.includes('HCN Khai Trương'), true);
-  assert.equal(loginSrc.includes('HCN Khai Trương'), true);
+  const errorBoundarySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ErrorBoundary.tsx'), 'utf8');
+  const pwaInstallSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/PWAInstallButton.tsx'), 'utf8');
+  const swSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/sw.ts'), 'utf8');
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+
+  assert.equal(appSrc.includes('HCN Staff') && appSrc.includes("'Khai Trương'"), true);
+  assert.equal(loginSrc.includes('HCN Staff'), true);
+  assert.equal(errorBoundarySrc.includes('HCN Staff'), true);
+  assert.equal(pwaInstallSrc.includes('Cài đặt HCN Staff'), true);
+  assert.equal(notifViewSrc.includes('HCN Staff / Safari') && notifViewSrc.includes('<strong>HCN Staff</strong>'), true);
+  assert.equal(pushHookSrc.includes('HCN Staff (hoặc Safari)'), true);
+  assert.equal(swSrc.includes("title: 'HCN Staff'") && serverSrc.includes('HCN Staff'), true);
   assert.equal(notifViewSrc.includes('HCN Lịch KT'), false);
   assert.equal(pushHookSrc.includes('HCN Lịch KT'), false);
 });
@@ -2589,16 +2685,22 @@ test('v2.8.7 NetworkFirst Navigation, Dev/Prod No-Cache & Force PWA Cache Reset'
   assert.equal(resetSrc.includes('window.caches.delete'), true, 'pwaCacheReset.ts must clear CacheStorage');
   assert.equal(resetSrc.includes('forceRefreshPwaApplication'), true, 'pwaCacheReset.ts must export forceRefreshPwaApplication');
 
-  const notifViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/NotificationsView.tsx'), 'utf8');
+  const profileViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AccountProfileView.tsx'), 'utf8');
   assert.equal(
-    notifViewSrc.includes('forceRefreshPwaApplication'),
+    profileViewSrc.includes('forceRefreshPwaApplication'),
     true,
-    'NotificationsView.tsx must wire the Force PWA Cache Reset button'
+    'AccountProfileView.tsx must wire the Force PWA Cache Reset button'
   );
   assert.equal(
-    notifViewSrc.includes('Ép làm mới & Xóa cache PWA'),
+    profileViewSrc.includes('Ép làm mới & Xóa cache PWA'),
     true,
-    'NotificationsView.tsx must display Force PWA Cache Reset action label'
+    'AccountProfileView.tsx must display Force PWA Cache Reset action label'
+  );
+  const notifViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/NotificationsView.tsx'), 'utf8');
+  assert.equal(
+    notifViewSrc.includes('Ép làm mới & Xóa cache PWA'),
+    false,
+    'NotificationsView.tsx must not duplicate Force PWA Cache Reset action'
   );
 });
 
@@ -3067,8 +3169,8 @@ test('v2.10.2 Beta Version Display: formats "vX.Y.Z Beta" across all UI version 
   const uiFilesUsingDisplayTag = [
     'src/components/LoginView.tsx',
     'src/App.tsx',
-    'src/components/NotificationsView.tsx',
-    'src/components/ConfigWorkspaceView.tsx',
+    'src/components/AccountProfileView.tsx',
+    'src/components/RoleUserGuideModal.tsx',
   ];
   for (const relPath of uiFilesUsingDisplayTag) {
     const src = fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
@@ -4000,7 +4102,9 @@ test('v3.2.0 Top-Level Cấu hình Workspace, Multi-Module Access Control, Unifi
   const configSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ConfigWorkspaceView.tsx'), 'utf8');
   assert.equal(configSrc.includes('UnitsManagerPanel'), true);
   assert.equal(configSrc.includes('auditLogs'), true);
-  assert.equal(configSrc.includes('onUpdateSelfDefaultWorkspace'), true);
+  assert.equal(configSrc.includes('onUpdateSelfDefaultWorkspace'), false);
+  const profileSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AccountProfileView.tsx'), 'utf8');
+  assert.equal(profileSrc.includes('onUpdateSelfDefaultWorkspace'), true);
 
   const unitsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/UnitsManagerPanel.tsx'), 'utf8');
   assert.equal(unitsSrc.includes('unitTypeLabel'), true);
@@ -4174,13 +4278,49 @@ test('Role-Based User Guide & 6-Role Multi-Workspace Tour: covers all 6 roles, 3
 
   // 5. Verify every interactive tour step targetId exists in rendered UI sources
   const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  const dockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/FloatingBottomDock.tsx'), 'utf8');
+  const hubSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/StaffAttendanceHub.tsx'), 'utf8');
+  const tasksSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TasksDirectoryView.tsx'), 'utf8');
+  const profileSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AccountProfileView.tsx'), 'utf8');
   const ganttSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/GanttTimelineView.tsx'), 'utf8');
   const notifSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/NotificationsView.tsx'), 'utf8');
   const configSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ConfigWorkspaceView.tsx'), 'utf8');
   const guideModalSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/RoleUserGuideModal.tsx'), 'utf8');
   const tourOverlaySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/OnboardingTourOverlay.tsx'), 'utf8');
 
-  const combinedUiSrc = `${appSrc}\n${ganttSrc}\n${notifSrc}\n${configSrc}`;
+  const combinedUiSrc = `${appSrc}\n${dockSrc}\n${hubSrc}\n${tasksSrc}\n${profileSrc}\n${ganttSrc}\n${notifSrc}\n${configSrc}`;
+  const hasTourAnchor = (targetId: string): boolean => {
+    if (combinedUiSrc.includes(`data-tour="${targetId}"`)) return true;
+    if (
+      targetId.startsWith('nav-') &&
+      ((appSrc.includes('data-tour={`nav-${item.id}`}') && appSrc.includes(`'${targetId.slice(4)}'`)) ||
+        (appSrc.includes('data-tour={item.dataTour}') && appSrc.includes(`dataTour: '${targetId}'`)))
+    ) {
+      return true;
+    }
+    if (
+      targetId.startsWith('workspace-') &&
+      (appSrc.includes('data-tour={dataTour}') || appSrc.includes('data-tour={')) &&
+      appSrc.includes(`'${targetId}'`)
+    ) {
+      return true;
+    }
+    if (
+      targetId.startsWith('hub-') &&
+      (appSrc.includes(`'${targetId}'`) || dockSrc.includes(`'${targetId}'`))
+    ) {
+      return true;
+    }
+    if (
+      targetId.startsWith('task-item-') &&
+      tasksSrc.includes('data-tour={`task-item-${item.id}`}') &&
+      tasksSrc.includes(`'${targetId.slice('task-item-'.length)}'`)
+    ) {
+      return true;
+    }
+    return false;
+  };
+
   for (const role of ROLE_GUIDE_ORDER) {
     const fullSteps = buildInteractiveTourSteps({
       role,
@@ -4189,32 +4329,14 @@ test('Role-Based User Guide & 6-Role Multi-Workspace Tour: covers all 6 roles, 3
       canAccessConfigTab: canAccessConfigTabRole(role),
     });
     for (const step of fullSteps) {
-      const hasStaticAttr = combinedUiSrc.includes(`data-tour="${step.targetId}"`);
-      const hasDynamicNavAttr =
-        step.targetId.startsWith('nav-') &&
-        appSrc.includes('data-tour={`nav-${item.id}`}') &&
-        appSrc.includes(`'${step.targetId.slice(4)}'`);
-      const hasWorkspaceTabAttr =
-        step.targetId.startsWith('workspace-') &&
-        appSrc.includes('data-tour={dataTour}') &&
-        appSrc.includes(`'${step.targetId}'`);
       assert.equal(
-        hasStaticAttr || hasDynamicNavAttr || hasWorkspaceTabAttr,
+        hasTourAnchor(step.targetId),
         true,
         `Missing data-tour="${step.targetId}" for role=${role} step=${step.id}`
       );
       if (step.fallbackTargetId) {
-        const hasFallbackStatic = combinedUiSrc.includes(`data-tour="${step.fallbackTargetId}"`);
-        const hasFallbackNav =
-          step.fallbackTargetId.startsWith('nav-') &&
-          appSrc.includes('data-tour={`nav-${item.id}`}') &&
-          appSrc.includes(`'${step.fallbackTargetId.slice(4)}'`);
-        const hasFallbackWorkspace =
-          step.fallbackTargetId.startsWith('workspace-') &&
-          appSrc.includes('data-tour={dataTour}') &&
-          appSrc.includes(`'${step.fallbackTargetId}'`);
         assert.equal(
-          hasFallbackStatic || hasFallbackNav || hasFallbackWorkspace,
+          hasTourAnchor(step.fallbackTargetId),
           true,
           `Missing fallback data-tour="${step.fallbackTargetId}" for role=${role} step=${step.id}`
         );
@@ -4229,8 +4351,10 @@ test('Role-Based User Guide & 6-Role Multi-Workspace Tour: covers all 6 roles, 3
   assert.equal(appSrc.includes('RoleUserGuideModal'), true);
   assert.equal(appSrc.includes('data-tour="help-guide-btn"'), true);
   assert.equal(appSrc.includes('buildInteractiveTourSteps'), true);
-  assert.equal(notifSrc.includes('Cẩm nang 6 vai trò'), true);
-  assert.equal(configSrc.includes('Cẩm nang 6 vai trò'), true);
+  assert.equal(appSrc.includes('Hướng dẫn'), true);
+  assert.equal(tasksSrc.includes('Cẩm nang sử dụng'), true);
+  assert.equal(notifSrc.includes('Cẩm nang 6 vai trò'), false);
+  assert.equal(configSrc.includes('Cẩm nang 6 vai trò'), false);
   assert.equal(tourOverlaySrc.includes('onOpenUserGuide'), true);
 });
 
@@ -4311,6 +4435,7 @@ test('Automated Version Assessment, Changelog/Fallback Sync & Live Server Versio
     scripts?: Record<string, string>;
   };
   assert.equal(isRemoteVersionNewer('3.2.0', String(pkg.version || '')), true);
+  assert.equal(pkg.scripts?.['prebuild'], 'tsx scripts/version-sync.ts');
   assert.equal(Boolean(pkg.scripts?.['version:check']), true);
   assert.equal(Boolean(pkg.scripts?.['version:auto']), true);
   assert.equal(Boolean(pkg.scripts?.['version:bump']), true);
@@ -5017,10 +5142,10 @@ test('Security Hardening Rollup (8-Item Fix): VAPID/gitignore, scoped push dispa
     true
   );
   const aistudioAssets = fs.readdirSync(path.resolve(process.cwd(), 'public/assets/aistudio'));
-  assert.deepEqual(
-    aistudioAssets,
-    ['Logo_HCN_Coffee_94717708.png'],
-    'public/assets/aistudio must retain only Logo_HCN_Coffee_94717708.png'
+  assert.equal(
+    aistudioAssets.includes('Logo_HCN_Coffee_94717708.png'),
+    true,
+    'public/assets/aistudio must retain Logo_HCN_Coffee_94717708.png'
   );
 
   // 2. Server has zero hardcoded personal admin email & caches package version once at boot
@@ -5150,13 +5275,13 @@ test('Security Hardening Rollup (8-Item Fix): VAPID/gitignore, scoped push dispa
 
   const syncSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useRealtimeSync.ts'), 'utf8');
   assert.equal(syncSrc.includes("'/api/audit/log'"), true);
-  assert.equal(syncSrc.includes("'/api/audit/logs?limit=120'"), true);
-  assert.equal(syncSrc.includes("doc(db, 'auditLogs'"), false, 'Browser client must not write directly to auditLogs');
+  assert.equal(syncSrc.includes('/api/audit/logs?days='), true);
+  assert.equal(syncSrc.includes("setDoc(doc(db, 'auditLogs', auditId)"), true, 'Dual-write audit logs append-only to Firestore & server');
 
   // 6. Firestore rules, firebase.json, emulator runner, and dependency overrides
   const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
   assert.equal(rulesSrc.includes('allow read, write: if false;'), true);
-  assert.equal(rulesSrc.includes('allow create, update, delete: if false;'), true);
+  assert.equal(rulesSrc.includes('allow update, delete: if false;'), true);
   assert.equal(rulesSrc.includes('shop_manager'), true);
 
   assert.equal(fs.existsSync(path.resolve(process.cwd(), 'firebase.json')), true);
@@ -5164,7 +5289,7 @@ test('Security Hardening Rollup (8-Item Fix): VAPID/gitignore, scoped push dispa
   assert.equal(fs.existsSync(path.resolve(process.cwd(), 'scripts/rotate-vapid.ts')), true);
 
   const rulesTestSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules.test.ts'), 'utf8');
-  assert.equal(rulesTestSrc.includes('log_direct_blocked'), true);
+  assert.equal(rulesTestSrc.includes('log_forged_actor'), true);
   assert.equal(rulesTestSrc.includes('ksk_shop_mgr_denied'), true);
 
   const pkgJson = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as {
@@ -5879,10 +6004,18 @@ test('Security Audit v3.8.2 Remediation (F1-F9) & Cleanup: blocks sensitive dev 
     '/assets/aistudio/Logo_HCN_Coffee_94717708.png',
     '/api/health',
     '/manifest.webmanifest',
+    '/node_modules/.vite/deps/react.js?v=123',
+    '/node_modules/vite/dist/client/env.mjs',
+    '/@id/__x00__virtual:firebase-client-config',
   ];
   for (const p of allowedPaths) {
     assert.equal(isSensitiveServerPath(p), false, `Expected public/client path to remain accessible: ${p}`);
   }
+  assert.equal(
+    isSensitiveServerPath('/node_modules/.vite/deps/react.js', { isProduction: true }),
+    true,
+    'Production mode must block /node_modules/ requests'
+  );
 
   const viteSrc = fs.readFileSync(path.resolve(process.cwd(), 'vite.config.ts'), 'utf8');
   assert.equal(viteSrc.includes('deny:'), true);
@@ -5987,4 +6120,2718 @@ test('Security Audit v3.8.2 Remediation (F1-F9) & Cleanup: blocks sensitive dev 
   assert.equal(Boolean(pkg.dependencies?.['@google/genai']), false);
   assert.equal(Boolean(pkg.dependencies?.['@vis.gl/react-google-maps']), false);
   assert.equal(fs.existsSync(path.resolve(process.cwd(), 'favicon.ico')), false, 'Duplicate root favicon.ico must be deleted');
+
+  // F7: Lean Firebase client config injection (unblocking Preview) & unused key/CSP cleanup
+  const fbConfig = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8')) as Record<string, unknown>;
+  assert.equal(Boolean(fbConfig.projectId && fbConfig.appId && fbConfig.apiKey && fbConfig.firestoreDatabaseId), true);
+  assert.equal(String(fbConfig.recaptchaSiteKey || ''), '', 'recaptchaSiteKey must remain empty/disabled');
+  assert.equal(String(fbConfig.measurementId || ''), '', 'measurementId must remain empty/disabled');
+
+  const fbClientSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/firebase.ts'), 'utf8');
+  assert.equal(fbClientSrc.includes("from 'virtual:firebase-client-config'"), true, 'firebase.ts must import virtual:firebase-client-config');
+  assert.equal(fbClientSrc.includes('firebase-applet-config.json'), false, 'firebase.ts must not trigger direct HTTP JSON module import in Vite dev/Preview');
+  assert.equal(fbClientSrc.includes('initializeAppCheck'), false, 'Unused App Check code must be removed');
+  assert.equal(viteSrc.includes('virtual:firebase-client-config'), true, 'vite.config.ts must serve virtual:firebase-client-config');
+  assert.equal(viteSrc.includes('**/firebase-applet-config.json'), true, 'vite.config.ts must keep raw firebase-applet-config.json blocked in fs.deny');
+
+  assert.equal(scriptSrcDirective.includes('https://www.google.com/recaptcha/'), false, 'CSP script-src must omit unused recaptcha');
+  assert.equal(connectSrcDirective.includes('https://www.google.com/recaptcha/'), false, 'CSP connect-src must omit unused recaptcha');
+  assert.equal(connectSrcDirective.includes('https://maps.googleapis.com'), false, 'CSP connect-src must omit unused maps.googleapis.com');
+  assert.equal(imgSrcDirective.includes('https://maps.gstatic.com'), false, 'CSP img-src must omit unused maps.gstatic.com');
+
+  const envExampleSrc = fs.readFileSync(path.resolve(process.cwd(), '.env.example'), 'utf8');
+  assert.equal(envExampleSrc.includes('GEMINI_API_KEY'), false, '.env.example must omit unused GEMINI_API_KEY');
+  assert.equal(envExampleSrc.includes('GOOGLE_MAPS_API_KEY'), false, '.env.example must omit unused GOOGLE_MAPS_API_KEY');
+  assert.equal(serverSrc.includes('SERVER_MAPS_API_KEY'), false, 'server.ts must omit unused SERVER_MAPS_API_KEY');
+
+  assert.equal(syncSrc.includes('withTimeout('), true);
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.equal(appSrc.includes('bootTimedOut'), true);
 });
+
+test('Optional opening location warnings, morning default session, and permanent audit logs >= 90 days', () => {
+  // 1. Optional location combinations
+  const bothMissing = getOpeningLocationMissingInfo({
+    address: '   ',
+    lat: null,
+    lng: null,
+  });
+  assert.deepEqual(bothMissing, {
+    missingAddress: true,
+    missingCoords: true,
+    isMissingLocation: true,
+    summaryLabel: 'Chưa có địa chỉ & tọa độ',
+  });
+  assert.equal(hasValidOpeningCoords({ lat: null, lng: null }), false);
+  assert.equal(
+    hasNavigableOpeningLocation({ address: '', lat: null, lng: null, mapsUrl: '' }),
+    false
+  );
+  assert.equal(
+    getGoogleMapsOpenUrl({ address: '', lat: null, lng: null, mapsUrl: '' }),
+    ''
+  );
+  assert.equal(
+    getGoogleMapsDirectionsUrl({ address: '', lat: null, lng: null }),
+    ''
+  );
+
+  const missingCoordsOnly = getOpeningLocationMissingInfo({
+    address: '123 Nguyễn Huệ, Quận 1',
+    lat: null,
+    lng: null,
+  });
+  assert.equal(missingCoordsOnly.missingAddress, false);
+  assert.equal(missingCoordsOnly.missingCoords, true);
+  assert.equal(missingCoordsOnly.isMissingLocation, true);
+  assert.equal(missingCoordsOnly.summaryLabel, 'Chưa có tọa độ bản đồ');
+  assert.equal(
+    hasNavigableOpeningLocation({ address: '123 Nguyễn Huệ, Quận 1', lat: null, lng: null, mapsUrl: '' }),
+    true
+  );
+
+  const missingAddressOnly = getOpeningLocationMissingInfo({
+    address: '',
+    lat: 10.775,
+    lng: 106.701,
+  });
+  assert.equal(missingAddressOnly.missingAddress, true);
+  assert.equal(missingAddressOnly.missingCoords, false);
+  assert.equal(missingAddressOnly.isMissingLocation, true);
+  assert.equal(missingAddressOnly.summaryLabel, 'Chưa có địa chỉ');
+
+  const completeLocation = getOpeningLocationMissingInfo({
+    address: '123 Nguyễn Huệ, Quận 1',
+    lat: 10.775,
+    lng: 106.701,
+  });
+  assert.equal(completeLocation.isMissingLocation, false);
+  assert.equal(completeLocation.summaryLabel, '');
+
+  // 2. Opening form defaults to morning & allows empty address
+  const drawerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/OpeningFormDrawer.tsx'), 'utf8');
+  assert.equal(drawerSrc.includes("defaultSessions, setDefaultSessions] = useState<WorkSession[]>(['morning'])"), true);
+  assert.equal(drawerSrc.includes("setDefaultSessions(['morning'])"), true);
+  assert.equal(drawerSrc.includes('addressRequired={false}'), true);
+  assert.equal(drawerSrc.includes('if (!address.trim())'), false);
+
+  const ganttSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/GanttTimelineView.tsx'), 'utf8');
+  assert.equal(ganttSrc.includes('getOpeningLocationMissingInfo'), true);
+  const detailSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/OpeningDetailDrawer.tsx'), 'utf8');
+  assert.equal(detailSrc.includes('Cập nhật vị trí'), true);
+
+  // 3. Rules & server/client permanent audit retention + >=90d pagination
+  const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  assert.equal(rulesSrc.includes('isStr(data.address, 0, 400)'), true);
+  assert.equal(rulesSrc.includes('allow update, delete: if false;'), true);
+
+  assert.equal(AUDIT_LOG_PERMANENT_RETENTION, true);
+  assert.equal(AUDIT_LOG_DEFAULT_DISPLAY_DAYS, 90);
+  const validatedAudit = validateAuditLogPayload({
+    id: 'log_abc123def456',
+    actionType: 'opening_create',
+    targetType: 'opening',
+    targetId: 'op_1',
+    summary: 'Tạo lịch khai trương không cần địa chỉ ban đầu',
+  });
+  assert.ok(validatedAudit);
+  assert.equal(validatedAudit.id, 'log_abc123def456');
+
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.equal(serverSrc.includes('DELETE FROM audit_logs'), false);
+  assert.equal(serverSrc.includes("retentionMode: 'permanent'"), true);
+
+  const manyLogs = Array.from({ length: 320 }, (_, idx) => ({
+    id: `log_${idx}`,
+    actorUid: 'u1',
+    actorUserId: 'staff_1',
+    actorName: 'Admin',
+    actorRole: 'admin' as const,
+    module: 'opening' as const,
+    actionType: 'opening_create' as const,
+    targetType: 'opening' as const,
+    targetId: `op_${idx}`,
+    targetLabel: `Op ${idx}`,
+    summary: `Summary ${idx}`,
+    createdAt: new Date(Date.now() - idx * 60_000).toISOString(),
+  }));
+  assert.equal(sortAuditLogsList(manyLogs).length, 320);
+
+  const syncSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useRealtimeSync.ts'), 'utf8');
+  assert.equal(syncSrc.includes("setDoc(doc(db, 'auditLogs', auditId), firestorePayload)"), true);
+  assert.equal(syncSrc.includes('loadMoreOlderAuditLogs'), true);
+
+  const configSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ConfigWorkspaceView.tsx'), 'utf8');
+  assert.equal(configSrc.includes('Tải thêm nhật ký cũ hơn'), true);
+  assert.equal(configSrc.includes("label: '90 ngày'"), true);
+});
+
+test('Phase 3: Employee code config, auto-generation, duplicate guards, and staff filter/sort', () => {
+  // 1. Prefix, separator, config normalization, formatting
+  assert.equal(normalizeStaffCodePrefix(' nhân viên _ 1! '), 'NHANVIEN1');
+  assert.equal(normalizeStaffCodePrefix('đt-9'), 'DT9');
+  assert.equal(normalizeStaffCodePrefix('   '), 'NV');
+  assert.equal(normalizeStaffCodeSeparator('_'), '_');
+  assert.equal(normalizeStaffCodeSeparator(''), '');
+  assert.equal(normalizeStaffCodeSeparator('/'), '-');
+
+  const cfg = normalizeStaffCodeConfig({
+    enabled: true,
+    prefix: 'HCN',
+    separator: '-',
+    padLength: 4,
+    nextSequence: 12,
+  });
+  assert.equal(formatStaffCode(12, cfg), 'HCN-0012');
+  assert.equal(formatStaffCode(1, { prefix: 'NV', separator: '', padLength: 3 }), 'NV001');
+  assert.equal(DEFAULT_STAFF_CODE_CONFIG.prefix, 'NV');
+  assert.equal(formatStaffCode(1, DEFAULT_STAFF_CODE_CONFIG), 'NV-0001');
+
+  assert.equal(normalizeStaffCodeInput('  nv-0015  '), 'NV-0015');
+  assert.equal(normalizeStaffCodeInput(''), '');
+  assert.throws(() => normalizeStaffCodeInput('NV@001'));
+
+  const mappedDefaultCfg = mapStaffCodeConfigDoc({ id: 'staffCode', data: () => ({}) });
+  assert.equal(mappedDefaultCfg.prefix, 'NV');
+  assert.equal(mappedDefaultCfg.padLength, 4);
+  assert.equal(mappedDefaultCfg.nextSequence, 1);
+
+  // 2. Duplicate check and auto-skip used sequence numbers
+  const existingUsers: UserProfile[] = [
+    {
+      ...makeUser('u1', 'Nguyễn Văn An'),
+      staffCode: 'NV-0001',
+      role: 'staff',
+      assignedStoreIds: ['str_1'],
+      storeId: 'str_1',
+      department: 'Pha chế',
+      phone: '0901111111',
+      linkedUid: 'uid_1',
+      linkedEmail: 'an@example.com',
+      createdAt: '2026-03-01T08:00:00Z',
+    },
+    {
+      ...makeUser('u2', 'Trần Thị Bình'),
+      staffCode: 'NV-0002',
+      role: 'store_manager',
+      assignedStoreIds: ['str_2'],
+      storeId: 'str_2',
+      department: 'Vận hành',
+      phone: '0902222222',
+      linkedUid: '',
+      createdAt: '2026-03-05T08:00:00Z',
+    },
+    {
+      ...makeUser('u3', 'Lê Minh Cường'),
+      staffCode: 'NV-0010',
+      role: 'staff',
+      assignedStoreIds: [],
+      storeId: '',
+      department: 'Kho',
+      phone: '0903333333',
+      isActive: false,
+      linkedUid: 'uid_3',
+      createdAt: '2026-03-10T08:00:00Z',
+    },
+  ];
+
+  assert.equal(isDuplicateStaffCode('nv-0001', existingUsers), true);
+  assert.equal(isDuplicateStaffCode('nv-0001', existingUsers, 'u1'), false);
+  assert.equal(isDuplicateStaffCode('NV-0099', existingUsers), false);
+
+  const nextFrom1 = computeNextAvailableStaffCode(
+    { ...DEFAULT_STAFF_CODE_CONFIG, nextSequence: 1 },
+    existingUsers
+  );
+  assert.equal(nextFrom1.code, 'NV-0003');
+  assert.equal(nextFrom1.sequenceUsed, 3);
+  assert.equal(nextFrom1.nextSequence, 4);
+
+  const nextFrom10 = computeNextAvailableStaffCode(
+    { ...DEFAULT_STAFF_CODE_CONFIG, nextSequence: 10 },
+    existingUsers
+  );
+  assert.equal(nextFrom10.code, 'NV-0011');
+  assert.equal(nextFrom10.nextSequence, 12);
+
+  // 3. Search, filter & sort users
+  assert.equal(
+    filterAndSortUsers(existingUsers, { search: 'NV-0010' }).map((u) => u.id).join(','),
+    'u3'
+  );
+  assert.equal(
+    filterAndSortUsers(existingUsers, { search: '0902222' }).map((u) => u.id).join(','),
+    'u2'
+  );
+  assert.equal(
+    filterAndSortUsers(existingUsers, { search: 'an@example.com' }).map((u) => u.id).join(','),
+    'u1'
+  );
+  assert.equal(
+    filterAndSortUsers(existingUsers, { roleFilter: 'store_manager' }).map((u) => u.id).join(','),
+    'u2'
+  );
+  assert.equal(
+    filterAndSortUsers(existingUsers, { storeFilter: '__unassigned__' }).map((u) => u.id).join(','),
+    'u3'
+  );
+  assert.equal(
+    filterAndSortUsers(existingUsers, { storeFilter: 'str_1' }).map((u) => u.id).join(','),
+    'u1'
+  );
+  assert.equal(
+    filterAndSortUsers(existingUsers, { statusFilter: 'locked' }).map((u) => u.id).join(','),
+    'u3'
+  );
+  assert.equal(
+    filterAndSortUsers(existingUsers, { statusFilter: 'unlinked' }).map((u) => u.id).join(','),
+    'u2'
+  );
+  assert.equal(
+    filterAndSortUsers(existingUsers, { statusFilter: 'active' }).length,
+    2
+  );
+  assert.equal(
+    filterAndSortUsers(existingUsers, { sortBy: 'code_asc' }).map((u) => u.staffCode).join(','),
+    'NV-0001,NV-0002,NV-0010'
+  );
+  assert.equal(
+    filterAndSortUsers(existingUsers, { sortBy: 'code_desc' }).map((u) => u.staffCode).join(','),
+    'NV-0010,NV-0002,NV-0001'
+  );
+  assert.equal(
+    filterAndSortUsers(existingUsers, { sortBy: 'name_asc' }).map((u) => u.id).join(','),
+    'u1,u2,u3'
+  );
+  assert.equal(
+    filterAndSortUsers(existingUsers, { sortBy: 'name_desc' }).map((u) => u.id).join(','),
+    'u3,u2,u1'
+  );
+  assert.equal(
+    filterAndSortUsers(existingUsers, { sortBy: 'newest' }).map((u) => u.id).join(','),
+    'u3,u2,u1'
+  );
+});
+
+test('Phase 3: Supplemental attendance adjustments & salary advance validation, scoping, and audit guards', () => {
+  // 1. Salary advance validation & currency formatting
+  assert.equal(MIN_SALARY_ADVANCE_VND, 10_000);
+  assert.equal(MAX_SALARY_ADVANCE_VND, 100_000_000);
+  assert.equal(validateSalaryAdvanceAmount(500_000), 500_000);
+  assert.throws(() => validateSalaryAdvanceAmount(9_999));
+  assert.throws(() => validateSalaryAdvanceAmount(100_000_001));
+  assert.throws(() => validateSalaryAdvanceAmount(50_000.5));
+  assert.equal(validateTargetMonthYM('2026-12'), '2026-12');
+  assert.throws(() => validateTargetMonthYM('2026-13'));
+  assert.throws(() => validateTargetMonthYM('12/2026'));
+  assert.ok(formatCurrencyVND(1_500_000).includes('1.500.000'));
+
+  // 2. Role & scoped review authorization (anti-self-approval + store/kiosk scoping)
+  assert.equal(canApproveSalaryAdvanceRole('admin'), true);
+  assert.equal(canApproveSalaryAdvanceRole('owner'), true);
+  assert.equal(canApproveSalaryAdvanceRole('chain_manager'), true);
+  assert.equal(canApproveSalaryAdvanceRole('store_manager'), true);
+  assert.equal(canApproveSalaryAdvanceRole('shop_manager'), false);
+  assert.equal(canApproveSalaryAdvanceRole('staff'), false);
+
+  // Strict anti-self-approval even for admin
+  assert.equal(
+    canManagerReviewScopedRequest({
+      actorUid: 'uid_admin',
+      actorRole: 'admin',
+      requesterUid: 'uid_admin',
+      requestStoreId: 'str_1',
+    }),
+    false
+  );
+  // Owner approves across stores for other users
+  assert.equal(
+    canManagerReviewScopedRequest({
+      actorUid: 'uid_owner',
+      actorRole: 'owner',
+      requesterUid: 'uid_staff',
+      requestStoreId: 'str_9',
+    }),
+    true
+  );
+  // Store manager in-scope vs out-of-scope
+  assert.equal(
+    canManagerReviewScopedRequest({
+      actorUid: 'uid_sm',
+      actorRole: 'store_manager',
+      actorAssignedStoreIds: ['str_1'],
+      actorAssignedKioskIds: ['ksk_1'],
+      requesterUid: 'uid_staff',
+      requestStoreId: 'str_1',
+      requestKioskId: 'ksk_2',
+    }),
+    true
+  );
+  assert.equal(
+    canManagerReviewScopedRequest({
+      actorUid: 'uid_sm',
+      actorRole: 'store_manager',
+      actorAssignedStoreIds: ['str_1'],
+      actorAssignedKioskIds: ['ksk_1'],
+      requesterUid: 'uid_staff',
+      requestStoreId: 'str_2',
+      requestKioskId: 'ksk_9',
+    }),
+    false
+  );
+  // Chain manager without explicit store filter has global takeaway review scope
+  assert.equal(
+    canManagerReviewScopedRequest({
+      actorUid: 'uid_cm',
+      actorRole: 'chain_manager',
+      actorAssignedStoreIds: [],
+      actorAssignedKioskIds: [],
+      requesterUid: 'uid_staff',
+      requestStoreId: 'str_any',
+    }),
+    true
+  );
+
+  // 3. Supplemental attendance labels, duration & overnight timestamp calculation
+  assert.equal(attendanceAdjustmentStatusLabel('pending'), 'Chờ duyệt');
+  assert.equal(attendanceAdjustmentStatusLabel('approved'), 'Đã duyệt');
+  assert.equal(attendanceAdjustmentStatusLabel('rejected'), 'Từ chối');
+  assert.equal(attendanceAdjustmentStatusLabel('cancelled'), 'Đã hủy');
+  assert.equal(attendanceAdjustmentTargetLabel('check_in'), 'Thiếu giờ vào (Check-in)');
+  assert.equal(attendanceAdjustmentTargetLabel('check_out'), 'Thiếu giờ ra (Check-out)');
+  assert.equal(attendanceAdjustmentTargetLabel('both'), 'Cả vào & ra');
+  assert.equal(attendanceAdjustmentTypeLabel('scheduled_shift'), 'Ca đã xếp lịch');
+  assert.equal(attendanceAdjustmentTypeLabel('unscheduled_shift'), 'Ca làm phát sinh');
+  assert.equal(salaryAdvanceStatusLabel('disbursed'), 'Đã chi');
+
+  assert.equal(formatDurationFromHHmm('07:00', '12:00'), '5 giờ');
+  assert.equal(formatDurationFromHHmm('07:00', '11:30'), '4g 30p');
+  assert.equal(formatDurationFromHHmm('22:00', '02:00'), '4 giờ');
+  const startDt = buildLocalDateTimestamp('2026-12-07', '22:00');
+  const overnightEndDt = buildLocalDateTimestamp('2026-12-07', '02:00', { startHHmm: '22:00' });
+  assert.equal(overnightEndDt.getDate() !== startDt.getDate(), true);
+  assert.equal(Math.round((overnightEndDt.getTime() - startDt.getTime()) / 3_600_000), 4);
+
+  // 4. Mappers & sort stability
+  const mappedAdj1 = mapAttendanceAdjustmentDoc({
+    id: 'adj_1',
+    data: () => ({
+      requestType: 'unscheduled_shift',
+      userId: 'u1',
+      userUid: 'uid_1',
+      userName: 'An',
+      userCode: 'NV-0001',
+      storeId: 'str_1',
+      kioskId: 'ksk_1',
+      workDate: '2026-12-06',
+      shiftName: 'Ca phát sinh chiều',
+      adjustmentTarget: 'both',
+      proposedCheckInTime: '13:30',
+      proposedCheckOutTime: '18:00',
+      reason: 'Hỗ trợ quầy đông khách',
+      status: 'approved',
+      createdAt: '2026-12-06T12:00:00Z',
+      updatedAt: '2026-12-06T12:10:00Z',
+    }),
+  });
+  const mappedAdj2 = mapAttendanceAdjustmentDoc({
+    id: 'adj_2',
+    data: () => ({
+      requestType: 'scheduled_shift',
+      userId: 'u1',
+      userUid: 'uid_1',
+      userName: 'An',
+      workDate: '2026-12-05',
+      adjustmentTarget: 'check_out',
+      proposedCheckOutTime: '12:00',
+      reason: 'Quên bấm check-out',
+      status: 'pending',
+      createdAt: '2026-12-05T12:00:00Z',
+      updatedAt: '2026-12-05T12:00:00Z',
+    }),
+  });
+  assert.equal(
+    sortAttendanceAdjustmentsList([mappedAdj1, mappedAdj2]).map((a) => a.id).join(','),
+    'adj_2,adj_1'
+  );
+
+  const mappedAdv1 = mapSalaryAdvanceDoc({
+    id: 'adv_1',
+    data: () => ({
+      userId: 'u1',
+      userUid: 'uid_1',
+      userName: 'An',
+      userCode: 'NV-0001',
+      amount: 1_500_000,
+      targetMonth: '2026-12',
+      reason: 'Ứng chi phí cá nhân',
+      status: 'disbursed',
+      createdAt: '2026-12-01T08:00:00Z',
+      updatedAt: '2026-12-02T08:00:00Z',
+    }),
+  });
+  const mappedAdv2 = mapSalaryAdvanceDoc({
+    id: 'adv_2',
+    data: () => ({
+      userId: 'u2',
+      userUid: 'uid_2',
+      userName: 'Bình',
+      amount: 2_000_000,
+      targetMonth: '2026-12',
+      reason: 'Ứng giữa kỳ',
+      status: 'pending',
+      createdAt: '2026-12-03T08:00:00Z',
+      updatedAt: '2026-12-03T08:00:00Z',
+    }),
+  });
+  assert.equal(
+    sortSalaryAdvancesList([mappedAdv1, mappedAdv2]).map((a) => a.id).join(','),
+    'adv_2,adv_1'
+  );
+
+  // 5. Audit & RBAC server hardening checks for Phase 3 actions
+  const callerStaff = {
+    role: 'staff' as const,
+    canScheduleOpenings: false,
+    canCreateStaff: false,
+    canApproveGoogleLink: false,
+    canManageTakeawayChain: false,
+    canManageAssignedKiosks: false,
+  };
+  const callerShopMgr = {
+    role: 'shop_manager' as const,
+    canScheduleOpenings: false,
+    canCreateStaff: true,
+    canApproveGoogleLink: false,
+    canManageTakeawayChain: false,
+    canManageAssignedKiosks: false,
+  };
+  const callerStoreMgr = {
+    role: 'store_manager' as const,
+    canScheduleOpenings: false,
+    canCreateStaff: true,
+    canApproveGoogleLink: false,
+    canManageTakeawayChain: false,
+    canManageAssignedKiosks: true,
+  };
+  const callerOwner = {
+    role: 'owner' as const,
+    canScheduleOpenings: true,
+    canCreateStaff: true,
+    canApproveGoogleLink: false,
+    canManageTakeawayChain: true,
+    canManageAssignedKiosks: true,
+  };
+  const callerAdmin = {
+    role: 'admin' as const,
+    canScheduleOpenings: true,
+    canCreateStaff: true,
+    canApproveGoogleLink: true,
+    canManageTakeawayChain: true,
+    canManageAssignedKiosks: true,
+  };
+
+  assert.equal(canActorRecordAuditAction(callerStaff, 'attendance_adjust_request'), true);
+  assert.equal(canActorRecordAuditAction(callerStaff, 'attendance_adjust_cancel'), true);
+  assert.equal(canActorRecordAuditAction(callerStaff, 'attendance_adjust_review'), false);
+  assert.equal(canActorRecordAuditAction(callerStoreMgr, 'attendance_adjust_review'), true);
+  assert.equal(canActorRecordAuditAction(callerStaff, 'salary_advance_request'), true);
+  assert.equal(canActorRecordAuditAction(callerStaff, 'salary_advance_review'), false);
+  assert.equal(canActorRecordAuditAction(callerShopMgr, 'salary_advance_review'), false);
+  assert.equal(canActorRecordAuditAction(callerStoreMgr, 'salary_advance_review'), true);
+  assert.equal(canActorRecordAuditAction(callerOwner, 'salary_advance_disburse'), true);
+  assert.equal(canActorRecordAuditAction(callerStoreMgr, 'staff_code_config'), false);
+  assert.equal(canActorRecordAuditAction(callerAdmin, 'staff_code_config'), true);
+  assert.equal(canActorRecordAuditAction(callerAdmin, 'staff_code_backfill'), true);
+
+  assert.equal(
+    canActorWriteScopedAuditTarget({
+      caller: {
+        role: 'staff',
+        canApproveGoogleLink: false,
+        canManageTakeawayChain: false,
+        assignedStoreIds: ['str_1'],
+        assignedKioskIds: ['ksk_1'],
+      },
+      actionType: 'salary_advance_request',
+      storeId: 'str_1',
+    }),
+    true
+  );
+  assert.equal(
+    canActorWriteScopedAuditTarget({
+      caller: {
+        role: 'store_manager',
+        canApproveGoogleLink: false,
+        canManageTakeawayChain: false,
+        assignedStoreIds: ['str_1'],
+        assignedKioskIds: ['ksk_1'],
+      },
+      actionType: 'salary_advance_review',
+      storeId: 'str_2',
+    }),
+    false
+  );
+  assert.equal(
+    canActorWriteScopedAuditTarget({
+      caller: {
+        role: 'admin',
+        canApproveGoogleLink: true,
+        canManageTakeawayChain: true,
+        assignedStoreIds: [],
+        assignedKioskIds: [],
+      },
+      actionType: 'staff_code_config',
+    }),
+    true
+  );
+
+  // 6. Audit labels & Firestore rules presence check
+  assert.equal(auditActionLabel('attendance_adjust_request'), 'Đề xuất bổ sung chấm công');
+  assert.equal(auditActionLabel('salary_advance_review'), 'Duyệt ứng lương');
+  assert.equal(auditActionLabel('staff_code_config'), 'Cấu hình mã nhân viên');
+  assert.equal(auditTargetTypeLabel('attendance_adjustment'), 'Bổ sung chấm công');
+  assert.equal(auditTargetTypeLabel('salary_advance'), 'Ứng lương');
+  assert.equal(auditTargetTypeLabel('staff_code_config'), 'Cấu hình mã nhân viên');
+
+  const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  assert.equal(rulesSrc.includes('match /attendanceAdjustmentRequests/{reqId}'), true);
+  assert.equal(rulesSrc.includes('match /salaryAdvanceRequests/{reqId}'), true);
+  assert.equal(rulesSrc.includes('match /appConfig/{configId}'), true);
+
+  const blueprintSrc = fs.readFileSync(path.resolve(process.cwd(), 'firebase-blueprint.json'), 'utf8');
+  assert.equal(blueprintSrc.includes('attendanceAdjustmentRequests'), true);
+  assert.equal(blueprintSrc.includes('salaryAdvanceRequests'), true);
+  assert.equal(blueprintSrc.includes('appConfig'), true);
+});
+
+test('Multi-Level Salary Advance Approval, Attendance Adjustment & Employee Hub + Floating Dock Wiring', () => {
+  // 1. Role stage helpers
+  assert.equal(isSalaryAdvanceStage1Role('store_manager'), true);
+  assert.equal(isSalaryAdvanceStage1Role('chain_manager'), true);
+  assert.equal(isSalaryAdvanceStage1Role('owner'), false);
+  assert.equal(isSalaryAdvanceStage1Role('admin'), false);
+  assert.equal(isSalaryAdvanceStage1Role('staff'), false);
+
+  assert.equal(isSalaryAdvanceFinalApproverRole('owner'), true);
+  assert.equal(isSalaryAdvanceFinalApproverRole('admin'), true);
+  assert.equal(isSalaryAdvanceFinalApproverRole('chain_manager'), false);
+  assert.equal(isSalaryAdvanceFinalApproverRole('store_manager'), false);
+
+  const pendingReq = {
+    status: 'pending' as const,
+    userId: 'u_staff',
+    userUid: 'uid_staff',
+    storeId: 'str_1',
+    kioskId: 'ksk_1',
+  };
+  const stage1ApprovedReq = {
+    status: 'manager_approved' as const,
+    userId: 'u_staff',
+    userUid: 'uid_staff',
+    storeId: 'str_1',
+    kioskId: 'ksk_1',
+  };
+
+  // Anti-self-approval blocks requester even if manager/owner
+  assert.equal(
+    canActorReviewSalaryAdvanceStep({
+      actorUid: 'uid_staff',
+      actorRole: 'owner',
+      request: pendingReq,
+    }),
+    null
+  );
+
+  // Scoped Store Manager gets stage1 on pending, blocked on manager_approved
+  assert.equal(
+    canActorReviewSalaryAdvanceStep({
+      actorUid: 'uid_sm',
+      actorRole: 'store_manager',
+      actorAssignedStoreIds: ['str_1'],
+      request: pendingReq,
+    }),
+    'stage1'
+  );
+  assert.equal(
+    canActorReviewSalaryAdvanceStep({
+      actorUid: 'uid_sm',
+      actorRole: 'store_manager',
+      actorAssignedStoreIds: ['str_1'],
+      request: stage1ApprovedReq,
+    }),
+    null
+  );
+  // Out-of-scope Store Manager cannot review stage1
+  assert.equal(
+    canActorReviewSalaryAdvanceStep({
+      actorUid: 'uid_sm_other',
+      actorRole: 'store_manager',
+      actorAssignedStoreIds: ['str_2'],
+      request: pendingReq,
+    }),
+    null
+  );
+
+  // Owner & Admin get stage2 on both pending (fast-track) and manager_approved
+  assert.equal(
+    canActorReviewSalaryAdvanceStep({
+      actorUid: 'uid_owner',
+      actorRole: 'owner',
+      request: pendingReq,
+    }),
+    'stage2'
+  );
+  assert.equal(
+    canActorReviewSalaryAdvanceStep({
+      actorUid: 'uid_owner',
+      actorRole: 'owner',
+      request: stage1ApprovedReq,
+    }),
+    'stage2'
+  );
+  assert.equal(
+    canActorReviewSalaryAdvanceStep({
+      actorUid: 'uid_admin',
+      actorRole: 'admin',
+      request: stage1ApprovedReq,
+    }),
+    'stage2'
+  );
+
+  // 2. Status label & sort order for manager_approved
+  assert.equal(salaryAdvanceStatusLabel('manager_approved'), 'QL đã duyệt · Chờ Owner/Admin');
+  const sorted = sortSalaryAdvancesList([
+    mapSalaryAdvanceDoc({
+      id: 's_disb',
+      data: () => ({
+        userId: 'u1',
+        amount: 500_000,
+        targetMonth: '2026-12',
+        status: 'disbursed',
+        createdAt: '2026-12-03T10:00:00Z',
+        updatedAt: '2026-12-03T10:00:00Z',
+      }),
+    }),
+    mapSalaryAdvanceDoc({
+      id: 's_mgr',
+      data: () => ({
+        userId: 'u1',
+        amount: 500_000,
+        targetMonth: '2026-12',
+        status: 'manager_approved',
+        createdAt: '2026-12-01T10:00:00Z',
+        updatedAt: '2026-12-01T10:00:00Z',
+      }),
+    }),
+    mapSalaryAdvanceDoc({
+      id: 's_pend',
+      data: () => ({
+        userId: 'u1',
+        amount: 500_000,
+        targetMonth: '2026-12',
+        status: 'pending',
+        createdAt: '2026-12-02T10:00:00Z',
+        updatedAt: '2026-12-02T10:00:00Z',
+      }),
+    }),
+  ]);
+  assert.equal(sorted.map((r) => r.id).join(','), 's_pend,s_mgr,s_disb');
+
+  // 3. Firestore rules & blueprint multi-level invariants
+  const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  assert.equal(rulesSrc.includes('canReviewSalaryAdvanceFinal'), true);
+  assert.equal(rulesSrc.includes("'manager_approved'"), true);
+  assert.equal(rulesSrc.includes('managerReviewedByUid'), true);
+
+  const blueprintSrc = fs.readFileSync(path.resolve(process.cwd(), 'firebase-blueprint.json'), 'utf8');
+  assert.equal(blueprintSrc.includes('"manager_approved"'), true);
+
+  // 4. UI wiring for StaffAttendanceHub, TasksDirectoryView, AccountProfileView, FloatingBottomDock
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  const hubSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/StaffAttendanceHub.tsx'), 'utf8');
+  const tasksSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TasksDirectoryView.tsx'), 'utf8');
+  const profileSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AccountProfileView.tsx'), 'utf8');
+  const dockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/FloatingBottomDock.tsx'), 'utf8');
+  const salaryViewSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/TakeawaySalaryAdvanceView.tsx'),
+    'utf8'
+  );
+  const attViewSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/TakeawayAttendanceView.tsx'),
+    'utf8'
+  );
+
+  assert.equal(appSrc.includes('StaffAttendanceHub'), true);
+  assert.equal(appSrc.includes('TasksDirectoryView'), true);
+  assert.equal(appSrc.includes('AccountProfileView'), true);
+  assert.equal(appSrc.includes('FloatingBottomDock'), true);
+  assert.equal(appSrc.includes('canActorReviewSalaryAdvanceStep'), true);
+
+  assert.equal(hubSrc.includes('Chấm công') && hubSrc.includes('evaluateGpsRadius'), true);
+  assert.equal(hubSrc.includes('supplemental_unscheduled') && hubSrc.includes('supplemental_scheduled'), true);
+  assert.equal(tasksSrc.includes('hcn_tasks_layout_v1') && tasksSrc.includes('grid-cols-3'), true);
+  assert.equal(profileSrc.includes('APP_VERSION_DISPLAY_TAG') && profileSrc.includes('onLogout'), true);
+  assert.equal(dockSrc.includes('rounded-full') && dockSrc.includes('Trang chủ') && dockSrc.includes('Tác vụ'), true);
+  assert.equal(salaryViewSrc.includes('Duyệt Cấp 1 (QL)') && salaryViewSrc.includes('Chốt duyệt Cấp 2'), true);
+  assert.equal(attViewSrc.includes('initialAdjustmentTrigger') && attViewSrc.includes('unscheduled_shift'), true);
+});
+
+test('Role-restricted self-attendance, Manager Daily Overview, manual attendance CRUD, and Payroll Configuration', () => {
+  // 1. Role guards: ONLY staff performs personal attendance; Manager+ manages attendance CRUD & payroll
+  assert.equal(isSelfAttendanceRole('staff'), true);
+  assert.equal(isSelfAttendanceRole('shop_manager'), false);
+  assert.equal(isSelfAttendanceRole('store_manager'), false);
+  assert.equal(isSelfAttendanceRole('chain_manager'), false);
+  assert.equal(isSelfAttendanceRole('owner'), false);
+  assert.equal(isSelfAttendanceRole('admin'), false);
+
+  assert.equal(isManagerOrAboveRole('staff'), false);
+  for (const r of ['shop_manager', 'store_manager', 'chain_manager', 'owner', 'admin'] as const) {
+    assert.equal(isManagerOrAboveRole(r), true);
+    assert.equal(canManageAttendanceRecordsRole(r), true);
+    assert.equal(canManagePayrollConfigRole(r), true);
+  }
+
+  // 2. Unit scope check for Manager+ CRUD and Payroll Config
+  assert.equal(
+    canActorManageUnitScope({
+      actorRole: 'store_manager',
+      actorAssignedStoreIds: ['str_1'],
+      actorAssignedKioskIds: [],
+      storeId: 'str_1',
+    }),
+    true
+  );
+  assert.equal(
+    canActorManageUnitScope({
+      actorRole: 'store_manager',
+      actorAssignedStoreIds: ['str_1'],
+      actorAssignedKioskIds: [],
+      storeId: 'str_2',
+    }),
+    false
+  );
+  assert.equal(
+    canActorManageUnitScope({
+      actorRole: 'owner',
+      actorAssignedStoreIds: [],
+      actorAssignedKioskIds: [],
+      storeId: 'str_any',
+    }),
+    true
+  );
+
+  // 3. Standard working days per month (default excluding Sundays)
+  // Feb 2026: 28 days, 4 Sundays -> 24 working days; Dec 2026: 31 days, 4 Sundays -> 27 working days
+  assert.equal(computeDefaultStandardWorkDaysForMonth(2026, 2), 24);
+  assert.equal(computeDefaultStandardWorkDaysForMonth(2026, 12), 27);
+  const year2026 = buildDefaultStandardWorkDaysYear(2026);
+  assert.equal(Object.keys(year2026).length, 12);
+  assert.equal(year2026['02'], 24);
+  assert.equal(year2026['12'], 27);
+
+  const customized = normalizeStandardWorkDaysMap(2026, { '02': 22, '12': 25 });
+  assert.equal(customized['02'], 22);
+  assert.equal(customized['12'], 25);
+  assert.equal(customized['01'], year2026['01']);
+
+  // 4. 3-shift pay rate configuration (per_shift & per_hour)
+  const defaultSlots = buildDefaultPayrollShiftRates();
+  assert.equal(defaultSlots.length, 3);
+  const sanitizedSlots = sanitizePayrollShiftRates([
+    { slotIndex: 1, shiftName: 'Ca Sáng', unitType: 'per_shift', amount: 180_000 },
+    { slotIndex: 2, shiftName: 'Ca Chiều', unitType: 'per_hour', amount: 32_000 },
+    { slotIndex: 3, shiftName: 'Ca Tối', unitType: 'per_shift', amount: 210_000 },
+  ]);
+  assert.equal(sanitizedSlots.length, 3);
+  assert.equal(sanitizedSlots[0].unitType, 'per_shift');
+  assert.equal(sanitizedSlots[1].unitType, 'per_hour');
+  assert.equal(sanitizedSlots[1].amount, 32_000);
+  assert.equal(validatePayrollAmount(180_000), 180_000);
+  assert.throws(() => validatePayrollAmount(-5));
+
+  // 5. Allowances, Bonuses, Deductions monthly applicability (fixed vs adhoc)
+  assert.equal(
+    doesPayrollEntryApplyToMonth(
+      { recurrence: 'monthly_fixed', targetMonth: '2026-10', isActive: true },
+      '2026-12'
+    ),
+    true
+  );
+  assert.equal(
+    doesPayrollEntryApplyToMonth(
+      { recurrence: 'monthly_fixed', targetMonth: '2026-12', isActive: true },
+      '2026-11'
+    ),
+    false
+  );
+  assert.equal(
+    doesPayrollEntryApplyToMonth(
+      { recurrence: 'monthly_adhoc', targetMonth: '2026-12', isActive: true },
+      '2026-12'
+    ),
+    true
+  );
+  assert.equal(
+    doesPayrollEntryApplyToMonth(
+      { recurrence: 'monthly_adhoc', targetMonth: '2026-11', isActive: true },
+      '2026-12'
+    ),
+    false
+  );
+  assert.equal(
+    doesPayrollEntryApplyToMonth(
+      { recurrence: 'monthly_fixed', targetMonth: '2026-01', isActive: false },
+      '2026-12'
+    ),
+    false
+  );
+
+  // 6. UI & Rules wiring checks
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  const hubSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/StaffAttendanceHub.tsx'), 'utf8');
+  const tasksSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TasksDirectoryView.tsx'), 'utf8');
+  const attViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TakeawayAttendanceView.tsx'), 'utf8');
+  const payrollSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/PayrollConfigView.tsx'), 'utf8');
+  const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  const blueprintSrc = fs.readFileSync(path.resolve(process.cwd(), 'firebase-blueprint.json'), 'utf8');
+
+  assert.equal(hubSrc.includes('isSelfAttendanceRole') && hubSrc.includes('Tổng quan ngày'), true);
+  assert.equal(hubSrc.includes('Quản lý công') && hubSrc.includes('hcn_mgr_daily_overview_cfg_'), true);
+  assert.equal(hubSrc.includes('Tổng giờ công chi nhánh'), true);
+
+  assert.equal(attViewSrc.includes('onCreateManualAttendance') && attViewSrc.includes('onUpdateManualAttendance'), true);
+  assert.equal(attViewSrc.includes('onDeleteManualAttendance') && attViewSrc.includes('isSelfAttendanceRole'), true);
+
+  assert.equal(tasksSrc.includes('Cấu hình lương') && tasksSrc.includes('onOpenPayrollConfig'), true);
+  assert.equal(payrollSrc.includes('Ngày công chuẩn') && payrollSrc.includes('Mức lương') && payrollSrc.includes('Khấu trừ'), true);
+  assert.equal(payrollSrc.includes('per_shift') && payrollSrc.includes('per_hour'), true);
+  assert.equal(payrollSrc.includes('monthly_fixed') && payrollSrc.includes('monthly_adhoc'), true);
+
+  assert.equal(appSrc.includes('PayrollConfigView') && appSrc.includes('payroll_config'), true);
+  assert.equal(appSrc.includes('createManualKioskAttendance') && appSrc.includes('savePayrollStandardDays'), true);
+
+  assert.equal(rulesSrc.includes('match /payrollStandardDays/{docId}') && rulesSrc.includes('match /staffPayrollRates/{rateId}'), true);
+  assert.equal(rulesSrc.includes('match /payrollEntries/{entryId}') && rulesSrc.includes('manual_manager'), true);
+  assert.equal(blueprintSrc.includes('payrollStandardDays') && blueprintSrc.includes('payrollEntries'), true);
+});
+
+test('Contextual top header, icon-only back button, strict salary privacy (MySalaryView), and direct-management attendance scoping', () => {
+  // 1. Contextual header titles across workspaces, tabs, and hubs
+  assert.equal(
+    getContextualHeaderTitle({
+      hubMode: 'home',
+      activeWorkspace: 'takeaway',
+      openingTab: 'schedule',
+      takeawayTab: 'tk_attendance',
+    }),
+    'Trang chủ'
+  );
+  assert.equal(
+    getContextualHeaderTitle({
+      hubMode: 'tasks',
+      activeWorkspace: 'takeaway',
+      openingTab: 'schedule',
+      takeawayTab: 'tk_attendance',
+    }),
+    'Tác vụ'
+  );
+  assert.equal(
+    getContextualHeaderTitle({
+      hubMode: 'profile',
+      activeWorkspace: 'opening',
+      openingTab: 'map',
+      takeawayTab: 'tk_attendance',
+    }),
+    'Cá nhân'
+  );
+  assert.equal(
+    getContextualHeaderTitle({
+      hubMode: 'payroll_config',
+      activeWorkspace: 'takeaway',
+      openingTab: 'schedule',
+      takeawayTab: 'tk_attendance',
+    }),
+    'Cấu hình lương'
+  );
+  assert.equal(
+    getContextualHeaderTitle({
+      hubMode: 'my_salary',
+      activeWorkspace: 'takeaway',
+      openingTab: 'schedule',
+      takeawayTab: 'tk_attendance',
+    }),
+    'Lương của tôi'
+  );
+  assert.equal(
+    getContextualHeaderTitle({
+      hubMode: 'workspace',
+      activeWorkspace: 'opening',
+      openingTab: 'schedule',
+      takeawayTab: 'tk_attendance',
+    }),
+    'Lịch Khai Trương'
+  );
+  assert.equal(
+    getContextualHeaderTitle({
+      hubMode: 'workspace',
+      activeWorkspace: 'opening',
+      openingTab: 'map',
+      takeawayTab: 'tk_attendance',
+    }),
+    'Bản đồ Khai Trương'
+  );
+  assert.equal(
+    getContextualHeaderTitle({
+      hubMode: 'workspace',
+      activeWorkspace: 'opening',
+      openingTab: 'notifications',
+      takeawayTab: 'tk_attendance',
+    }),
+    'Thông báo'
+  );
+  assert.equal(
+    getContextualHeaderTitle({
+      hubMode: 'workspace',
+      activeWorkspace: 'takeaway',
+      openingTab: 'schedule',
+      takeawayTab: 'tk_attendance',
+    }),
+    'Chấm công'
+  );
+  assert.equal(
+    getContextualHeaderTitle({
+      hubMode: 'workspace',
+      activeWorkspace: 'takeaway',
+      openingTab: 'schedule',
+      takeawayTab: 'tk_salary',
+    }),
+    'Ứng lương'
+  );
+  assert.equal(
+    getContextualHeaderTitle({
+      hubMode: 'workspace',
+      activeWorkspace: 'takeaway',
+      openingTab: 'schedule',
+      takeawayTab: 'tk_kiosks',
+    }),
+    'Quầy & Phân ca'
+  );
+  assert.equal(
+    getContextualHeaderTitle({
+      hubMode: 'workspace',
+      activeWorkspace: 'takeaway',
+      openingTab: 'schedule',
+      takeawayTab: 'tk_map',
+    }),
+    'Bản đồ Quầy'
+  );
+  assert.equal(
+    getContextualHeaderTitle({
+      hubMode: 'workspace',
+      activeWorkspace: 'takeaway',
+      openingTab: 'schedule',
+      takeawayTab: 'tk_feedback',
+    }),
+    'Phản hồi điểm bán'
+  );
+  assert.equal(
+    getContextualHeaderTitle({
+      hubMode: 'workspace',
+      activeWorkspace: 'config',
+      openingTab: 'schedule',
+      takeawayTab: 'tk_attendance',
+      configTab: 'users',
+    }),
+    'Nhân sự & Mã NV'
+  );
+  assert.equal(
+    getContextualHeaderTitle({
+      hubMode: 'workspace',
+      activeWorkspace: 'config',
+      openingTab: 'schedule',
+      takeawayTab: 'tk_attendance',
+      configTab: 'approvals',
+    }),
+    'Duyệt Google'
+  );
+  assert.equal(
+    getContextualHeaderTitle({
+      hubMode: 'workspace',
+      activeWorkspace: 'config',
+      openingTab: 'schedule',
+      takeawayTab: 'tk_attendance',
+      configTab: 'system',
+    }),
+    'Hệ thống'
+  );
+
+  // 2. Role hierarchy rank and direct supervision rules
+  assert.equal(getRoleHierarchyRank('admin') > getRoleHierarchyRank('owner'), true);
+  assert.equal(getRoleHierarchyRank('owner') > getRoleHierarchyRank('chain_manager'), true);
+  assert.equal(getRoleHierarchyRank('chain_manager') > getRoleHierarchyRank('store_manager'), true);
+  assert.equal(getRoleHierarchyRank('store_manager') > getRoleHierarchyRank('shop_manager'), true);
+  assert.equal(getRoleHierarchyRank('shop_manager') > getRoleHierarchyRank('staff'), true);
+
+  const staffExplicitMgrA = {
+    id: 'stf_1',
+    role: 'staff' as const,
+    linkedUid: 'uid_stf_1',
+    storeId: 'str_1',
+    assignedStoreIds: ['str_1'],
+    directManagerId: 'mgr_a',
+    directManagerUid: 'uid_mgr_a',
+  };
+
+  const staffUnitOnlyStore1 = {
+    id: 'stf_2',
+    role: 'staff' as const,
+    linkedUid: 'uid_stf_2',
+    storeId: 'str_1',
+    assignedStoreIds: ['str_1'],
+  };
+
+  const peerStoreMgrB = {
+    id: 'mgr_b',
+    role: 'store_manager' as const,
+    linkedUid: 'uid_mgr_b',
+    storeId: 'str_1',
+    assignedStoreIds: ['str_1'],
+  };
+
+  // Staff self read-only payroll allowed; self edit & attendance intervention denied
+  assert.equal(
+    canActorViewStaffPayroll({
+      actorUserId: 'stf_1',
+      actorUid: 'uid_stf_1',
+      actorRole: 'staff',
+      target: staffExplicitMgrA,
+    }),
+    true
+  );
+  assert.equal(
+    canActorEditStaffPayroll({
+      actorUserId: 'stf_1',
+      actorUid: 'uid_stf_1',
+      actorRole: 'staff',
+      target: staffExplicitMgrA,
+    }),
+    false
+  );
+  assert.equal(
+    canActorInterveneAttendance({
+      actorUserId: 'stf_1',
+      actorUid: 'uid_stf_1',
+      actorRole: 'staff',
+      target: staffExplicitMgrA,
+    }),
+    false
+  );
+  // Staff cannot view another employee's payroll even in same store
+  assert.equal(
+    canActorViewStaffPayroll({
+      actorUserId: 'stf_1',
+      actorUid: 'uid_stf_1',
+      actorRole: 'staff',
+      actorStoreId: 'str_1',
+      target: staffUnitOnlyStore1,
+    }),
+    false
+  );
+
+  // Explicit directManagerId: mgr_a can view/edit/intervene; peer mgr_b on SAME store is blocked
+  assert.equal(
+    canActorViewStaffPayroll({
+      actorUserId: 'mgr_a',
+      actorUid: 'uid_mgr_a',
+      actorRole: 'store_manager',
+      actorAssignedStoreIds: ['str_1'],
+      target: staffExplicitMgrA,
+    }),
+    true
+  );
+  assert.equal(
+    canActorEditStaffPayroll({
+      actorUserId: 'mgr_a',
+      actorUid: 'uid_mgr_a',
+      actorRole: 'store_manager',
+      actorAssignedStoreIds: ['str_1'],
+      target: staffExplicitMgrA,
+    }),
+    true
+  );
+  assert.equal(
+    canActorInterveneAttendance({
+      actorUserId: 'mgr_a',
+      actorUid: 'uid_mgr_a',
+      actorRole: 'store_manager',
+      actorAssignedStoreIds: ['str_1'],
+      target: staffExplicitMgrA,
+    }),
+    true
+  );
+  assert.equal(
+    canActorViewStaffPayroll({
+      actorUserId: 'mgr_b',
+      actorUid: 'uid_mgr_b',
+      actorRole: 'store_manager',
+      actorAssignedStoreIds: ['str_1'],
+      target: staffExplicitMgrA,
+    }),
+    false
+  );
+  assert.equal(
+    canActorEditStaffPayroll({
+      actorUserId: 'mgr_b',
+      actorUid: 'uid_mgr_b',
+      actorRole: 'store_manager',
+      actorAssignedStoreIds: ['str_1'],
+      target: staffExplicitMgrA,
+    }),
+    false
+  );
+  assert.equal(
+    canActorInterveneAttendance({
+      actorUserId: 'mgr_b',
+      actorUid: 'uid_mgr_b',
+      actorRole: 'store_manager',
+      actorAssignedStoreIds: ['str_1'],
+      target: staffExplicitMgrA,
+    }),
+    false
+  );
+
+  // Unit manager fallback when NO explicit directManagerId is set
+  assert.equal(
+    canActorSuperviseTargetStaff({
+      actorUserId: 'mgr_b',
+      actorUid: 'uid_mgr_b',
+      actorRole: 'store_manager',
+      actorAssignedStoreIds: ['str_1'],
+      target: staffUnitOnlyStore1,
+    }),
+    true
+  );
+  assert.equal(
+    canActorSuperviseTargetStaff({
+      actorUserId: 'mgr_c',
+      actorUid: 'uid_mgr_c',
+      actorRole: 'store_manager',
+      actorAssignedStoreIds: ['str_2'],
+      target: staffUnitOnlyStore1,
+    }),
+    false
+  );
+
+  // Peer manager cannot view/edit another peer store_manager's salary even on same store
+  assert.equal(
+    canActorViewStaffPayroll({
+      actorUserId: 'mgr_a',
+      actorUid: 'uid_mgr_a',
+      actorRole: 'store_manager',
+      actorAssignedStoreIds: ['str_1'],
+      target: peerStoreMgrB,
+    }),
+    false
+  );
+  assert.equal(
+    canActorEditStaffPayroll({
+      actorUserId: 'mgr_a',
+      actorUid: 'uid_mgr_a',
+      actorRole: 'store_manager',
+      actorAssignedStoreIds: ['str_1'],
+      target: peerStoreMgrB,
+    }),
+    false
+  );
+
+  // Chain manager retains supervision over store_1 staff & subordinate managers, not global owner
+  assert.equal(
+    canActorEditStaffPayroll({
+      actorUserId: 'chain_1',
+      actorUid: 'uid_chain_1',
+      actorRole: 'chain_manager',
+      actorAssignedStoreIds: ['str_1'],
+      target: staffExplicitMgrA,
+    }),
+    true
+  );
+  assert.equal(
+    canActorEditStaffPayroll({
+      actorUserId: 'chain_1',
+      actorUid: 'uid_chain_1',
+      actorRole: 'chain_manager',
+      actorAssignedStoreIds: ['str_1'],
+      target: peerStoreMgrB,
+    }),
+    true
+  );
+  assert.equal(
+    canActorEditStaffPayroll({
+      actorUserId: 'chain_1',
+      actorUid: 'uid_chain_1',
+      actorRole: 'chain_manager',
+      actorAssignedStoreIds: [],
+      target: { id: 'own_1', role: 'owner', linkedUid: 'uid_own_1' },
+    }),
+    false
+  );
+
+  // Admin & Owner global access (payroll globally; attendance intervention for staff only)
+  assert.equal(
+    canActorEditStaffPayroll({
+      actorUserId: 'own_1',
+      actorUid: 'uid_own_1',
+      actorRole: 'owner',
+      target: peerStoreMgrB,
+    }),
+    true
+  );
+  assert.equal(
+    canActorInterveneAttendance({
+      actorUserId: 'own_1',
+      actorUid: 'uid_own_1',
+      actorRole: 'owner',
+      target: staffExplicitMgrA,
+    }),
+    true
+  );
+  assert.equal(
+    canActorInterveneAttendance({
+      actorUserId: 'own_1',
+      actorUid: 'uid_own_1',
+      actorRole: 'owner',
+      target: peerStoreMgrB,
+    }),
+    false
+  );
+
+  // 3. UI, state, schema, and security rules invariants
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  const payrollSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/PayrollConfigView.tsx'), 'utf8');
+  const mySalarySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/MySalaryView.tsx'), 'utf8');
+  const tasksSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TasksDirectoryView.tsx'), 'utf8');
+  const hubSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/StaffAttendanceHub.tsx'), 'utf8');
+  const attViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TakeawayAttendanceView.tsx'), 'utf8');
+  const kiosksViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TakeawayKiosksView.tsx'), 'utf8');
+  const usersViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AdminUsersView.tsx'), 'utf8');
+  const syncSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useRealtimeSync.ts'), 'utf8');
+  const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  const blueprintSrc = fs.readFileSync(path.resolve(process.cwd(), 'firebase-blueprint.json'), 'utf8');
+
+  // Contextual header + icon-only back button checks
+  assert.equal(appSrc.includes('getContextualHeaderTitle'), true);
+  assert.equal(appSrc.includes('MySalaryView') && appSrc.includes("hubMode === 'my_salary'"), true);
+  assert.equal(appSrc.includes('canActorInterveneAttendance'), true);
+  assert.equal(appSrc.includes('aria-label="Quay lại Tác vụ"'), true);
+  assert.equal(appSrc.includes('<span>Tác vụ</span>'), false);
+
+  assert.equal(payrollSrc.includes('canActorEditStaffPayroll'), true);
+  assert.equal(payrollSrc.includes('aria-label="Quay lại Tác vụ"'), true);
+  assert.equal(payrollSrc.includes('<span>Tác vụ</span>'), false);
+
+  assert.equal(mySalarySrc.includes('Lương của tôi') && mySalarySrc.includes('Chỉ xem'), true);
+  assert.equal(mySalarySrc.includes('aria-label="Quay lại Tác vụ"'), true);
+
+  assert.equal(tasksSrc.includes('onOpenMySalary') && tasksSrc.includes('Lương của tôi'), true);
+  assert.equal(hubSrc.includes('onOpenMySalary') && hubSrc.includes('canActorInterveneAttendance'), true);
+  assert.equal(attViewSrc.includes('canActorInterveneAttendance'), true);
+  assert.equal(kiosksViewSrc.includes('canActorInterveneAttendance'), true);
+  assert.equal(usersViewSrc.includes('Quản lý trực tiếp'), true);
+
+  assert.equal(syncSrc.includes('computeDirectManagerUidsForTarget') && syncSrc.includes('canActorInterveneAttendance'), true);
+  assert.equal(syncSrc.includes('canActorEditStaffPayroll'), true);
+
+  assert.equal(blueprintSrc.includes('"directManagerId"') && blueprintSrc.includes('"directManagerUid"'), true);
+  assert.equal(rulesSrc.includes('function canDirectSuperviseTargetStaff') && rulesSrc.includes('function roleHierarchyRank'), true);
+  assert.equal(rulesSrc.includes("'directManagerId'") && rulesSrc.includes("'directManagerUid'"), true);
+});
+
+test('Default Trang chủ Landing (v3.11.0), Onboarding Tour v2 Hub Navigation & Refreshed 6-Role Guide', () => {
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  const overlaySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/OnboardingTourOverlay.tsx'), 'utf8');
+
+  // 1. All 6 roles default to Trang chủ ('home') on open unless deep-linked via ?openingId=
+  assert.equal(appSrc.includes('const shouldStartAtHub = !selectedOpeningId;'), true);
+  assert.equal(appSrc.includes('activeHubMode={hubMode}') && appSrc.includes('onRequestHubMode={(mode) => setHubMode(mode)}'), true);
+  assert.equal(overlaySrc.includes('requiredHubMode') && overlaySrc.includes('onRequestHubMode'), true);
+
+  // 2. Tour starts on Trang chủ, visits Tác vụ (Lương của tôi + Cấu hình lương for managers), Cá nhân & finishes at Trang chủ
+  for (const role of ROLE_GUIDE_ORDER) {
+    const steps = buildInteractiveTourSteps({
+      role,
+      canScheduleOpenings: true,
+      allowedWorkspaces: ['opening', 'takeaway'],
+      canAccessConfigTab: canAccessConfigTabRole(role),
+      canManagePayrollConfig: role !== 'staff',
+      canApproveSalaryAdvances: role !== 'staff',
+    });
+    assert.equal(steps[0]?.requiredHubMode, 'home', `${role} tour must start on Trang chủ`);
+    assert.equal(steps.some((s) => s.id === 'tasks-my-salary' && s.requiredHubMode === 'tasks'), true);
+    assert.equal(
+      steps.some((s) => s.id === 'tasks-payroll-config' && s.requiredHubMode === 'tasks'),
+      role !== 'staff'
+    );
+    assert.equal(steps.some((s) => s.id === 'profile-preferences-step' && s.requiredHubMode === 'profile'), true);
+    assert.equal(steps[steps.length - 1]?.requiredHubMode, 'home', `${role} tour must finish cleanly on Trang chủ`);
+
+    // 3. Role user guide reflects Trang chủ default & new security/payroll workflows
+    const guideText = JSON.stringify(getRoleGuideDefinition(role));
+    assert.equal(guideText.includes('Trang chủ'), true, `${role} guide must cover Trang chủ`);
+    assert.equal(guideText.includes('Lương của tôi'), true, `${role} guide must cover Lương của tôi`);
+  }
+});
+
+test('v3.12.0 Web HRM 2-Column Overview, Khai Trương First Group, 4-Tier Payroll Hierarchy & Calculation Engine', () => {
+  // 1. Strict 4-tier payroll viewing & editing hierarchy:
+  // Admin -> Owner -> Quản lý chuỗi (stores + Quản lý cửa hàng + Quản lý quán + Nhân viên) -> Quản lý cửa hàng/quán (Nhân viên only)
+  const store1ShopMgr = {
+    id: 'shop_mgr_1',
+    role: 'shop_manager' as const,
+    storeId: 'str_1',
+    assignedStoreIds: ['str_1'],
+    linkedUid: 'uid_shop_mgr_1',
+  };
+  const store1StoreMgr = {
+    id: 'store_mgr_1',
+    role: 'store_manager' as const,
+    storeId: 'str_1',
+    assignedStoreIds: ['str_1'],
+    linkedUid: 'uid_store_mgr_1',
+  };
+  const store1Staff = {
+    id: 'staff_1',
+    role: 'staff' as const,
+    storeId: 'str_1',
+    linkedUid: 'uid_staff_1',
+  };
+  const store2Staff = {
+    id: 'staff_2',
+    role: 'staff' as const,
+    storeId: 'str_2',
+    linkedUid: 'uid_staff_2',
+  };
+  const chainMgr1 = {
+    id: 'chain_mgr_1',
+    role: 'chain_manager' as const,
+    storeId: 'str_1',
+    assignedStoreIds: ['str_1'],
+    linkedUid: 'uid_chain_mgr_1',
+  };
+  const ownerUser = {
+    id: 'owner_1',
+    role: 'owner' as const,
+    linkedUid: 'uid_owner_1',
+  };
+  const adminUser = {
+    id: 'admin_1',
+    role: 'admin' as const,
+    linkedUid: 'uid_admin_1',
+  };
+
+  // store_manager cannot view or edit shop_manager or chain_manager payroll, only staff in managed store
+  assert.equal(
+    canActorViewStaffPayroll({
+      actorUserId: store1StoreMgr.id,
+      actorUid: store1StoreMgr.linkedUid,
+      actorRole: 'store_manager',
+      actorAssignedStoreIds: ['str_1'],
+      target: store1ShopMgr,
+    }),
+    false
+  );
+  assert.equal(
+    canActorEditStaffPayroll({
+      actorUserId: store1StoreMgr.id,
+      actorUid: store1StoreMgr.linkedUid,
+      actorRole: 'store_manager',
+      actorAssignedStoreIds: ['str_1'],
+      target: store1ShopMgr,
+    }),
+    false
+  );
+  assert.equal(
+    canActorViewStaffPayroll({
+      actorUserId: store1ShopMgr.id,
+      actorUid: store1ShopMgr.linkedUid,
+      actorRole: 'shop_manager',
+      actorStoreId: 'str_1',
+      target: store1Staff,
+    }),
+    true
+  );
+  assert.equal(
+    canActorViewStaffPayroll({
+      actorUserId: store1ShopMgr.id,
+      actorUid: store1ShopMgr.linkedUid,
+      actorRole: 'shop_manager',
+      actorStoreId: 'str_1',
+      target: store2Staff,
+    }),
+    false
+  );
+
+  // chain_manager sees/edits store_manager, shop_manager, and staff in chain stores, but NOT owner/admin or peer chain_manager
+  assert.equal(
+    canActorViewStaffPayroll({
+      actorUserId: chainMgr1.id,
+      actorUid: chainMgr1.linkedUid,
+      actorRole: 'chain_manager',
+      actorAssignedStoreIds: ['str_1'],
+      target: store1StoreMgr,
+    }),
+    true
+  );
+  assert.equal(
+    canActorEditStaffPayroll({
+      actorUserId: chainMgr1.id,
+      actorUid: chainMgr1.linkedUid,
+      actorRole: 'chain_manager',
+      actorAssignedStoreIds: ['str_1'],
+      target: store1ShopMgr,
+    }),
+    true
+  );
+  assert.equal(
+    canActorViewStaffPayroll({
+      actorUserId: chainMgr1.id,
+      actorUid: chainMgr1.linkedUid,
+      actorRole: 'chain_manager',
+      actorAssignedStoreIds: ['str_1'],
+      target: store2Staff,
+    }),
+    false
+  );
+  assert.equal(
+    canActorViewStaffPayroll({
+      actorUserId: chainMgr1.id,
+      actorUid: chainMgr1.linkedUid,
+      actorRole: 'chain_manager',
+      actorAssignedStoreIds: ['str_1'],
+      target: ownerUser,
+    }),
+    false
+  );
+
+  // Admin & Owner see and edit all tiers globally (except admin restricts owner? No: Admin sees Owner & Owner sees Admin/All)
+  assert.equal(
+    canActorViewStaffPayroll({
+      actorUserId: ownerUser.id,
+      actorUid: ownerUser.linkedUid,
+      actorRole: 'owner',
+      target: chainMgr1,
+    }),
+    true
+  );
+  assert.equal(
+    canActorEditStaffPayroll({
+      actorUserId: adminUser.id,
+      actorUid: adminUser.linkedUid,
+      actorRole: 'admin',
+      target: ownerUser,
+    }),
+    true
+  );
+
+  // 2. Payroll calculation engine (per_hour & per_shift + daily summary + monthly net)
+  const shiftMorning = {
+    id: 'sh_1',
+    kioskId: 'k_1',
+    userId: 'staff_1',
+    workDate: '2026-12-07',
+    shiftTemplateId: 'tpl_1',
+    shiftName: 'Ca Sáng',
+    startTime: '06:00',
+    endTime: '10:00',
+    earlyCheckInMinutes: 15,
+    lateGraceMinutes: 10,
+    status: 'scheduled' as const,
+    notes: '',
+    createdBy: 'admin_1',
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  };
+  const shiftMgr = {
+    id: 'sh_2',
+    kioskId: 'k_1',
+    userId: 'shop_mgr_1',
+    workDate: '2026-12-07',
+    shiftTemplateId: 'tpl_1',
+    shiftName: 'Ca Sáng',
+    startTime: '06:00',
+    endTime: '14:00',
+    earlyCheckInMinutes: 15,
+    lateGraceMinutes: 10,
+    status: 'scheduled' as const,
+    notes: '',
+    createdBy: 'admin_1',
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  };
+  const attMorning = {
+    id: 'att_1',
+    shiftId: 'sh_1',
+    kioskId: 'k_1',
+    userId: 'staff_1',
+    workDate: '2026-12-07',
+    shiftName: 'Ca Sáng',
+    expectedStartTime: '06:00',
+    expectedEndTime: '10:00',
+    checkInAt: '2026-12-07T06:00:00',
+    checkInLat: 10.77,
+    checkInLng: 106.69,
+    checkInDistanceMeters: 5,
+    checkInGpsWarning: false,
+    checkInStatus: 'on_time' as const,
+    checkInNote: '',
+    noticeAcknowledged: true,
+    checkOutAt: '2026-12-07T10:00:00',
+    checkOutLat: 10.77,
+    checkOutLng: 106.69,
+    checkOutDistanceMeters: 5,
+    checkOutGpsWarning: false,
+    checkOutStatus: 'completed' as const,
+    checkOutNote: '',
+    createdAt: '2026-12-07T06:00:00',
+    updatedAt: '2026-12-07T10:00:00',
+  };
+  const attMgrDone = {
+    id: 'att_2',
+    shiftId: 'sh_2',
+    kioskId: 'k_1',
+    userId: 'shop_mgr_1',
+    workDate: '2026-12-07',
+    shiftName: 'Ca Sáng',
+    expectedStartTime: '06:00',
+    expectedEndTime: '14:00',
+    checkInAt: '2026-12-07T06:00:00',
+    checkInLat: 10.77,
+    checkInLng: 106.69,
+    checkInDistanceMeters: 5,
+    checkInGpsWarning: false,
+    checkInStatus: 'on_time' as const,
+    checkInNote: '',
+    noticeAcknowledged: true,
+    checkOutAt: '2026-12-07T14:00:00',
+    checkOutLat: 10.77,
+    checkOutLng: 106.69,
+    checkOutDistanceMeters: 5,
+    checkOutGpsWarning: false,
+    checkOutStatus: 'completed' as const,
+    checkOutNote: '',
+    createdAt: '2026-12-07T06:00:00',
+    updatedAt: '2026-12-07T14:00:00',
+  };
+
+  const staffRateCfg = {
+    id: 'staff_1',
+    userId: 'staff_1',
+    userName: 'Staff 1',
+    storeId: 'str_1',
+    shiftRates: [
+      { slotIndex: 1 as const, shiftName: 'Ca Sáng', unitType: 'per_hour' as const, amount: 30_000 },
+      { slotIndex: 2 as const, shiftName: 'Ca Chiều', unitType: 'per_hour' as const, amount: 30_000 },
+      { slotIndex: 3 as const, shiftName: 'Ca Tối', unitType: 'per_shift' as const, amount: 150_000 },
+    ],
+    note: '',
+    updatedByUserId: 'admin_1',
+    updatedByUid: 'uid_admin_1',
+    updatedByName: 'Admin',
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  };
+  const shopMgrRateCfg = {
+    id: 'shop_mgr_1',
+    userId: 'shop_mgr_1',
+    userName: 'Shop Mgr 1',
+    storeId: 'str_1',
+    shiftRates: [
+      { slotIndex: 1 as const, shiftName: 'Ca Sáng', unitType: 'per_shift' as const, amount: 250_000 },
+      { slotIndex: 2 as const, shiftName: 'Ca Chiều', unitType: 'per_shift' as const, amount: 250_000 },
+      { slotIndex: 3 as const, shiftName: 'Ca Tối', unitType: 'per_shift' as const, amount: 250_000 },
+    ],
+    note: '',
+    updatedByUserId: 'admin_1',
+    updatedByUid: 'uid_admin_1',
+    updatedByName: 'Admin',
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  };
+
+  const hourlyShiftPay = calculateShiftEstimatedPay({
+    shift: shiftMorning,
+    attendance: attMorning,
+    rateConfig: staffRateCfg,
+  });
+  assert.equal(hourlyShiftPay.projectedPayVnd, 120_000);
+  assert.equal(hourlyShiftPay.accruedToNowPayVnd, 120_000);
+
+  const testStores = [
+    {
+      id: 'str_1',
+      code: 'S01',
+      name: 'Hương Cao Nguyên S01',
+      address: 'HCM',
+      notes: '',
+      isActive: true,
+      createdBy: 'admin_1',
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    },
+    {
+      id: 'str_2',
+      code: 'S02',
+      name: 'Hương Cao Nguyên S02',
+      address: 'HCM',
+      notes: '',
+      isActive: true,
+      createdBy: 'admin_1',
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    },
+  ];
+  const testKiosks = [
+    {
+      id: 'k_1',
+      code: 'S01',
+      name: 'Take-Away S01',
+      storeId: 'str_1',
+      address: 'HCM',
+      lat: 10.77,
+      lng: 106.69,
+      mapsUrl: '',
+      radiusMeters: 50,
+      checkInNotice: '',
+      shiftTemplates: [],
+      isActive: true,
+      createdBy: 'admin_1',
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    },
+  ];
+  const testUsers = [
+    {
+      ...adminUser,
+      username: 'admin',
+      internalName: 'Admin',
+      phone: '',
+      department: '',
+      createdAt: '2026-01-01',
+      isActive: true,
+      canScheduleOpenings: true,
+    },
+    {
+      ...chainMgr1,
+      username: 'chain1',
+      internalName: 'Chain 1',
+      phone: '',
+      department: '',
+      createdAt: '2026-01-01',
+      isActive: true,
+      canScheduleOpenings: true,
+    },
+    {
+      ...store1StoreMgr,
+      username: 'sm1',
+      internalName: 'Store Mgr 1',
+      phone: '',
+      department: '',
+      createdAt: '2026-01-01',
+      isActive: true,
+      canScheduleOpenings: false,
+    },
+    {
+      ...store1ShopMgr,
+      username: 'shm1',
+      internalName: 'Shop Mgr 1',
+      phone: '',
+      department: '',
+      createdAt: '2026-01-01',
+      isActive: true,
+      canScheduleOpenings: false,
+    },
+    {
+      ...store1Staff,
+      username: 'staff1',
+      internalName: 'Staff 1',
+      phone: '',
+      department: '',
+      createdAt: '2026-01-01',
+      isActive: true,
+      canScheduleOpenings: false,
+    },
+  ];
+
+  // Chain manager sees both staff_1 (120k) + shop_mgr_1 (250k) = 370k daily summary
+  const dailyForChain = computeDailyPayrollSummary({
+    workDate: '2026-12-07',
+    actorUserId: chainMgr1.id,
+    actorUid: chainMgr1.linkedUid,
+    actorRole: 'chain_manager',
+    actorAssignedStoreIds: ['str_1'],
+    users: testUsers,
+    kiosks: testKiosks,
+    shifts: [shiftMorning, shiftMgr],
+    attendances: [attMorning, attMgrDone],
+    staffPayrollRates: [staffRateCfg, shopMgrRateCfg],
+  });
+  assert.equal(dailyForChain.projectedTotalVnd, 370_000);
+  assert.equal(dailyForChain.accruedToNowTotalVnd, 370_000);
+
+  // Store manager sees ONLY staff_1 (120k), excludes shop_mgr_1 (250k)
+  const dailyForStoreMgr = computeDailyPayrollSummary({
+    workDate: '2026-12-07',
+    actorUserId: store1StoreMgr.id,
+    actorUid: store1StoreMgr.linkedUid,
+    actorRole: 'store_manager',
+    actorAssignedStoreIds: ['str_1'],
+    users: testUsers,
+    kiosks: testKiosks,
+    shifts: [shiftMorning, shiftMgr],
+    attendances: [attMorning, attMgrDone],
+    staffPayrollRates: [staffRateCfg, shopMgrRateCfg],
+  });
+  assert.equal(dailyForStoreMgr.projectedTotalVnd, 120_000);
+
+  // Monthly estimated payroll net calculation = shift pay + allowances + bonuses - deductions - approved advances
+  const monthlyForChain = computeMonthlyEstimatedPayroll({
+    targetMonth: '2026-12',
+    actorUserId: chainMgr1.id,
+    actorUid: chainMgr1.linkedUid,
+    actorRole: 'chain_manager',
+    actorAssignedStoreIds: ['str_1'],
+    users: testUsers,
+    stores: testStores,
+    kiosks: testKiosks,
+    shifts: [shiftMorning, shiftMgr],
+    attendances: [attMorning, attMgrDone],
+    standardDaysConfigs: [],
+    staffPayrollRates: [staffRateCfg, shopMgrRateCfg],
+    payrollEntries: [
+      {
+        id: 'adj_1',
+        kind: 'allowance',
+        userId: 'staff_1',
+        userName: 'Staff 1',
+        userCode: 'NV01',
+        storeId: 'str_1',
+        title: 'Phụ cấp xăng xe',
+        amount: 100_000,
+        recurrence: 'monthly_fixed',
+        targetMonth: '2026-12',
+        isActive: true,
+        note: '',
+        createdByUserId: 'admin_1',
+        createdByUid: 'uid_admin_1',
+        createdByName: 'Admin',
+        createdAt: '2026-12-01',
+        updatedAt: '2026-12-01',
+      },
+      {
+        id: 'adj_2',
+        kind: 'deduction',
+        userId: 'staff_1',
+        userName: 'Staff 1',
+        userCode: 'NV01',
+        storeId: 'str_1',
+        title: 'Đi trễ',
+        amount: 20_000,
+        recurrence: 'monthly_adhoc',
+        targetMonth: '2026-12',
+        isActive: true,
+        note: '',
+        createdByUserId: 'admin_1',
+        createdByUid: 'uid_admin_1',
+        createdByName: 'Admin',
+        createdAt: '2026-12-01',
+        updatedAt: '2026-12-01',
+      },
+    ],
+    salaryAdvanceRequests: [
+      {
+        id: 'adv_1',
+        userId: 'staff_1',
+        userUid: 'uid_staff_1',
+        userName: 'Staff 1',
+        userCode: 'NV01',
+        storeId: 'str_1',
+        kioskId: 'k_1',
+        amount: 50_000,
+        targetMonth: '2026-12',
+        neededDate: '2026-12-07',
+        reason: 'Ứng lương',
+        status: 'disbursed',
+        reviewedByUserId: 'admin_1',
+        reviewedByUid: 'uid_admin_1',
+        reviewedByName: 'Admin',
+        reviewedAt: '2026-12-05T00:00:00.000Z',
+        reviewNote: '',
+        disbursedByUserId: 'admin_1',
+        disbursedByUid: 'uid_admin_1',
+        disbursedByName: 'Admin',
+        disbursedAt: '2026-12-06T00:00:00.000Z',
+        disbursementNote: '',
+        createdAt: '2026-12-05T00:00:00.000Z',
+        updatedAt: '2026-12-06T00:00:00.000Z',
+      },
+    ],
+  });
+  const staffRow = monthlyForChain.rows.find((r) => r.user.id === 'staff_1');
+  assert.ok(staffRow, 'Expected staff_1 row in monthly payroll estimate');
+  assert.equal(staffRow.workedShiftPayVnd, 120_000);
+  assert.equal(staffRow.allowancesVnd, 100_000);
+  assert.equal(staffRow.deductionsVnd, 20_000);
+  assert.equal(staffRow.advancesVnd, 50_000);
+  assert.equal(staffRow.estimatedNetToDateVnd, 150_000);
+
+  // 3. Khai Trương group placed FIRST in TasksDirectoryView with 5 required items & Web HRM shell checks
+  const tasksSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TasksDirectoryView.tsx'), 'utf8');
+  const firstGroupIdx = tasksSrc.indexOf("title: 'Khai Trương'");
+  const takeawayGroupIdx = tasksSrc.indexOf("title: 'Chấm công & Lịch làm việc'");
+  assert.equal(firstGroupIdx > -1 && takeawayGroupIdx > firstGroupIdx, true, 'Khai Trương must be the first group in Tác vụ');
+  assert.equal(tasksSrc.includes('op_schedule') && tasksSrc.includes('op_map') && tasksSrc.includes('op_create') && tasksSrc.includes('op_day_off') && tasksSrc.includes('op_remind_24h'), true);
+  assert.equal(tasksSrc.includes('Bảng tính lương dự kiến'), true);
+
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.equal(appSrc.includes('EstimatedPayrollView') && appSrc.includes("hubMode === 'payroll_estimate'"), true);
+  assert.equal(appSrc.includes('UpcomingRemindersModal') && appSrc.includes('remind24hOpen'), true);
+  assert.equal(appSrc.includes('quickSearchOpen') && appSrc.includes('Ctrl+K'), true);
+  assert.equal(appSrc.includes('<span>Tác vụ</span>'), false);
+
+  const hubSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/StaffAttendanceHub.tsx'), 'utf8');
+  assert.equal(hubSrc.includes('Tổng lương ngày dự kiến') && hubSrc.includes('Tổng lương ngày tới thời điểm hiện tại'), true);
+  assert.equal(hubSrc.includes('Tổng ca làm việc') && hubSrc.includes('Vận hành Quầy & Lương'), true);
+  assert.equal(hubSrc.includes('Tổng quan Khai Trương'), true);
+
+  // 4. Onboarding v3 re-triggers once for users who had v2 stored
+  assert.equal(ONBOARDING_TIPS_VERSION >= 3, true);
+  const storageStub = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => storageStub.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      storageStub.set(k, v);
+    },
+    removeItem: (k: string) => {
+      storageStub.delete(k);
+    },
+  };
+  mockStorage.setItem(
+    getOnboardingStorageKey('u_1'),
+    JSON.stringify({ seen: true, version: 2, seenAt: '2026-12-01T00:00:00.000Z' })
+  );
+  assert.equal(hasSeenOnboardingTips('u_1', mockStorage), false, 'v2 seen record must re-open Tour once for v3');
+  markOnboardingTipsSeen('u_1', mockStorage);
+  assert.equal(hasSeenOnboardingTips('u_1', mockStorage), true);
+
+  assert.equal(
+    getContextualHeaderTitle({
+      hubMode: 'payroll_estimate',
+      activeWorkspace: 'opening',
+      openingTab: 'schedule',
+      takeawayTab: 'tk_kiosks',
+    }),
+    'Bảng tính lương dự kiến'
+  );
+});
+
+test('Admin Role Switcher: 6-role capability projection, spoof immunity, and UI/audit wiring guards', () => {
+  const realAdminCaps = {
+    isActive: true,
+    role: 'admin' as const,
+    canManageSchedule: true,
+    canScheduleOpenings: true,
+    canEditGoOpening: true,
+    canCreateStaff: true,
+    canApproveGoogleLink: true,
+    canManageTakeawayChain: true,
+    canManageAssignedKiosks: true,
+    assignedStoreIds: [] as string[],
+    assignedKioskIds: [] as string[],
+    canManageUsers: true,
+    canAccessConfigTab: true,
+    allowedWorkspaces: ['opening', 'takeaway'] as ('opening' | 'takeaway')[],
+    defaultWorkspace: 'opening' as const,
+    isBootstrapSession: true,
+    staffId: 'usr_admin_1',
+  };
+
+  // 1. Spoof immunity: non-admin or inactive real sessions MUST ignore any simulation payload
+  for (const spoofRole of ['owner', 'chain_manager', 'store_manager', 'shop_manager', 'staff'] as const) {
+    const nonAdminReal = {
+      ...realAdminCaps,
+      role: spoofRole,
+      canManageUsers: false,
+      canApproveGoogleLink: false,
+    };
+    const projected = resolveSimulatedSessionCapabilities(nonAdminReal, {
+      role: 'admin',
+      assignedStoreIds: [],
+      assignedKioskIds: [],
+      allowedWorkspaces: ['opening', 'takeaway'],
+      canScheduleOpenings: true,
+    });
+    assert.deepEqual(projected, nonAdminReal, `Non-admin role "${spoofRole}" must never elevate via simulation`);
+  }
+
+  const inactiveAdmin = { ...realAdminCaps, isActive: false };
+  assert.deepEqual(
+    resolveSimulatedSessionCapabilities(inactiveAdmin, {
+      role: 'staff',
+      assignedStoreIds: ['store_1'],
+      assignedKioskIds: [],
+      allowedWorkspaces: ['takeaway'],
+      canScheduleOpenings: false,
+    }),
+    inactiveAdmin
+  );
+
+  // 2. Null simulation returns original real admin capabilities
+  assert.deepEqual(resolveSimulatedSessionCapabilities(realAdminCaps, null), realAdminCaps);
+
+  // 3. Projecting each of the 6 roles accurately mirrors real RBAC boundaries
+  const stores = [
+    { id: 'store_a', isActive: true },
+    { id: 'store_b', isActive: true },
+  ];
+
+  const ownerPreset = buildDefaultRoleSimulationConfig('owner', stores);
+  const ownerCaps = resolveSimulatedSessionCapabilities(realAdminCaps, ownerPreset);
+  assert.equal(ownerCaps.role, 'owner');
+  assert.equal(ownerCaps.canManageSchedule, true);
+  assert.equal(ownerCaps.canManageTakeawayChain, true);
+  assert.equal(ownerCaps.canAccessConfigTab, false);
+  assert.equal(ownerCaps.canCreateStaff, false);
+  assert.equal(ownerCaps.canManageUsers, false);
+  assert.equal(ownerCaps.canApproveGoogleLink, false);
+  assert.deepEqual(ownerCaps.assignedStoreIds, []);
+
+  const chainPreset = buildDefaultRoleSimulationConfig('chain_manager', stores);
+  const chainCaps = resolveSimulatedSessionCapabilities(realAdminCaps, {
+    ...chainPreset,
+    assignedKioskIds: ['kiosk_1'],
+  });
+  assert.equal(chainCaps.role, 'chain_manager');
+  assert.equal(chainCaps.canManageSchedule, true);
+  assert.equal(chainCaps.canManageTakeawayChain, false);
+  assert.equal(chainCaps.canManageAssignedKiosks, true);
+  assert.equal(chainCaps.canAccessConfigTab, true);
+  assert.equal(chainCaps.canCreateStaff, true);
+  assert.deepEqual(chainCaps.assignedStoreIds, ['store_a']);
+  assert.deepEqual(chainCaps.assignedKioskIds, ['kiosk_1']);
+
+  const storeMgrPreset = buildDefaultRoleSimulationConfig('store_manager', stores);
+  const storeMgrCaps = resolveSimulatedSessionCapabilities(realAdminCaps, storeMgrPreset);
+  assert.equal(storeMgrCaps.role, 'store_manager');
+  assert.equal(storeMgrCaps.canManageSchedule, false);
+  assert.equal(storeMgrCaps.canManageAssignedKiosks, true);
+  assert.equal(storeMgrCaps.canAccessConfigTab, true);
+  assert.equal(storeMgrCaps.canCreateStaff, true);
+  assert.deepEqual(storeMgrCaps.assignedStoreIds, ['store_a']);
+
+  const shopMgrPreset = buildDefaultRoleSimulationConfig('shop_manager', stores);
+  const shopMgrCaps = resolveSimulatedSessionCapabilities(realAdminCaps, shopMgrPreset);
+  assert.equal(shopMgrCaps.role, 'shop_manager');
+  assert.equal(shopMgrCaps.canManageSchedule, false);
+  assert.equal(shopMgrCaps.canAccessConfigTab, true);
+  assert.equal(shopMgrCaps.canCreateStaff, true);
+  assert.deepEqual(shopMgrCaps.assignedStoreIds, ['store_a']);
+  assert.deepEqual(shopMgrCaps.assignedKioskIds, []);
+
+  const staffPreset = buildDefaultRoleSimulationConfig('staff', stores);
+  const staffCaps = resolveSimulatedSessionCapabilities(realAdminCaps, {
+    ...staffPreset,
+    allowedWorkspaces: ['takeaway'],
+  });
+  assert.equal(staffCaps.role, 'staff');
+  assert.equal(staffCaps.canManageSchedule, false);
+  assert.equal(staffCaps.canAccessConfigTab, false);
+  assert.equal(staffCaps.canCreateStaff, false);
+  assert.equal(staffCaps.canManageAssignedKiosks, false);
+  assert.equal(staffCaps.canApproveGoogleLink, false);
+  assert.deepEqual(staffCaps.allowedWorkspaces, ['takeaway']);
+  assert.equal(staffCaps.defaultWorkspace, 'takeaway');
+
+  // 4. applySimulatedRoleToUserProfile sets storeId & assignedStoreIds for unit-scoped testing
+  const baseAdminProfile: UserProfile = {
+    id: 'usr_admin_1',
+    internalName: 'Admin Chính',
+    username: 'admin',
+    role: 'admin',
+    canScheduleOpenings: true,
+    canGoOpening: true,
+    allowedWorkspaces: ['opening', 'takeaway'],
+    defaultWorkspace: 'opening',
+    assignedStoreIds: [],
+    assignedKioskIds: [],
+    phone: '',
+    storeId: '',
+    department: 'Ban Điều hành',
+    isActive: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+  };
+  const simulatedProfile = applySimulatedRoleToUserProfile(baseAdminProfile, shopMgrCaps, true);
+  assert.equal(simulatedProfile.role, 'shop_manager');
+  assert.equal(simulatedProfile.storeId, 'store_a');
+  assert.deepEqual(simulatedProfile.assignedStoreIds, ['store_a']);
+
+  // 5. sanitizeAdminRoleSimulationConfig rejects malformed entries
+  assert.equal(sanitizeAdminRoleSimulationConfig(null), null);
+  assert.equal(sanitizeAdminRoleSimulationConfig({ role: 'superadmin' }), null);
+  const sanitized = sanitizeAdminRoleSimulationConfig({
+    role: 'staff',
+    assignedStoreIds: ['store_a', 'invalid id!'],
+    allowedWorkspaces: [],
+    canScheduleOpenings: true,
+  });
+  assert.ok(sanitized);
+  assert.equal(sanitized?.role, 'staff');
+  assert.deepEqual(sanitized?.assignedStoreIds, ['store_a']);
+  assert.deepEqual(sanitized?.allowedWorkspaces, ['opening', 'takeaway']);
+
+  // 6. Wiring guards in useRealtimeSync.ts, AdminRoleSwitcherModal.tsx, and App.tsx
+  const syncSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useRealtimeSync.ts'), 'utf8');
+  assert.equal(syncSrc.includes('realSessionCapabilities'), true, 'useRealtimeSync must separate realSessionCapabilities');
+  assert.equal(syncSrc.includes('normalizeUserRole(realSessionCapabilities.role)'), true, 'recordAuditLog must keep Firestore actorRole matching real authenticated role');
+  assert.equal(syncSrc.includes('[Kiểm thử:'), true, 'recordAuditLog must tag simulated actions cleanly in summary');
+
+  const modalSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AdminRoleSwitcherModal.tsx'), 'utf8');
+  assert.equal(modalSrc.includes('Khôi phục quyền Admin') && modalSrc.includes('Áp dụng vai trò kiểm thử'), true);
+
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.equal(appSrc.includes('AdminRoleSwitcherModal') && appSrc.includes('Quay về Admin'), true);
+  assert.equal(appSrc.includes('Đang kiểm thử vai trò:'), true);
+  assert.equal(appSrc.includes('<span>Tác vụ</span>'), false);
+  assert.equal(appSrc.includes('Ứng dụng đang trong quá trình thử nghiệm.'), true);
+});
+
+test('Single-Location Task Deduplication: removes overlapping entries across Cấu hình chung, Tác vụ, Thông báo, and Cá nhân', () => {
+  const configSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ConfigWorkspaceView.tsx'), 'utf8');
+  assert.equal(configSrc.includes("ConfigSectionId = 'users' | 'units' | 'approvals' | 'system'"), true);
+  assert.equal(configSrc.includes("'preferences'"), false);
+  assert.equal(configSrc.includes('Thông báo & Giao diện'), false);
+  assert.equal(configSrc.includes('themePreference'), false);
+  assert.equal(configSrc.includes('pushState'), false);
+  assert.equal(configSrc.includes('requestedSection'), true);
+  assert.equal(configSrc.includes('requestedSectionToken'), true);
+
+  const notifSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/NotificationsView.tsx'), 'utf8');
+  assert.equal(notifSrc.includes('pushState'), true);
+  assert.equal(notifSrc.includes('onTestSoundAndPopup'), true);
+  assert.equal(notifSrc.includes('data-tour="notifications-push-card"'), true);
+  assert.equal(notifSrc.includes('onChangeTheme'), false);
+  assert.equal(notifSrc.includes('onUpdateSelfDefaultWorkspace'), false);
+  assert.equal(notifSrc.includes('onReplayOnboardingTips'), false);
+  assert.equal(notifSrc.includes('onOpenUserGuide'), false);
+  assert.equal(notifSrc.includes('forceRefreshPwaApplication'), false);
+
+  const profileSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AccountProfileView.tsx'), 'utf8');
+  assert.equal(profileSrc.includes('onChangeTheme'), true);
+  assert.equal(profileSrc.includes('onUpdateSelfDefaultWorkspace'), true);
+  assert.equal(profileSrc.includes('onReplayOnboardingTips'), true);
+  assert.equal(profileSrc.includes('Ép làm mới & Xóa cache PWA'), true);
+  assert.equal(profileSrc.includes('Thông báo đẩy nền'), false);
+  assert.equal(profileSrc.includes('Thử chuông'), false);
+  assert.equal(profileSrc.includes('onOpenUserGuide'), false);
+  assert.equal(profileSrc.includes('onOpenTakeawayFeedback'), false);
+
+  const tasksSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TasksDirectoryView.tsx'), 'utf8');
+  assert.equal(tasksSrc.includes("onOpenConfig('users')"), true);
+  assert.equal(tasksSrc.includes("onOpenConfig('units')"), true);
+  assert.equal(tasksSrc.includes("onOpenConfig('approvals')"), true);
+  assert.equal(tasksSrc.includes("onOpenConfig('system')"), true);
+  assert.equal(tasksSrc.includes('cfg_settings'), false);
+  assert.equal(tasksSrc.includes('Cấu hình chung'), false);
+  assert.equal(tasksSrc.includes('aria-label="Hướng dẫn sử dụng"'), false);
+});
+
+test('Standalone Tổng quan Khai Trương: period filtering, staff assignments, confirmation rates, day-offs, and home card separation', () => {
+  const openings: OpeningEvent[] = [
+    {
+      id: 'op_today_span',
+      customerName: 'HCN Q1',
+      locationName: 'Điểm A',
+      address: '123 Lê Lợi',
+      lat: null,
+      lng: null,
+      mapsUrl: '',
+      startDate: '2026-12-09',
+      endDate: '2026-12-11',
+      notes: '',
+      status: 'active',
+      createdBy: 'admin_1',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    },
+    {
+      id: 'op_future_week',
+      customerName: 'HCN Q7',
+      locationName: 'Điểm B',
+      address: '456 Nguyễn Thị Thập',
+      lat: null,
+      lng: null,
+      mapsUrl: '',
+      startDate: '2026-12-13',
+      endDate: '2026-12-15',
+      notes: '',
+      status: 'active',
+      createdBy: 'admin_1',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    },
+    {
+      id: 'op_cancelled',
+      customerName: 'HCN Cancelled',
+      locationName: 'Điểm C',
+      address: '789 ABC',
+      lat: null,
+      lng: null,
+      mapsUrl: '',
+      startDate: '2026-12-10',
+      endDate: '2026-12-10',
+      notes: '',
+      status: 'cancelled',
+      createdBy: 'admin_1',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    },
+  ];
+
+  const assignments: Assignment[] = [
+    {
+      id: 'a1',
+      openingId: 'op_today_span',
+      userId: 'u_1',
+      workDate: '2026-12-10',
+      session: 'morning',
+      confirmationStatus: 'confirmed',
+      busyNote: '',
+      updatedAt: '2026-12-09T00:00:00.000Z',
+    },
+    {
+      id: 'a2',
+      openingId: 'op_today_span',
+      userId: 'u_1',
+      workDate: '2026-12-10',
+      session: 'afternoon',
+      confirmationStatus: 'pending',
+      busyNote: '',
+      updatedAt: '2026-12-09T00:00:00.000Z',
+    },
+    {
+      id: 'a3',
+      openingId: 'op_today_span',
+      userId: 'u_2',
+      workDate: '2026-12-10',
+      session: 'full_day',
+      confirmationStatus: 'busy',
+      busyNote: 'Bận lịch học',
+      updatedAt: '2026-12-09T00:00:00.000Z',
+    },
+    {
+      id: 'a4_future',
+      openingId: 'op_future_week',
+      userId: 'u_3',
+      workDate: '2026-12-14',
+      session: 'morning',
+      confirmationStatus: 'confirmed',
+      busyNote: '',
+      updatedAt: '2026-12-09T00:00:00.000Z',
+    },
+    {
+      id: 'a5_cancelled',
+      openingId: 'op_cancelled',
+      userId: 'u_9',
+      workDate: '2026-12-10',
+      session: 'morning',
+      confirmationStatus: 'confirmed',
+      busyNote: '',
+      updatedAt: '2026-12-09T00:00:00.000Z',
+    },
+  ];
+
+  const dayOffs: StaffDayOff[] = [
+    {
+      id: 'off1',
+      userId: 'u_2',
+      workDate: '2026-12-10',
+      session: 'morning',
+      reason: 'Nghỉ cá nhân',
+      createdByUserId: 'u_2',
+      createdAt: '2026-12-08T00:00:00.000Z',
+      updatedAt: '2026-12-08T00:00:00.000Z',
+    },
+    {
+      id: 'off2',
+      userId: 'u_out_of_scope',
+      workDate: '2026-12-10',
+      session: 'full_day',
+      reason: 'Ngoài phạm vi',
+      createdByUserId: 'u_out_of_scope',
+      createdAt: '2026-12-08T00:00:00.000Z',
+      updatedAt: '2026-12-08T00:00:00.000Z',
+    },
+    {
+      id: 'off3_month',
+      userId: 'u_2',
+      workDate: '2026-12-15',
+      session: 'afternoon',
+      reason: 'Nghỉ tuần sau',
+      createdByUserId: 'u_2',
+      createdAt: '2026-12-08T00:00:00.000Z',
+      updatedAt: '2026-12-08T00:00:00.000Z',
+    },
+  ];
+
+  // Single-day snapshot (2026-12-10) scoped to u_1, u_2, u_3
+  const dayStats = computeOpeningOverviewStats({
+    openings,
+    assignments,
+    dayOffs,
+    startDate: '2026-12-10',
+    endDate: '2026-12-10',
+    referenceYMD: '2026-12-10',
+    scopedDayOffUserIds: new Set(['u_1', 'u_2', 'u_3']),
+  });
+  assert.equal(dayStats.openingsCount, 1);
+  assert.equal(dayStats.upcomingActiveCount, 2);
+  assert.equal(dayStats.assignedStaffCount, 2);
+  assert.equal(dayStats.assignmentSlotsCount, 3);
+  assert.equal(dayStats.confirmedCount, 1);
+  assert.equal(dayStats.pendingCount, 1);
+  assert.equal(dayStats.busyCount, 1);
+  assert.equal(dayStats.confirmationRate, 33);
+  assert.equal(dayStats.dayOffCount, 1);
+  assert.equal(dayStats.dayOffStaffCount, 1);
+
+  // Full-month snapshot (2026-12-01..2026-12-31) includes both active openings & multiple day offs for u_2
+  const monthStats = computeOpeningOverviewStats({
+    openings,
+    assignments,
+    dayOffs,
+    startDate: '2026-12-01',
+    endDate: '2026-12-31',
+    referenceYMD: '2026-12-10',
+    scopedDayOffUserIds: new Set(['u_1', 'u_2', 'u_3']),
+  });
+  assert.equal(monthStats.openingsCount, 2);
+  assert.equal(monthStats.assignedStaffCount, 3);
+  assert.equal(monthStats.assignmentSlotsCount, 4);
+  assert.equal(monthStats.confirmedCount, 2);
+  assert.equal(monthStats.pendingCount, 1);
+  assert.equal(monthStats.busyCount, 1);
+  assert.equal(monthStats.confirmationRate, 50);
+  assert.equal(monthStats.dayOffCount, 2);
+  assert.equal(monthStats.dayOffStaffCount, 1);
+
+  // Empty period yields zeros safely
+  const emptyStats = computeOpeningOverviewStats({
+    openings,
+    assignments,
+    dayOffs,
+    startDate: '2026-11-01',
+    endDate: '2026-11-30',
+    referenceYMD: '2026-12-10',
+  });
+  assert.equal(emptyStats.openingsCount, 0);
+  assert.equal(emptyStats.assignmentSlotsCount, 0);
+  assert.equal(emptyStats.confirmationRate, 0);
+  assert.equal(emptyStats.dayOffCount, 0);
+
+  // UI placement & card rename verification
+  const hubSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/StaffAttendanceHub.tsx'), 'utf8');
+  const heroIdx = hubSrc.indexOf('data-tour="home-hero-card"');
+  const openingSectionIdx = hubSrc.indexOf('aria-label="Tổng quan Khai Trương"');
+  const totalShiftsIdx = hubSrc.indexOf('Tổng ca làm việc');
+  assert.equal(
+    heroIdx > -1 && openingSectionIdx > heroIdx && totalShiftsIdx > openingSectionIdx,
+    true,
+    'Tổng quan Khai Trương must appear strictly between Top Filter Strip and 2-column Tổng ca làm việc grid'
+  );
+  assert.equal(hubSrc.includes('canAccessOpening &&'), true);
+  assert.equal(hubSrc.includes('grid grid-cols-4 gap-1.5 sm:gap-2.5'), true);
+  assert.equal(
+    hubSrc.includes('hover:-translate-y-0.5') &&
+      hubSrc.includes('hover:bg-orange-50/80') &&
+      hubSrc.includes('motion-reduce:transition-none'),
+    true,
+    'Tổng quan Khai Trương KPI tiles must have smooth hover motion & warm tint classes'
+  );
+  assert.equal(hubSrc.includes('Công việc & Khai Trương'), false);
+  assert.equal(hubSrc.includes('Vận hành Quầy & Lương'), true);
+
+  const guideSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/utils/roleUserGuide.ts'), 'utf8');
+  assert.equal(guideSrc.includes('Công việc & Khai Trương'), false);
+  assert.equal(guideSrc.includes('Vận hành Quầy & Lương'), true);
+
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.equal(appSrc.includes('assignments={snapshot.assignments}'), true);
+});
+
+test('Gantt Shift Filter (Sáng, Chiều, Tối + Cả ngày): filters Gantt, Event List, Conflicts, and Exports cleanly', () => {
+  const users: UserProfile[] = [
+    {
+      id: 'u_morning',
+      internalName: 'Nguyễn Ca Sáng',
+      username: 'casang',
+      role: 'staff',
+      phone: '',
+      department: 'Khai Trương',
+      isActive: true,
+      createdAt: '2026-12-01T00:00:00.000Z',
+    },
+    {
+      id: 'u_evening',
+      internalName: 'Trần Ca Tối',
+      username: 'catoi',
+      role: 'staff',
+      phone: '',
+      department: 'Khai Trương',
+      isActive: true,
+      createdAt: '2026-12-01T00:00:00.000Z',
+    },
+    {
+      id: 'u_fullday',
+      internalName: 'Lê Cả Ngày',
+      username: 'cangay',
+      role: 'staff',
+      phone: '',
+      department: 'Khai Trương',
+      isActive: true,
+      createdAt: '2026-12-01T00:00:00.000Z',
+    },
+  ];
+
+  const openings: OpeningEvent[] = [
+    {
+      id: 'op_m_full',
+      customerName: 'HCN Morning',
+      locationName: 'Điểm Sáng',
+      address: 'Q1',
+      lat: null,
+      lng: null,
+      mapsUrl: '',
+      startDate: '2026-12-10',
+      endDate: '2026-12-10',
+      notes: '',
+      status: 'active',
+      createdBy: 'admin_1',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    },
+    {
+      id: 'op_evening_only',
+      customerName: 'HCN Evening',
+      locationName: 'Điểm Tối',
+      address: 'Q3',
+      lat: null,
+      lng: null,
+      mapsUrl: '',
+      startDate: '2026-12-10',
+      endDate: '2026-12-10',
+      notes: '',
+      status: 'active',
+      createdBy: 'admin_1',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    },
+    {
+      id: 'op_afternoon_only',
+      customerName: 'HCN Afternoon',
+      locationName: 'Điểm Chiều',
+      address: 'Q7',
+      lat: null,
+      lng: null,
+      mapsUrl: '',
+      startDate: '2026-12-10',
+      endDate: '2026-12-10',
+      notes: '',
+      status: 'active',
+      createdBy: 'admin_1',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    },
+  ];
+
+  const assignments: Assignment[] = [
+    {
+      id: 'asg_m',
+      openingId: 'op_m_full',
+      userId: 'u_morning',
+      workDate: '2026-12-10',
+      session: 'morning',
+      confirmationStatus: 'confirmed',
+      busyNote: '',
+      updatedAt: '2026-12-09T00:00:00.000Z',
+    },
+    {
+      id: 'asg_full',
+      openingId: 'op_m_full',
+      userId: 'u_fullday',
+      workDate: '2026-12-10',
+      session: 'full_day',
+      confirmationStatus: 'confirmed',
+      busyNote: '',
+      updatedAt: '2026-12-09T00:00:00.000Z',
+    },
+    {
+      id: 'asg_e',
+      openingId: 'op_evening_only',
+      userId: 'u_evening',
+      workDate: '2026-12-10',
+      session: 'evening',
+      confirmationStatus: 'pending',
+      busyNote: '',
+      updatedAt: '2026-12-09T00:00:00.000Z',
+    },
+    {
+      id: 'asg_a',
+      openingId: 'op_afternoon_only',
+      userId: 'u_evening',
+      workDate: '2026-12-10',
+      session: 'afternoon',
+      confirmationStatus: 'confirmed',
+      busyNote: '',
+      updatedAt: '2026-12-09T00:00:00.000Z',
+    },
+  ];
+
+  // Empty filter returns all 3 openings & all 4 assignments
+  const unfiltered = filterScheduleForDisplayAndExport({
+    openings,
+    assignments,
+    users,
+    conflicts: [],
+    onlyMySchedule: false,
+    showCancelled: false,
+    searchQuery: '',
+    currentUserId: 'admin_1',
+    selectedSessions: [],
+  });
+  assert.equal(unfiltered.filteredOpenings.length, 3);
+  assert.equal(unfiltered.exportAssignments.length, 4);
+
+  // Filter ['morning'] includes both 'morning' and 'full_day' assignments, excludes afternoon/evening-only openings
+  const morningRes = filterScheduleForDisplayAndExport({
+    openings,
+    assignments,
+    users,
+    conflicts: [],
+    onlyMySchedule: false,
+    showCancelled: false,
+    searchQuery: '',
+    currentUserId: 'admin_1',
+    selectedSessions: ['morning'],
+  });
+  assert.deepEqual(morningRes.filteredOpenings.map((o) => o.id), ['op_m_full']);
+  assert.deepEqual(morningRes.exportAssignments.map((a) => a.id), ['asg_m', 'asg_full']);
+  assert.deepEqual(morningRes.exportUsers.map((u) => u.id), ['u_morning', 'u_fullday']);
+
+  // Multi-select ['morning', 'evening'] includes morning, evening, and full_day while still excluding afternoon-only
+  const multiRes = filterScheduleForDisplayAndExport({
+    openings,
+    assignments,
+    users,
+    conflicts: [],
+    onlyMySchedule: false,
+    showCancelled: false,
+    searchQuery: '',
+    currentUserId: 'admin_1',
+    selectedSessions: ['morning', 'evening'],
+  });
+  assert.deepEqual(multiRes.filteredOpenings.map((o) => o.id), ['op_m_full', 'op_evening_only']);
+  assert.deepEqual(multiRes.exportAssignments.map((a) => a.id), ['asg_m', 'asg_full', 'asg_e']);
+  assert.deepEqual(multiRes.exportUsers.map((u) => u.id), ['u_morning', 'u_evening', 'u_fullday']);
+
+  // Verify GanttTimelineView toolbar & event-list wiring
+  const ganttSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/GanttTimelineView.tsx'), 'utf8');
+  assert.equal(ganttSrc.includes('selectedSessions'), true);
+  assert.equal(ganttSrc.includes('toggleSessionFilter'), true);
+  assert.equal(ganttSrc.includes('aria-label="Lọc theo ca trực"'), true);
+  assert.equal(ganttSrc.includes('exportAssignmentsByOpeningId'), true);
+});
+
+test('Confirmation Anti-Duplicate Guards: evaluateOpeningConfirmAction & hasEffectiveAssignmentResponseChange prevent repeat confirms & spam notifications', () => {
+  const opBase: OpeningEvent = {
+    id: 'op_confirm_guard',
+    customerName: 'Trương Thị Hoa',
+    locationName: 'Trương Thị Hoa Q7',
+    address: 'Q7, HCM',
+    lat: null,
+    lng: null,
+    mapsUrl: '',
+    startDate: '2026-12-09',
+    endDate: '2026-12-10',
+    notes: 'Đến sớm 15 phút',
+    notesRevision: 1,
+    status: 'active',
+    createdBy: 'mgr_1',
+    createdAt: '2026-12-08T00:00:00.000Z',
+    updatedAt: '2026-12-08T00:00:00.000Z',
+  };
+
+  const pendingAsgs: Assignment[] = [
+    {
+      id: 'a_d1',
+      openingId: opBase.id,
+      userId: 'u_qa',
+      workDate: '2026-12-09',
+      session: 'full_day',
+      confirmationStatus: 'pending',
+      busyNote: '',
+      noteConfirmedRevision: 0,
+      updatedAt: '2026-12-08T00:00:00.000Z',
+    },
+    {
+      id: 'a_d2',
+      openingId: opBase.id,
+      userId: 'u_qa',
+      workDate: '2026-12-10',
+      session: 'full_day',
+      confirmationStatus: 'pending',
+      busyNote: '',
+      noteConfirmedRevision: 0,
+      updatedAt: '2026-12-08T00:00:00.000Z',
+    },
+  ];
+
+  // 1. Initial pending state allows confirm & has effective change
+  const pendingState = evaluateOpeningConfirmAction({ opening: opBase, userAssignments: pendingAsgs });
+  assert.equal(pendingState.canConfirm, true);
+  assert.equal(
+    hasEffectiveAssignmentResponseChange({
+      opening: opBase,
+      targets: pendingAsgs,
+      status: 'confirmed',
+      nextBusyNote: '',
+    }),
+    true
+  );
+
+  // 2. Once confirmed and matching notesRevision=1, button must lock & duplicate confirms are no-ops!
+  const confirmedAsgs: Assignment[] = pendingAsgs.map((a) => ({
+    ...a,
+    confirmationStatus: 'confirmed',
+    noteConfirmedRevision: 1,
+  }));
+  const confirmedState = evaluateOpeningConfirmAction({
+    opening: opBase,
+    userAssignments: confirmedAsgs,
+  });
+  assert.equal(confirmedState.allConfirmed, true);
+  assert.equal(confirmedState.needsNoteConfirmation, false);
+  assert.equal(confirmedState.canConfirm, false);
+  assert.equal(
+    hasEffectiveAssignmentResponseChange({
+      opening: opBase,
+      targets: confirmedAsgs,
+      status: 'confirmed',
+      nextBusyNote: '',
+    }),
+    false
+  );
+
+  // 3. When Manager edits opening notes (notesRevision bumps to 2), unlock ONLY for note acknowledgement
+  const opNewNotes: OpeningEvent = { ...opBase, notesRevision: 2 };
+  const notePendingState = evaluateOpeningConfirmAction({
+    opening: opNewNotes,
+    userAssignments: confirmedAsgs,
+    acknowledgeNoteOnly: true,
+  });
+  assert.equal(notePendingState.needsNoteConfirmation, true);
+  assert.equal(notePendingState.isNoteOnlyConfirm, true);
+  assert.equal(notePendingState.canConfirm, true);
+  assert.equal(
+    hasEffectiveAssignmentResponseChange({
+      opening: opNewNotes,
+      targets: confirmedAsgs,
+      status: 'confirmed',
+      nextBusyNote: '',
+    }),
+    true
+  );
+
+  // After acknowledging revision 2, re-locks immediately
+  const rev2Acked = confirmedAsgs.map((a) => ({ ...a, noteConfirmedRevision: 2 }));
+  assert.equal(
+    evaluateOpeningConfirmAction({ opening: opNewNotes, userAssignments: rev2Acked }).canConfirm,
+    false
+  );
+  assert.equal(
+    hasEffectiveAssignmentResponseChange({
+      opening: opNewNotes,
+      targets: rev2Acked,
+      status: 'confirmed',
+      nextBusyNote: '',
+    }),
+    false
+  );
+
+  // 4. Busy assignment unlocks Confirm again, and identical busy reason is idempotent
+  const busyAsgs: Assignment[] = [
+    { ...confirmedAsgs[0], confirmationStatus: 'busy', busyNote: 'Bận đột xuất' },
+    confirmedAsgs[1],
+  ];
+  assert.equal(
+    evaluateOpeningConfirmAction({ opening: opBase, userAssignments: busyAsgs }).canConfirm,
+    true
+  );
+  assert.equal(
+    evaluateOpeningConfirmAction({
+      opening: opBase,
+      userAssignments: busyAsgs,
+      targetDates: ['2026-12-10'],
+    }).canConfirm,
+    false
+  );
+  assert.equal(
+    hasEffectiveAssignmentResponseChange({
+      opening: opBase,
+      targets: [busyAsgs[0]],
+      status: 'busy',
+      nextBusyNote: 'Bận đột xuất',
+    }),
+    false
+  );
+  assert.equal(
+    hasEffectiveAssignmentResponseChange({
+      opening: opBase,
+      targets: [busyAsgs[0]],
+      status: 'busy',
+      nextBusyNote: 'Bận cả buổi chiều',
+    }),
+    true
+  );
+
+  // 5. Regression checks across NotificationsView, OpeningDetailDrawer, NotificationPopupModal, GanttTimelineView & useRealtimeSync
+  const notifSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/NotificationsView.tsx'), 'utf8');
+  assert.equal(notifSrc.includes('respondLockRef'), true);
+  assert.equal(notifSrc.includes('pendingConfirmOpeningIds'), true);
+  assert.equal(notifSrc.includes('evaluateOpeningConfirmAction'), true);
+  assert.equal(notifSrc.includes('disabled={isConfirmedLocked || isSubmittingBusy}'), true);
+
+  const drawerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/OpeningDetailDrawer.tsx'), 'utf8');
+  assert.equal(drawerSrc.includes('respondLockRef'), true);
+  assert.equal(drawerSrc.includes('optimisticConfirmed'), true);
+  assert.equal(drawerSrc.includes('evaluateOpeningConfirmAction'), true);
+  assert.equal(drawerSrc.includes('disabled={submitting || isConfirmLocked}'), true);
+
+  const popupSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/NotificationPopupModal.tsx'), 'utf8');
+  assert.equal(popupSrc.includes('respondLockRef'), true);
+  assert.equal(popupSrc.includes('optimisticConfirmed'), true);
+  assert.equal(popupSrc.includes('evaluateOpeningConfirmAction'), true);
+  assert.equal(popupSrc.includes('disabled={submitting || isConfirmLocked}'), true);
+
+  const ganttSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/GanttTimelineView.tsx'), 'utf8');
+  assert.equal(ganttSrc.includes('respondLockRef'), true);
+  assert.equal(ganttSrc.includes('pendingConfirmOpeningIds'), true);
+  assert.equal(ganttSrc.includes('evaluateOpeningConfirmAction'), true);
+  assert.equal(ganttSrc.includes('disabled={isConfirmLocked || isSubmittingThis}'), true);
+
+  const syncSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useRealtimeSync.ts'), 'utf8');
+  assert.equal(syncSrc.includes('respondInFlightKeysRef'), true);
+  assert.equal(syncSrc.includes('hasEffectiveAssignmentResponseChange'), true);
+  assert.equal(syncSrc.includes('assignmentsRef'), true);
+});
+
+

@@ -888,6 +888,7 @@ export function filterScheduleForDisplayAndExport(params: {
   showCancelled: boolean;
   searchQuery: string;
   currentUserId: string;
+  selectedSessions?: WorkSession[];
 }): {
   filteredOpenings: OpeningEvent[];
   exportAssignments: Assignment[];
@@ -903,10 +904,28 @@ export function filterScheduleForDisplayAndExport(params: {
     showCancelled,
     searchQuery,
     currentUserId,
+    selectedSessions = [],
   } = params;
+
+  const activeSessionSet = selectedSessions.length > 0 ? new Set(selectedSessions) : null;
+  const sessionMatches = (session: WorkSession) =>
+    !activeSessionSet || session === 'full_day' || activeSessionSet.has(session);
+
+  const sessionFilteredAssignments = activeSessionSet
+    ? assignments.filter((a) => sessionMatches(a.session))
+    : assignments;
+
+  const sessionOpeningIds = activeSessionSet
+    ? new Set(sessionFilteredAssignments.map((a) => a.openingId))
+    : null;
+
   const q = searchQuery.trim().toLowerCase();
   const myOpeningIds = onlyMySchedule
-    ? new Set(assignments.filter((a) => a.userId === currentUserId).map((a) => a.openingId))
+    ? new Set(
+        sessionFilteredAssignments
+          .filter((a) => a.userId === currentUserId)
+          .map((a) => a.openingId)
+      )
     : null;
 
   const matchedUserIds = q
@@ -938,7 +957,7 @@ export function filterScheduleForDisplayAndExport(params: {
 
   const openingHasMatchedUser = new Set<string>();
   if (matchedUserIds && matchedUserIds.size > 0) {
-    for (const a of assignments) {
+    for (const a of sessionFilteredAssignments) {
       if (matchedUserIds.has(a.userId)) {
         openingHasMatchedUser.add(a.openingId);
       }
@@ -947,6 +966,7 @@ export function filterScheduleForDisplayAndExport(params: {
 
   const filteredOpenings = openings.filter((op) => {
     if (!showCancelled && op.status === 'cancelled') return false;
+    if (sessionOpeningIds && !sessionOpeningIds.has(op.id)) return false;
     if (myOpeningIds && !myOpeningIds.has(op.id)) return false;
     if (!q) return true;
     return Boolean(directMatchOpeningIds?.has(op.id) || openingHasMatchedUser.has(op.id));
@@ -955,14 +975,17 @@ export function filterScheduleForDisplayAndExport(params: {
   const filteredOpeningIdSet = new Set(filteredOpenings.map((o) => o.id));
 
   if (onlyMySchedule) {
-    const exportAssignments = assignments.filter(
+    const exportAssignments = sessionFilteredAssignments.filter(
       (a) => a.userId === currentUserId && filteredOpeningIdSet.has(a.openingId)
     );
+    const exportAssignmentIdSet = new Set(exportAssignments.map((a) => a.id));
     const exportUsers = users.filter((u) => u.id === currentUserId);
     const scopedConflicts = conflicts.filter(
       (c) =>
         c.userId === currentUserId &&
-        (filteredOpeningIdSet.has(c.openingAId) || filteredOpeningIdSet.has(c.openingBId))
+        (filteredOpeningIdSet.has(c.openingAId) || filteredOpeningIdSet.has(c.openingBId)) &&
+        (!activeSessionSet ||
+          (exportAssignmentIdSet.has(c.assignmentAId) && exportAssignmentIdSet.has(c.assignmentBId)))
     );
 
     return {
@@ -974,36 +997,62 @@ export function filterScheduleForDisplayAndExport(params: {
   }
 
   if (!q) {
-    const exportAssignments = assignments.filter((a) => filteredOpeningIdSet.has(a.openingId));
+    const exportAssignments = sessionFilteredAssignments.filter((a) =>
+      filteredOpeningIdSet.has(a.openingId)
+    );
+    const exportAssignmentIdSet = new Set(exportAssignments.map((a) => a.id));
+    const exportUserIdSet = activeSessionSet
+      ? new Set(exportAssignments.map((a) => a.userId))
+      : null;
+    const exportUsers = exportUserIdSet
+      ? users.filter((u) => exportUserIdSet.has(u.id))
+      : users;
     const scopedConflicts = conflicts.filter(
-      (c) => filteredOpeningIdSet.has(c.openingAId) && filteredOpeningIdSet.has(c.openingBId)
+      (c) =>
+        filteredOpeningIdSet.has(c.openingAId) &&
+        filteredOpeningIdSet.has(c.openingBId) &&
+        (!activeSessionSet ||
+          (exportAssignmentIdSet.has(c.assignmentAId) && exportAssignmentIdSet.has(c.assignmentBId)))
     );
     return {
       filteredOpenings,
       exportAssignments,
-      exportUsers: users,
+      exportUsers,
       scopedConflicts,
     };
   }
 
   const assignedOnDirectMatchOpening = new Set<string>();
-  for (const a of assignments) {
+  for (const a of sessionFilteredAssignments) {
     if (filteredOpeningIdSet.has(a.openingId) && directMatchOpeningIds?.has(a.openingId)) {
       assignedOnDirectMatchOpening.add(a.userId);
     }
   }
 
+  const sessionAssignedUserIds = activeSessionSet
+    ? new Set(
+        sessionFilteredAssignments
+          .filter((a) => filteredOpeningIdSet.has(a.openingId))
+          .map((a) => a.userId)
+      )
+    : null;
+
   const exportUsers = users.filter(
-    (u) => Boolean(matchedUserIds?.has(u.id) || assignedOnDirectMatchOpening.has(u.id))
+    (u) =>
+      Boolean(matchedUserIds?.has(u.id) || assignedOnDirectMatchOpening.has(u.id)) &&
+      (!sessionAssignedUserIds || sessionAssignedUserIds.has(u.id))
   );
   const exportUserIdSet = new Set(exportUsers.map((u) => u.id));
-  const exportAssignments = assignments.filter(
+  const exportAssignments = sessionFilteredAssignments.filter(
     (a) => filteredOpeningIdSet.has(a.openingId) && exportUserIdSet.has(a.userId)
   );
+  const exportAssignmentIdSet = new Set(exportAssignments.map((a) => a.id));
   const scopedConflicts = conflicts.filter(
     (c) =>
       exportUserIdSet.has(c.userId) &&
-      (filteredOpeningIdSet.has(c.openingAId) || filteredOpeningIdSet.has(c.openingBId))
+      (filteredOpeningIdSet.has(c.openingAId) || filteredOpeningIdSet.has(c.openingBId)) &&
+      (!activeSessionSet ||
+        (exportAssignmentIdSet.has(c.assignmentAId) && exportAssignmentIdSet.has(c.assignmentBId)))
   );
 
   return {
@@ -1317,20 +1366,74 @@ export function partitionGanttPersonnelRows(params: {
   };
 }
 
+export interface OpeningLocationMissingInfo {
+  missingAddress: boolean;
+  missingCoords: boolean;
+  isMissingLocation: boolean;
+  summaryLabel: string;
+}
+
+export function hasValidOpeningCoords(
+  opening: Pick<OpeningEvent, 'lat' | 'lng'>
+): boolean {
+  return (
+    opening.lat !== null &&
+    opening.lng !== null &&
+    Number.isFinite(opening.lat) &&
+    Number.isFinite(opening.lng)
+  );
+}
+
+export function getOpeningLocationMissingInfo(
+  opening: Pick<OpeningEvent, 'address' | 'lat' | 'lng'>
+): OpeningLocationMissingInfo {
+  const missingAddress = !String(opening.address || '').trim();
+  const missingCoords = !hasValidOpeningCoords(opening);
+  const isMissingLocation = missingAddress || missingCoords;
+  let summaryLabel = '';
+  if (missingAddress && missingCoords) {
+    summaryLabel = 'Chưa có địa chỉ & tọa độ';
+  } else if (missingAddress) {
+    summaryLabel = 'Chưa có địa chỉ';
+  } else if (missingCoords) {
+    summaryLabel = 'Chưa có tọa độ bản đồ';
+  }
+  return {
+    missingAddress,
+    missingCoords,
+    isMissingLocation,
+    summaryLabel,
+  };
+}
+
+export function hasNavigableOpeningLocation(
+  opening: Pick<OpeningEvent, 'address' | 'lat' | 'lng' | 'mapsUrl'>
+): boolean {
+  return (
+    hasValidOpeningCoords(opening) ||
+    Boolean(String(opening.address || '').trim()) ||
+    Boolean(sanitizeSafeHttpUrl(opening.mapsUrl))
+  );
+}
+
 export function getGoogleMapsOpenUrl(opening: Pick<OpeningEvent, 'lat' | 'lng' | 'address' | 'mapsUrl'>): string {
-  if (opening.lat !== null && opening.lng !== null && Number.isFinite(opening.lat) && Number.isFinite(opening.lng)) {
+  if (hasValidOpeningCoords(opening)) {
     return `https://www.google.com/maps/search/?api=1&query=${opening.lat},${opening.lng}`;
   }
   const safeMapsUrl = sanitizeSafeHttpUrl(opening.mapsUrl);
   if (safeMapsUrl) return safeMapsUrl;
-  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(opening.address)}`;
+  const cleanAddress = String(opening.address || '').trim();
+  if (!cleanAddress) return '';
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(cleanAddress)}`;
 }
 
 export function getGoogleMapsDirectionsUrl(opening: Pick<OpeningEvent, 'lat' | 'lng' | 'address'>): string {
-  if (opening.lat !== null && opening.lng !== null) {
+  if (hasValidOpeningCoords(opening)) {
     return `https://www.google.com/maps/dir/?api=1&destination=${opening.lat},${opening.lng}`;
   }
-  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(opening.address)}`;
+  const cleanAddress = String(opening.address || '').trim();
+  if (!cleanAddress) return '';
+  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(cleanAddress)}`;
 }
 
 export interface OpeningSnapshotComparable {
@@ -1646,6 +1749,115 @@ export function resolveAssignmentsToRespond(
   };
 }
 
+export interface OpeningConfirmActionState {
+  targetCount: number;
+  allConfirmed: boolean;
+  hasPending: boolean;
+  hasBusy: boolean;
+  needsNoteConfirmation: boolean;
+  isNoteOnlyConfirm: boolean;
+  canConfirm: boolean;
+}
+
+/**
+ * Computes whether the current user can still submit a confirmation action for an opening
+ * (or a selected subset of dates). Locked once all target slots are `'confirmed'`
+ * and up to date with `opening.notesRevision`, unless a newer note revision needs review
+ * or the user is switching back from `'busy'`.
+ */
+export function evaluateOpeningConfirmAction({
+  opening,
+  userAssignments,
+  targetDates,
+  acknowledgeNoteOnly = false,
+}: {
+  opening: Pick<OpeningEvent, 'status' | 'notesRevision'> | null | undefined;
+  userAssignments: Assignment[];
+  targetDates?: string[] | null;
+  acknowledgeNoteOnly?: boolean;
+}): OpeningConfirmActionState {
+  if (!opening || opening.status !== 'active' || userAssignments.length === 0) {
+    return {
+      targetCount: 0,
+      allConfirmed: false,
+      hasPending: false,
+      hasBusy: false,
+      needsNoteConfirmation: false,
+      isNoteOnlyConfirm: false,
+      canConfirm: false,
+    };
+  }
+
+  const dateSet = targetDates && targetDates.length > 0 ? new Set(targetDates) : null;
+  const targets = userAssignments.filter((a) => {
+    if (dateSet) return dateSet.has(a.workDate);
+    if (acknowledgeNoteOnly) return a.confirmationStatus !== 'busy';
+    return true;
+  });
+
+  if (targets.length === 0) {
+    return {
+      targetCount: 0,
+      allConfirmed: false,
+      hasPending: false,
+      hasBusy: false,
+      needsNoteConfirmation: false,
+      isNoteOnlyConfirm: false,
+      canConfirm: false,
+    };
+  }
+
+  const hasBusy = targets.some((a) => a.confirmationStatus === 'busy');
+  const hasPending = targets.some((a) => a.confirmationStatus === 'pending');
+  const allConfirmed = targets.every((a) => a.confirmationStatus === 'confirmed');
+  const needsNoteConfirmation = isUserPendingOpeningNoteConfirmation(opening, targets);
+  const isNoteOnlyConfirm = Boolean(allConfirmed && needsNoteConfirmation && !dateSet);
+
+  return {
+    targetCount: targets.length,
+    allConfirmed,
+    hasPending,
+    hasBusy,
+    needsNoteConfirmation,
+    isNoteOnlyConfirm,
+    canConfirm: !allConfirmed || needsNoteConfirmation,
+  };
+}
+
+/**
+ * Determines whether responding with `status` / `nextBusyNote` produces an actual state change
+ * on `targets` (used by useRealtimeSync to prevent duplicate Firestore writes and manager notifications).
+ */
+export function hasEffectiveAssignmentResponseChange({
+  opening,
+  targets,
+  status,
+  nextBusyNote,
+}: {
+  opening: Pick<OpeningEvent, 'status' | 'notesRevision'>;
+  targets: Assignment[];
+  status: ConfirmationStatus;
+  nextBusyNote: string;
+}): boolean {
+  if (targets.length === 0) return false;
+  const openingNotesRevision = Number(opening.notesRevision || 0);
+
+  if (status === 'confirmed') {
+    return targets.some((a) => {
+      if (a.confirmationStatus !== 'confirmed') return true;
+      if (openingNotesRevision > 0 && Number(a.noteConfirmedRevision || 0) < openingNotesRevision) {
+        return true;
+      }
+      return false;
+    });
+  }
+
+  const normalizedNextBusy = nextBusyNote.trim().slice(0, 500);
+  return targets.some(
+    (a) => a.confirmationStatus !== 'busy' || (a.busyNote || '') !== normalizedNextBusy
+  );
+}
+
 const SESSION_TIME_BOUNDS: Record<
   WorkSession,
   { startHour: number; startMin: number; endHour: number; endMin: number }
@@ -1800,4 +2012,98 @@ export function collectUpcoming24hPendingReminders(input: {
   };
 }
 
+export interface OpeningOverviewStats {
+  openingsCount: number;
+  upcomingActiveCount: number;
+  assignedStaffCount: number;
+  assignmentSlotsCount: number;
+  confirmedCount: number;
+  pendingCount: number;
+  busyCount: number;
+  confirmationRate: number;
+  dayOffCount: number;
+  dayOffStaffCount: number;
+}
 
+export function computeOpeningOverviewStats(params: {
+  openings: OpeningEvent[];
+  assignments: Assignment[];
+  dayOffs?: StaffDayOff[];
+  startDate: string;
+  endDate: string;
+  referenceYMD: string;
+  scopedDayOffUserIds?: Set<string>;
+}): OpeningOverviewStats {
+  const {
+    openings,
+    assignments,
+    dayOffs = [],
+    startDate,
+    endDate,
+    referenceYMD,
+    scopedDayOffUserIds,
+  } = params;
+
+  const rangeStart = startDate <= endDate ? startDate : endDate;
+  const rangeEnd = startDate <= endDate ? endDate : startDate;
+  const inPeriod = (ymd: string) => Boolean(ymd) && ymd >= rangeStart && ymd <= rangeEnd;
+
+  const activeOpeningIds = new Set<string>();
+  const periodOpeningIds = new Set<string>();
+  let upcomingActiveCount = 0;
+
+  for (const op of openings) {
+    if (op.status !== 'active') continue;
+    activeOpeningIds.add(op.id);
+    if (op.endDate >= referenceYMD) {
+      upcomingActiveCount += 1;
+    }
+    if (op.startDate <= rangeEnd && op.endDate >= rangeStart) {
+      periodOpeningIds.add(op.id);
+    }
+  }
+
+  const assignedUsers = new Set<string>();
+  let assignmentSlotsCount = 0;
+  let confirmedCount = 0;
+  let pendingCount = 0;
+  let busyCount = 0;
+
+  for (const asg of assignments) {
+    if (!activeOpeningIds.has(asg.openingId)) continue;
+    if (!inPeriod(asg.workDate)) continue;
+
+    periodOpeningIds.add(asg.openingId);
+    assignmentSlotsCount += 1;
+    assignedUsers.add(asg.userId);
+
+    if (asg.confirmationStatus === 'confirmed') confirmedCount += 1;
+    else if (asg.confirmationStatus === 'busy') busyCount += 1;
+    else pendingCount += 1;
+  }
+
+  const confirmationRate =
+    assignmentSlotsCount > 0 ? Math.round((confirmedCount / assignmentSlotsCount) * 100) : 0;
+
+  let dayOffCount = 0;
+  const dayOffUsers = new Set<string>();
+  for (const off of dayOffs) {
+    if (!inPeriod(off.workDate)) continue;
+    if (scopedDayOffUserIds && !scopedDayOffUserIds.has(off.userId)) continue;
+    dayOffCount += 1;
+    dayOffUsers.add(off.userId);
+  }
+
+  return {
+    openingsCount: periodOpeningIds.size,
+    upcomingActiveCount,
+    assignedStaffCount: assignedUsers.size,
+    assignmentSlotsCount,
+    confirmedCount,
+    pendingCount,
+    busyCount,
+    confirmationRate,
+    dayOffCount,
+    dayOffStaffCount: dayOffUsers.size,
+  };
+}

@@ -15,6 +15,7 @@ import {
   evaluateStaffSchedulingStatus,
   formatDisplayDate,
   formatYMD,
+  getOpeningLocationMissingInfo,
   isOpeningOverlapExemptRole,
   sessionLabel,
   sessionsOverlap,
@@ -87,7 +88,7 @@ export const OpeningFormDrawer: React.FC<OpeningFormDrawerProps> = ({
   const [selectedDates, setSelectedDates] = useState<string[]>(() => [todayYMD]);
   const [notes, setNotes] = useState('');
   const [picUserId, setPicUserId] = useState('');
-  const [defaultSessions, setDefaultSessions] = useState<WorkSession[]>(['full_day']);
+  const [defaultSessions, setDefaultSessions] = useState<WorkSession[]>(['morning']);
 
   // Map<userId, Record<workDate, WorkSession[]>>
   const [selectedStaffIds, setSelectedStaffIds] = useState<string[]>([]);
@@ -205,7 +206,7 @@ export const OpeningFormDrawer: React.FC<OpeningFormDrawerProps> = ({
       setSelectedDates([todayYMD]);
       setNotes('');
       setPicUserId('');
-      setDefaultSessions(['full_day']);
+      setDefaultSessions(['morning']);
       setSelectedStaffIds([]);
       setPerDaySessions({});
       setExpandedUserId(null);
@@ -347,10 +348,6 @@ export const OpeningFormDrawer: React.FC<OpeningFormDrawerProps> = ({
 
     if (!customerName.trim()) {
       setError('Vui lòng nhập Tên khách hàng.');
-      return;
-    }
-    if (!address.trim()) {
-      setError('Vui lòng nhập Địa điểm cần đến.');
       return;
     }
     const sortedDates = sortUniqueDates(selectedDates);
@@ -509,20 +506,36 @@ export const OpeningFormDrawer: React.FC<OpeningFormDrawerProps> = ({
             </select>
           </div>
 
-          {/* Location Picker */}
-          <LocationPicker
-            address={address}
-            lat={lat}
-            lng={lng}
-            mapsUrl={mapsUrl}
-            apiFetch={apiFetch}
-            onChange={(next) => {
-              if (next.address !== undefined) setAddress(next.address);
-              if (next.lat !== undefined) setLat(next.lat);
-              if (next.lng !== undefined) setLng(next.lng);
-              if (next.mapsUrl !== undefined) setMapsUrl(next.mapsUrl);
-            }}
-          />
+          {/* Location Picker (optional on initial schedule; warn clearly when incomplete) */}
+          <div className="space-y-2.5">
+            {(() => {
+              const locInfo = getOpeningLocationMissingInfo({ address, lat, lng });
+              if (!locInfo.isMissingLocation) return null;
+              return (
+                <div className="flex items-start gap-2 rounded-xl border border-amber-200 dark:border-amber-500/40 bg-amber-50/75 dark:bg-amber-950/35 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="font-semibold">{locInfo.summaryLabel}</strong>
+                    {' — '}Bạn vẫn có thể lưu lịch trước và bổ sung vị trí sau; thẻ lịch trình sẽ hiển thị nhắc nhở.
+                  </span>
+                </div>
+              );
+            })()}
+            <LocationPicker
+              address={address}
+              lat={lat}
+              lng={lng}
+              mapsUrl={mapsUrl}
+              addressRequired={false}
+              apiFetch={apiFetch}
+              onChange={(next) => {
+                if (next.address !== undefined) setAddress(next.address);
+                if (next.lat !== undefined) setLat(next.lat);
+                if (next.lng !== undefined) setLng(next.lng);
+                if (next.mapsUrl !== undefined) setMapsUrl(next.mapsUrl);
+              }}
+            />
+          </div>
 
           {/* Discrete Dates & Multi-Session Default */}
           <div className="p-4 bg-zinc-50 dark:bg-zinc-950/60 border border-zinc-200 dark:border-zinc-800 rounded-xl space-y-3">

@@ -1,9 +1,9 @@
-# Quy chuẩn Tự động Đánh giá & Cập nhật Phiên bản — HCN Khai Trương
+# Quy chuẩn Tự động Đánh giá & Cập nhật Phiên bản — HCN Staff
 
 ## 1. Chuẩn đánh số & Nguồn dữ liệu duy nhất
-- Ứng dụng sử dụng **Semantic Versioning (`MAJOR.MINOR.PATCH`)**, mốc chuẩn hiện tại là **`3.8.3`** (`v3.8.3 Beta`).
+- Ứng dụng sử dụng **Semantic Versioning (`MAJOR.MINOR.PATCH`)**, mốc chuẩn hiện tại là **`3.12.2`** (`v3.12.2 Beta`).
 - **Nguồn dữ liệu duy nhất (Single Source of Truth)**: trường `"version"` trong `package.json`.
-- Khi đóng gói/chạy phát triển (`vite.config.ts`), giá trị này tự động truyền qua `__APP_VERSION__` để hiển thị bên dưới tiêu đề **HCN Khai Trương** và cập nhật gói PWA/Service Worker.
+- Khi đóng gói/chạy phát triển (`vite.config.ts`), giá trị này tự động truyền qua `__APP_VERSION__` để hiển thị bên dưới tiêu đề **HCN Staff** và cập nhật gói PWA/Service Worker.
 
 ## 2. Quy tắc tự động phân loại & tăng số cho mỗi đợt cập nhật
 Trước khi hoàn tất bất kỳ đợt cập nhật mã nguồn nào cho ứng dụng, cần tự đánh giá phạm vi thay đổi bằng quy tắc sau (theo thứ tự ưu tiên từ cao xuống thấp):
@@ -17,13 +17,13 @@ Trước khi hoàn tất bất kỳ đợt cập nhật mã nguồn nào cho ứ
 
 ## 3. Quy trình tự động sau mỗi đợt thay đổi ứng dụng
 1. Chạy `npm run version:check` để xem trước mức tăng SemVer (`major` / `minor` / `patch` / `none`) được script tự động phân tích từ các tệp thay đổi.
-2. Chạy `npm run version:auto` (hoặc `npm run release` để tự build luôn gói PWA) — script sẽ tự động:
+2. Mỗi lần chạy `npm run build`, hook `prebuild` tự động chạy `npm run version:auto` (hoặc chạy thủ công `npm run release`) để:
    - Tính số phiên bản kế tiếp qua `classifyReleaseImpact` và `resolveNextAppVersion`.
-   - Cập nhật `"version"` trong `package.json`, đồng bộ `FALLBACK_APP_VERSION` trong `src/shared/appVersion.ts` và cập nhật snapshot `.version-state.json`.
+   - Cập nhật `"version"` trong `package.json`, đồng bộ `FALLBACK_APP_VERSION` trong `src/shared/appVersion.ts` và cập nhật snapshot `.version-state.json` (an toàn không tăng trùng khi build lại trên cùng mã nguồn).
    - Ghi nhận mốc mới cùng ngày và tóm tắt thay đổi vào mục **4. Lịch sử các mốc lớn** trong `VERSIONING.md`.
-   - Khi truyền `--build` (`npm run release`), Vite tự động nhúng `__APP_VERSION__` mới và xuất lại `dist/version.json` + `dist/sw.js` để PWA di động nhận bản mới tức thì; các tuyến `/api/health` và `/version.json` trên máy chủ đọc trực tiếp từ `package.json`.
+   - Khi build (`npm run build` / `npm run release`), Vite tự động nhúng `__APP_VERSION__` mới và xuất lại `dist/version.json` + `dist/sw.js` để PWA di động nhận bản mới tức thì; các tuyến `/api/health` và `/version.json` trên máy chủ đọc trực tiếp từ `package.json`.
 3. Chạy kiểm tra kiểu dữ liệu (`npm run lint`) và bộ kiểm thử (`npm test`) — bộ kiểm thử đối chiếu động trực tiếp với `package.json`.
-4. Trong phần tổng kết trả lời người dùng, ghi rõ phiên bản trước → phiên bản mới (ví dụ: `v3.2.0 Beta → v3.3.0 Beta`) kèm lý do xếp loại.
+4. Trong phần tổng kết trả lời người dùng, ghi rõ phiên bản trước → phiên bản mới (ví dụ: `v3.8.7 Beta → v3.9.0 Beta`) kèm lý do xếp loại.
 
 ## 4. Lịch sử các mốc lớn
 - **`v1.0.0`**: Khởi tạo MVP (Gantt, Bản đồ, Xuất Excel/PDF).
@@ -69,3 +69,13 @@ Trước khi hoàn tất bất kỳ đợt cập nhật mã nguồn nào cho ứ
 - **`v3.8.1`** (2026-12-03): Bảo trì & tinh chỉnh: cập nhật firebase-blueprint.json, firestore.rules, src/App.tsx, src/components/GanttTimelineView.tsx (+8 tệp).
 - **`v3.8.2`** (2026-12-03): Bảo trì & tinh chỉnh: bổ sung public/assets/aistudio/image_c14fabd1.png; cập nhật firebase-blueprint.json, firestore.rules, src/App.tsx, src/components/GanttTimelineView.tsx (+3 tệp).
 - **`v3.8.3`** (2026-12-04): Bảo trì & tinh chỉnh: bổ sung public/theme-init.js; cập nhật index.html, server.ts, src/hooks/useRealtimeSync.ts, src/server/securityHardening.ts (+2 tệp).
+- **`v3.8.4`** (2026-12-04): Bảo trì & tinh chỉnh: bổ sung public/assets/aistudio/image_26aeefe0.png, public/assets/aistudio/image_460be15f.png, public/assets/aistudio/image_7c919ef8.png (+2 tệp); cập nhật src/lib/firebase.ts, src/server/securityHardening.ts.
+- **`v3.8.5`** (2026-12-04): Cập nhật tối ưu, sửa lỗi và đồng bộ cấu hình PWA.
+- **`v3.8.6`** (2026-12-04): Bảo trì & tinh chỉnh: cập nhật src/App.tsx, src/hooks/useRealtimeSync.ts, src/lib/firebase.ts.
+- **`v3.8.7`** (2026-12-04): Bảo trì & tinh chỉnh: cập nhật firebase-blueprint.json, firestore.rules, server.ts, src/App.tsx (+12 tệp).
+- **`v3.9.0`** (2026-12-08): Phát hành tính năng mới: bổ sung src/components/AccountProfileView.tsx, src/components/FloatingBottomDock.tsx, src/components/PayrollConfigView.tsx (+4 tệp); cập nhật firebase-blueprint.json, firestore.rules, index.html, server.ts (+21 tệp).
+- **`v3.10.0`** (2026-12-08): Phát hành tính năng mới: bổ sung public/assets/aistudio/Screenshot_20261208_143554_Chrome_a492e69a.jpg, src/components/MySalaryView.tsx; cập nhật firebase-blueprint.json, firestore.rules, src/App.tsx, src/components/AdminUsersView.tsx (+10 tệp).
+- **`v3.11.0`** (2026-12-08): [minor] Mặc định Trang chủ cho 6 vai trò, cập nhật Giới thiệu nhanh v2 tự mở lại sau nâng cấp, làm mới Tips và Cẩm nang
+- **`v3.12.0`** (2026-12-09): [minor] Giao diện Web HRM 2 cột, nhóm Khai Trương đầu Tác vụ, Bảng tính lương dự kiến phân tầng 4 cấp và làm mới Hướng dẫn
+- **`v3.12.1`** (2026-12-09): [patch] Thêm bộ chuyển đổi 6 vai trò kiểm thử cho Admin kèm banner cảnh báo và nút Quay về Admin
+- **`v3.12.2`** (2026-12-10): Bảo trì & tinh chỉnh: cập nhật src/App.tsx, src/components/AccountProfileView.tsx, src/components/AdminUsersView.tsx, src/components/ConfigWorkspaceView.tsx (+6 tệp).

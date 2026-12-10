@@ -3,8 +3,8 @@
  * Verifies adversarial payloads against the Eight Pillars in firestore.rules.
  */
 import type { RulesTestEnvironment } from '@firebase/rules-unit-testing';
-import { assertFails } from '@firebase/rules-unit-testing';
-import { doc, getDoc, getDocs, collection, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
+import { doc, getDoc, getDocs, collection, setDoc, updateDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
 
 export async function runDirtyDozenChecks(testEnv: RulesTestEnvironment) {
   // 1. Unverified Email Admin Spoof
@@ -338,22 +338,62 @@ export async function runDirtyDozenChecks(testEnv: RulesTestEnvironment) {
     })
   );
 
-  // 23. Direct Client Audit Log Write Must Fail (Server-Side Only)
-  await assertFails(
-    setDoc(doc(mgrDb, 'auditLogs', 'log_direct_blocked'), {
-      id: 'log_direct_blocked',
+  // 23. Immutable Append-Only Audit Logs: Authorized Create Succeeds; Spoof, Escalation, Update & Delete Must Fail
+  const adminDb = testEnv
+    .authenticatedContext('admin_uid_1', { email: 'giabao.vuphan@gmail.com', email_verified: true })
+    .firestore();
+  await assertSucceeds(
+    setDoc(doc(mgrDb, 'auditLogs', 'log_mgr_append_ok'), {
+      id: 'log_mgr_append_ok',
       actorUid: 'mgr_uid_1',
       actorUserId: 'usr_mgr_1',
       actorName: 'Mgr 1',
+      actorRole: 'chain_manager',
+      module: 'config',
+      actionType: 'user_update',
+      targetType: 'user',
+      targetId: 'u1',
+      targetLabel: 'U1',
+      summary: 'Authorized manager self-attributed append-only log',
+      createdAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    setDoc(doc(mgrDb, 'auditLogs', 'log_forged_actor'), {
+      id: 'log_forged_actor',
+      actorUid: 'admin_uid_1',
+      actorUserId: 'usr_admin_1',
+      actorName: 'Admin',
       actorRole: 'chain_manager',
       actionType: 'user_update',
       targetType: 'user',
       targetId: 'u1',
       targetLabel: 'U1',
-      summary: 'Direct browser audit write must fail',
+      summary: 'Spoofed actorUid must fail',
       createdAt: serverTimestamp(),
     })
   );
+  await assertFails(
+    setDoc(doc(staffDb, 'auditLogs', 'log_staff_priv_denied'), {
+      id: 'log_staff_priv_denied',
+      actorUid: 'staff_uid_1',
+      actorUserId: 'usr_stf_1',
+      actorName: 'Staff 1',
+      actorRole: 'staff',
+      actionType: 'user_delete',
+      targetType: 'user',
+      targetId: 'u1',
+      targetLabel: 'U1',
+      summary: 'Staff writing admin audit action must fail',
+      createdAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    updateDoc(doc(adminDb, 'auditLogs', 'log_mgr_append_ok'), {
+      summary: 'Admin update must still fail (immutable)',
+    })
+  );
+  await assertFails(deleteDoc(doc(adminDb, 'auditLogs', 'log_mgr_append_ok')));
 
   // 24. Shop Manager Cannot Mutate Kiosk Configuration
   const shopMgrDb = testEnv
@@ -430,6 +470,309 @@ export async function runDirtyDozenChecks(testEnv: RulesTestEnvironment) {
     updateDoc(doc(storeMgrNoSchedDb, 'openings', 'op_winmart_td'), {
       picUserId: 'usr_owner_1',
       picName: 'Owner 1',
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 28. Staff Cannot Mutate appConfig/staffCode Sequence Or Pattern
+  await assertFails(
+    setDoc(doc(staffDb, 'appConfig', 'staffCode'), {
+      id: 'staffCode',
+      enabled: true,
+      prefix: 'HACK',
+      separator: '-',
+      padLength: 4,
+      nextSequence: 99,
+      updatedAt: serverTimestamp(),
+      updatedByUid: 'staff_uid_1',
+    })
+  );
+
+  // 29. Admin Can Configure appConfig/staffCode & StaffCreatorManager Can Read It
+  await assertSucceeds(
+    setDoc(doc(adminDb, 'appConfig', 'staffCode'), {
+      id: 'staffCode',
+      enabled: true,
+      prefix: 'NV',
+      separator: '-',
+      padLength: 4,
+      nextSequence: 10,
+      updatedAt: serverTimestamp(),
+      updatedByUid: 'admin_uid_1',
+    })
+  );
+  await assertSucceeds(getDoc(doc(staffDb, 'appConfig', 'staffCode')));
+
+  // 30. Staff Creates Attendance Adjustment Request & Cannot Self-Approve
+  await assertSucceeds(
+    setDoc(doc(staffDb, 'attendanceAdjustmentRequests', 'adj_test_1'), {
+      id: 'adj_test_1',
+      requestType: 'unscheduled_shift',
+      userId: 'usr_stf_1',
+      userUid: 'staff_uid_1',
+      userName: 'Nhân viên 1',
+      userCode: 'NV-0001',
+      storeId: 'str_1',
+      kioskId: 'ksk_1',
+      shiftId: '',
+      workDate: '2026-12-05',
+      shiftName: 'Ca tăng cường',
+      adjustmentTarget: 'both',
+      proposedCheckInTime: '08:00',
+      proposedCheckOutTime: '12:00',
+      reason: 'Hỗ trợ quầy giờ cao điểm sáng',
+      status: 'pending',
+      reviewedByUserId: '',
+      reviewedByUid: '',
+      reviewedByName: '',
+      reviewedAt: null,
+      reviewNote: '',
+      appliedShiftId: '',
+      appliedAttendanceId: '',
+      managerUids: ['admin_uid_1', 'store_mgr_uid_1'],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    updateDoc(doc(staffDb, 'attendanceAdjustmentRequests', 'adj_test_1'), {
+      status: 'approved',
+      reviewedByUserId: 'usr_stf_1',
+      reviewedByUid: 'staff_uid_1',
+      reviewedByName: 'Nhân viên 1',
+      reviewedAt: serverTimestamp(),
+      reviewNote: 'Tự duyệt',
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 31. Salary Advance: Amount Below Minimum Fails, Anti-Self-Approval & 2-Level Approval Enforced
+  await assertFails(
+    setDoc(doc(staffDb, 'salaryAdvanceRequests', 'sal_invalid_amt'), {
+      id: 'sal_invalid_amt',
+      userId: 'usr_stf_1',
+      userUid: 'staff_uid_1',
+      userName: 'Nhân viên 1',
+      userCode: 'NV-0001',
+      storeId: 'str_1',
+      kioskId: '',
+      amount: 1000,
+      targetMonth: '2026-12',
+      neededDate: '2026-12-10',
+      reason: 'Số tiền dưới mức tối thiểu',
+      status: 'pending',
+      managerReviewedByUserId: '',
+      managerReviewedByUid: '',
+      managerReviewedByName: '',
+      managerReviewedAt: null,
+      managerReviewNote: '',
+      reviewedByUserId: '',
+      reviewedByUid: '',
+      reviewedByName: '',
+      reviewedAt: null,
+      reviewNote: '',
+      disbursedByUserId: '',
+      disbursedByUid: '',
+      disbursedByName: '',
+      disbursedAt: null,
+      disbursementNote: '',
+      managerUids: ['admin_uid_1', 'store_mgr_uid_1'],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    setDoc(doc(staffDb, 'salaryAdvanceRequests', 'sal_test_1'), {
+      id: 'sal_test_1',
+      userId: 'usr_stf_1',
+      userUid: 'staff_uid_1',
+      userName: 'Nhân viên 1',
+      userCode: 'NV-0001',
+      storeId: 'str_1',
+      kioskId: 'ksk_1',
+      amount: 1500000,
+      targetMonth: '2026-12',
+      neededDate: '2026-12-10',
+      reason: 'Ứng lương giữa tháng chi phí gia đình',
+      status: 'pending',
+      managerReviewedByUserId: '',
+      managerReviewedByUid: '',
+      managerReviewedByName: '',
+      managerReviewedAt: null,
+      managerReviewNote: '',
+      reviewedByUserId: '',
+      reviewedByUid: '',
+      reviewedByName: '',
+      reviewedAt: null,
+      reviewNote: '',
+      disbursedByUserId: '',
+      disbursedByUid: '',
+      disbursedByName: '',
+      disbursedAt: null,
+      disbursementNote: '',
+      managerUids: ['admin_uid_1', 'store_mgr_uid_1'],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Store Manager cannot self-approve their own salary advance
+  await assertSucceeds(
+    setDoc(doc(storeMgrDb, 'salaryAdvanceRequests', 'sal_mgr_self'), {
+      id: 'sal_mgr_self',
+      userId: 'usr_store_mgr_1',
+      userUid: 'store_mgr_uid_1',
+      userName: 'Store Mgr 1',
+      userCode: 'NV-0002',
+      storeId: 'str_1',
+      kioskId: 'ksk_1',
+      amount: 2000000,
+      targetMonth: '2026-12',
+      neededDate: '2026-12-10',
+      reason: 'Ứng lương cá nhân quản lý',
+      status: 'pending',
+      managerReviewedByUserId: '',
+      managerReviewedByUid: '',
+      managerReviewedByName: '',
+      managerReviewedAt: null,
+      managerReviewNote: '',
+      reviewedByUserId: '',
+      reviewedByUid: '',
+      reviewedByName: '',
+      reviewedAt: null,
+      reviewNote: '',
+      disbursedByUserId: '',
+      disbursedByUid: '',
+      disbursedByName: '',
+      disbursedAt: null,
+      disbursementNote: '',
+      managerUids: ['admin_uid_1', 'store_mgr_uid_1'],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    updateDoc(doc(storeMgrDb, 'salaryAdvanceRequests', 'sal_mgr_self'), {
+      status: 'manager_approved',
+      managerReviewedByUserId: 'usr_store_mgr_1',
+      managerReviewedByUid: 'store_mgr_uid_1',
+      managerReviewedByName: 'Store Mgr 1',
+      managerReviewedAt: serverTimestamp(),
+      managerReviewNote: 'Tự duyệt',
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Store Manager CANNOT skip Stage 2 directly to 'approved'
+  await assertFails(
+    updateDoc(doc(storeMgrDb, 'salaryAdvanceRequests', 'sal_test_1'), {
+      status: 'approved',
+      reviewedByUserId: 'usr_store_mgr_1',
+      reviewedByUid: 'store_mgr_uid_1',
+      reviewedByName: 'Store Mgr 1',
+      reviewedAt: serverTimestamp(),
+      reviewNote: 'Bỏ qua cấp Owner',
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Scoped Store Manager CAN Stage-1 approve ('manager_approved') staff salary advance in their store
+  await assertSucceeds(
+    updateDoc(doc(storeMgrDb, 'salaryAdvanceRequests', 'sal_test_1'), {
+      status: 'manager_approved',
+      managerReviewedByUserId: 'usr_store_mgr_1',
+      managerReviewedByUid: 'store_mgr_uid_1',
+      managerReviewedByName: 'Store Mgr 1',
+      managerReviewedAt: serverTimestamp(),
+      managerReviewNote: 'QL xác nhận hợp lệ, chuyển Owner duyệt cuối',
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Owner final-approves Stage 2 ('manager_approved' -> 'approved') and marks disbursed
+  const ownerDb = testEnv
+    .authenticatedContext('owner_uid_1', { email: 'owner1@example.com', email_verified: true })
+    .firestore();
+  await assertSucceeds(
+    updateDoc(doc(ownerDb, 'salaryAdvanceRequests', 'sal_test_1'), {
+      status: 'approved',
+      reviewedByUserId: 'usr_owner_1',
+      reviewedByUid: 'owner_uid_1',
+      reviewedByName: 'Owner 1',
+      reviewedAt: serverTimestamp(),
+      reviewNote: 'Owner chốt duyệt ứng 1.500.000 đ',
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    updateDoc(doc(ownerDb, 'salaryAdvanceRequests', 'sal_test_1'), {
+      status: 'disbursed',
+      disbursedByUserId: 'usr_owner_1',
+      disbursedByUid: 'owner_uid_1',
+      disbursedByName: 'Owner 1',
+      disbursedAt: serverTimestamp(),
+      disbursementNote: 'Đã chuyển khoản',
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Staff cannot write payroll configuration documents
+  await assertFails(
+    setDoc(doc(staffDb, 'payrollStandardDays', 'global_2026'), {
+      id: 'global_2026',
+      scopeKey: 'global',
+      year: 2026,
+      months: { '12': 27 },
+      updatedByUserId: 'usr_stf_1',
+      updatedByUid: 'staff_uid_1',
+      updatedByName: 'Staff 1',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Scoped Store Manager CAN configure monthly allowance in their store, Staff CANNOT
+  await assertFails(
+    setDoc(doc(staffDb, 'payrollEntries', 'pay_staff_forged'), {
+      id: 'pay_staff_forged',
+      kind: 'bonus',
+      userId: 'usr_stf_1',
+      userName: 'Staff 1',
+      userCode: 'NV-0001',
+      storeId: 'str_1',
+      title: 'Tự thêm thưởng',
+      amount: 5000000,
+      recurrence: 'monthly_adhoc',
+      targetMonth: '2026-12',
+      isActive: true,
+      note: '',
+      createdByUserId: 'usr_stf_1',
+      createdByUid: 'staff_uid_1',
+      createdByName: 'Staff 1',
+      managerUids: ['store_mgr_uid_1'],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    setDoc(doc(storeMgrDb, 'payrollEntries', 'pay_mgr_valid_1'), {
+      id: 'pay_mgr_valid_1',
+      kind: 'allowance',
+      userId: 'usr_stf_1',
+      userName: 'Staff 1',
+      userCode: 'NV-0001',
+      storeId: 'str_1',
+      title: 'Phụ cấp xăng xe',
+      amount: 300000,
+      recurrence: 'monthly_fixed',
+      targetMonth: '2026-12',
+      isActive: true,
+      note: 'Định mức hàng tháng',
+      createdByUserId: 'usr_store_mgr_1',
+      createdByUid: 'store_mgr_uid_1',
+      createdByName: 'Store Mgr 1',
+      managerUids: ['store_mgr_uid_1'],
+      createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     })
   );

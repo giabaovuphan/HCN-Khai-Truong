@@ -215,7 +215,7 @@ sw.addEventListener('push', (event) => {
     } catch {
       try {
         payload = {
-          title: 'HCN Khai Trương',
+          title: 'HCN Staff',
           body: event.data.text(),
         };
       } catch {
@@ -235,8 +235,8 @@ sw.addEventListener('push', (event) => {
     return fallback;
   };
 
-  const title = payload.title || 'HCN Khai Trương';
-  const body = payload.body || 'Bạn có cập nhật mới về lịch khai trương.';
+  const title = payload.title || 'HCN Staff';
+  const body = payload.body || 'Bạn có cập nhật mới từ HCN Staff.';
   const iconUrl = resolveSameOriginAsset(payload.icon, defaultIconUrl);
   const badgeUrl = resolveSameOriginAsset(payload.badge, defaultBadgeUrl);
   const tag =

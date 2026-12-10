@@ -383,7 +383,9 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
               {filteredUsers.length === 0 ? (
                 <div className="p-4 text-center text-xs text-zinc-500 dark:text-zinc-400 space-y-2">
                   <div>
-                    {scopedUsers.length === 0 && selectedKiosk?.storeId && !includeOtherStoreStaff
+                    {activeUsers.length === 0
+                      ? 'Không có nhân viên nào thuộc quyền quản lý trực tiếp của bạn.'
+                      : scopedUsers.length === 0 && selectedKiosk?.storeId && !includeOtherStoreStaff
                       ? 'Chưa có nhân sự nào được gắn vào Cửa hàng của quầy này.'
                       : 'Không tìm thấy nhân sự phù hợp.'}
                   </div>

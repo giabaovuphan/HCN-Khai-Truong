@@ -1,11 +1,15 @@
 import type {
   Assignment,
+  AttendanceAdjustmentRequestType,
+  AttendanceAdjustmentStatus,
+  AttendanceAdjustmentTarget,
   KioskAttendance,
   KioskFeedbackCategory,
   KioskFeedbackPriority,
   KioskFeedbackStatus,
   KioskShift,
   OpeningEvent,
+  SalaryAdvanceStatus,
   StaffDayOff,
   TakeawayKiosk,
   TakeawayShiftTemplate,
@@ -489,3 +493,88 @@ export const DEFAULT_TAKEAWAY_SHIFT_TEMPLATES: TakeawayShiftTemplate[] = [
     lateGraceMinutes: 10,
   },
 ];
+
+export function formatCurrencyVND(amount: number): string {
+  if (!Number.isFinite(amount)) return '0 đ';
+  return `${Math.round(amount).toLocaleString('vi-VN')} đ`;
+}
+
+export function formatDurationFromHHmm(startHHmm: string, endHHmm: string): string {
+  const s = String(startHHmm || '').trim();
+  const e = String(endHHmm || '').trim();
+  if (!s || !e || !/^\d{2}:\d{2}$/.test(s) || !/^\d{2}:\d{2}$/.test(e)) return '—';
+  const startMins = parseTimeToMinutes(s);
+  let endMins = parseTimeToMinutes(e);
+  if (endMins <= startMins) {
+    endMins += 24 * 60;
+  }
+  const diff = endMins - startMins;
+  const hours = Math.floor(diff / 60);
+  const mins = diff % 60;
+  if (hours === 0) return `${mins} phút`;
+  return mins > 0 ? `${hours}g ${mins}p` : `${hours} giờ`;
+}
+
+export function buildLocalDateTimestamp(
+  workDate: string,
+  hhmm: string,
+  options?: { startHHmm?: string }
+): Date {
+  const [y, m, d] = workDate.split('-').map(Number);
+  const [hh, mm] = hhmm.split(':').map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1, hh || 0, mm || 0, 0, 0);
+  if (
+    options?.startHHmm &&
+    /^\d{2}:\d{2}$/.test(options.startHHmm) &&
+    parseTimeToMinutes(hhmm) <= parseTimeToMinutes(options.startHHmm)
+  ) {
+    dt.setDate(dt.getDate() + 1);
+  }
+  return dt;
+}
+
+export function attendanceAdjustmentStatusLabel(status: AttendanceAdjustmentStatus): string {
+  switch (status) {
+    case 'approved':
+      return 'Đã duyệt';
+    case 'rejected':
+      return 'Từ chối';
+    case 'cancelled':
+      return 'Đã hủy';
+    default:
+      return 'Chờ duyệt';
+  }
+}
+
+export function attendanceAdjustmentTargetLabel(target: AttendanceAdjustmentTarget): string {
+  switch (target) {
+    case 'check_in':
+      return 'Thiếu giờ vào (Check-in)';
+    case 'check_out':
+      return 'Thiếu giờ ra (Check-out)';
+    default:
+      return 'Cả vào & ra';
+  }
+}
+
+export function attendanceAdjustmentTypeLabel(type: AttendanceAdjustmentRequestType): string {
+  return type === 'unscheduled_shift' ? 'Ca làm phát sinh' : 'Ca đã xếp lịch';
+}
+
+export function salaryAdvanceStatusLabel(status: SalaryAdvanceStatus): string {
+  switch (status) {
+    case 'manager_approved':
+      return 'QL đã duyệt · Chờ Owner/Admin';
+    case 'approved':
+      return 'Đã duyệt';
+    case 'rejected':
+      return 'Từ chối';
+    case 'disbursed':
+      return 'Đã chi';
+    case 'cancelled':
+      return 'Đã hủy';
+    default:
+      return 'Chờ duyệt';
+  }
+}
+

@@ -91,13 +91,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
           <div className="min-w-0">
             <div className="inline-flex flex-col items-end">
               <h1 className="text-xl font-bold tracking-tight text-white dark:text-zinc-100 leading-tight whitespace-nowrap">
-                HCN Khai Trương
+                HCN Staff
               </h1>
               <span className="text-[10px] font-mono font-normal text-zinc-400/85 tabular-nums leading-none mt-0.5 select-none whitespace-nowrap">
                 {APP_VERSION_DISPLAY_TAG}
               </span>
             </div>
-            <p className="text-xs text-zinc-400 mt-1">Điều phối nhân sự khai trương theo thời gian thực</p>
+            <p className="text-xs text-zinc-400 mt-1">Quản lý nhân sự, chấm công &amp; điều phối lịch trình thời gian thực</p>
           </div>
         </div>
 

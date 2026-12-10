@@ -5,12 +5,16 @@ import {
   CheckCircle2,
   Database,
   Download,
+  Hash,
   Link2,
   Lock,
   Mail,
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
   Trash2,
   Unlock,
   Upload,
@@ -24,6 +28,11 @@ import type {
   BackupPayload,
   JoinRequestItem,
   OpeningEvent,
+  StaffCodeConfig,
+  StaffCodeConfigInput,
+  StaffCodeSeparator,
+  StaffSortOption,
+  StaffStatusFilter,
   TakeawayKiosk,
   TakeawayStore,
   TakeawayStorePayloadInput,
@@ -47,7 +56,15 @@ import {
   canEditSchedulePermissionRole,
   canManagerManageStaff,
   canSelectMultipleStoresRole,
+  computeNextAvailableStaffCode,
+  DEFAULT_STAFF_CODE_CONFIG,
   defaultCanScheduleOpeningsForRole,
+  formatStaffCode,
+  getRoleHierarchyRank,
+  isDuplicateStaffCode,
+  normalizeStaffCodeInput,
+  normalizeStaffCodePrefix,
+  normalizeStaffCodeSeparator,
   normalizeUserRole,
   resolveAllowedWorkspaces,
   resolveCanGoOpening,
@@ -57,6 +74,7 @@ import {
   resolveEffectiveUserStoreIds,
   unitTypeLabel,
 } from '../lib/firestoreValidation';
+import { filterAndSortUsers } from '../lib/firestoreSyncMappers';
 import { ClearableInput } from './ClearableFields';
 import { StoreConfigModal } from './StoreConfigModal';
 
@@ -296,11 +314,15 @@ interface AdminUsersViewProps {
   stores?: TakeawayStore[];
   kiosks?: TakeawayKiosk[];
   joinRequests: JoinRequestItem[];
+  staffCodeConfig?: StaffCodeConfig;
   configSectionMode?: 'all' | 'users' | 'approvals' | 'system';
   hideHeader?: boolean;
   showStoreConfigButton?: boolean;
-  onGoToSection?: (section: 'users' | 'units' | 'approvals' | 'system' | 'preferences') => void;
+  onGoToSection?: (section: 'users' | 'units' | 'approvals' | 'system') => void;
+  onUpdateStaffCodeConfig?: (input: Partial<StaffCodeConfigInput>) => Promise<void>;
+  onBackfillStaffCodes?: () => Promise<number>;
   onCreateUser: (data: {
+    staffCode?: string;
     internalName: string;
     username: string;
     role: UserRole;
@@ -314,10 +336,12 @@ interface AdminUsersViewProps {
     storeId?: string;
     department: string;
     linkedEmail?: string;
+    directManagerId?: string;
   }) => Promise<void>;
   onUpdateUser: (
     id: string,
     data: Partial<{
+      staffCode: string;
       internalName: string;
       username: string;
       role: UserRole;
@@ -332,6 +356,7 @@ interface AdminUsersViewProps {
       department: string;
       isActive: boolean;
       linkedEmail: string;
+      directManagerId: string;
     }>
   ) => Promise<void>;
   onLinkGoogleAccount: (
@@ -349,6 +374,7 @@ interface AdminUsersViewProps {
   onApproveAndCreateUser: (data: {
     uid: string;
     email: string;
+    staffCode?: string;
     internalName: string;
     username: string;
     role: UserRole;
@@ -381,10 +407,13 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   stores = [],
   kiosks = [],
   joinRequests,
+  staffCodeConfig,
   configSectionMode = 'all',
   hideHeader = false,
   showStoreConfigButton = true,
   onGoToSection,
+  onUpdateStaffCodeConfig,
+  onBackfillStaffCodes,
   onCreateUser,
   onUpdateUser,
   onLinkGoogleAccount,
@@ -410,11 +439,30 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   const canEditSchedulePerm = canEditSchedulePermissionRole(actorRole);
   const canLockUnlockStaff = isAdmin || isChainMgr || isStoreMgr || isShopMgr;
   const canEditBasicInfo = isAdmin || isChainMgr || isStoreMgr || isShopMgr;
+  const effectiveCodeConfig = staffCodeConfig || DEFAULT_STAFF_CODE_CONFIG;
 
   const [storeConfigOpen, setStoreConfigOpen] = useState(false);
 
+  // Staff directory filter & sort state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [roleFilter, setRoleFilter] = useState<UserRole | 'all'>('all');
+  const [storeFilter, setStoreFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<StaffStatusFilter>('all');
+  const [sortBy, setSortBy] = useState<StaffSortOption>('default');
+
+  // Staff code config modal state (Admin only)
+  const [staffCodeModalOpen, setStaffCodeModalOpen] = useState(false);
+  const [cfgEnabled, setCfgEnabled] = useState(effectiveCodeConfig.enabled);
+  const [cfgPrefix, setCfgPrefix] = useState(effectiveCodeConfig.prefix);
+  const [cfgSeparator, setCfgSeparator] = useState<StaffCodeSeparator>(effectiveCodeConfig.separator);
+  const [cfgPadLength, setCfgPadLength] = useState(effectiveCodeConfig.padLength);
+  const [cfgNextSequence, setCfgNextSequence] = useState(effectiveCodeConfig.nextSequence);
+  const [cfgError, setCfgError] = useState<string | null>(null);
+  const [cfgNotice, setCfgNotice] = useState<string | null>(null);
+
   // Create form state
   const [showCreate, setShowCreate] = useState(false);
+  const [staffCode, setStaffCode] = useState('');
   const [internalName, setInternalName] = useState('');
   const [username, setUsername] = useState('');
   const [role, setRole] = useState<UserRole>('staff');
@@ -434,9 +482,11 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   );
   const [phone, setPhone] = useState('');
   const [linkedEmail, setLinkedEmail] = useState('');
+  const [directManagerId, setDirectManagerId] = useState('');
 
   // Edit modal state
   const [editModalUser, setEditModalUser] = useState<UserProfile | null>(null);
+  const [editStaffCode, setEditStaffCode] = useState('');
   const [editInternalName, setEditInternalName] = useState('');
   const [editUsername, setEditUsername] = useState('');
   const [editRole, setEditRole] = useState<UserRole>('staff');
@@ -449,6 +499,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   const [editDepartment, setEditDepartment] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [editLinkedEmail, setEditLinkedEmail] = useState('');
+  const [editDirectManagerId, setEditDirectManagerId] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
   const [modalDeleteConfirm, setModalDeleteConfirm] = useState(false);
 
@@ -462,7 +513,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
   const [selectedStoresForReq, setSelectedStoresForReq] = useState<Record<string, string[]>>({});
   const [createModeForReq, setCreateModeForReq] = useState<Record<string, boolean>>({});
   const [newUserFormForReq, setNewUserFormForReq] = useState<
-    Record<string, { internalName: string; username: string; storeId: string; department: string; phone: string }>
+    Record<string, { staffCode?: string; internalName: string; username: string; storeId: string; department: string; phone: string }>
   >({});
 
   const [deactivateTarget, setDeactivateTarget] = useState<{
@@ -515,6 +566,65 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
     () => users.filter((x) => normalizeUserRole(x.role) === 'admin' && x.isActive).length,
     [users]
   );
+
+  const filteredUsers = useMemo(
+    () =>
+      filterAndSortUsers(visibleUsers, {
+        search: searchQuery,
+        roleFilter,
+        storeFilter,
+        statusFilter,
+        sortBy,
+      }),
+    [visibleUsers, searchQuery, roleFilter, storeFilter, statusFilter, sortBy]
+  );
+
+  const hasActiveDirectoryFilters = Boolean(
+    searchQuery.trim() ||
+      roleFilter !== 'all' ||
+      storeFilter !== 'all' ||
+      statusFilter !== 'all' ||
+      sortBy !== 'default'
+  );
+
+  function resetDirectoryFilters() {
+    setSearchQuery('');
+    setRoleFilter('all');
+    setStoreFilter('all');
+    setStatusFilter('all');
+    setSortBy('default');
+  }
+
+  const missingStaffCodeCount = useMemo(
+    () => users.filter((u) => !String(u.staffCode || '').trim()).length,
+    [users]
+  );
+
+  const createCodeDuplicate = useMemo(
+    () => Boolean(staffCode.trim() && isDuplicateStaffCode(staffCode.trim(), users)),
+    [staffCode, users]
+  );
+
+  const editCodeDuplicate = useMemo(
+    () =>
+      Boolean(
+        editModalUser &&
+          editStaffCode.trim() &&
+          isDuplicateStaffCode(editStaffCode.trim(), users, editModalUser.id)
+      ),
+    [editModalUser, editStaffCode, users]
+  );
+
+  function openStaffCodeConfigModal() {
+    setCfgEnabled(effectiveCodeConfig.enabled);
+    setCfgPrefix(effectiveCodeConfig.prefix);
+    setCfgSeparator(effectiveCodeConfig.separator);
+    setCfgPadLength(effectiveCodeConfig.padLength);
+    setCfgNextSequence(effectiveCodeConfig.nextSequence);
+    setCfgError(null);
+    setCfgNotice(null);
+    setStaffCodeModalOpen(true);
+  }
 
   function getDisplayStoreOrDept(u: UserProfile): string {
     const effectiveIds = resolveEffectiveUserStoreIds(u);
@@ -613,6 +723,15 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
 
   function openCreateForm() {
     setError(null);
+    if (effectiveCodeConfig.enabled) {
+      try {
+        setStaffCode(computeNextAvailableStaffCode(effectiveCodeConfig, users).code);
+      } catch {
+        setStaffCode('');
+      }
+    } else {
+      setStaffCode('');
+    }
     setInternalName('');
     setUsername('');
     setRole('staff');
@@ -636,6 +755,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
     }
     setPhone('');
     setLinkedEmail('');
+    setDirectManagerId('');
     setShowCreate(true);
   }
 
@@ -648,6 +768,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
         ? effectiveStores.filter((sid) => assignableStoresForActor.some((st) => st.id === sid))
         : effectiveStores;
     setEditModalUser(u);
+    setEditStaffCode(u.staffCode || '');
     setEditInternalName(u.internalName);
     setEditUsername(u.username);
     setEditRole(normalized);
@@ -660,6 +781,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
     setEditDepartment(u.department || '');
     setEditPhone(u.phone || '');
     setEditLinkedEmail(u.linkedEmail || '');
+    setEditDirectManagerId(u.directManagerId || '');
     setEditError(null);
     setModalDeleteConfirm(false);
     setError(null);
@@ -671,17 +793,20 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
     setEditError(null);
     setBusyKey(`edit:${editModalUser.id}`);
     try {
+      const normalizedEditCode = normalizeStaffCodeInput(editStaffCode);
       const scopedPrimaryStoreId = editAssignedStoreIds[0] || '';
       const matchedScopedStore = scopedPrimaryStoreId ? storeMap.get(scopedPrimaryStoreId) : undefined;
 
       if (isChainMgr && !isAdmin) {
         await onUpdateUser(editModalUser.id, {
+          staffCode: normalizedEditCode,
           internalName: editInternalName.trim(),
           username: editUsername.trim().toLowerCase(),
           assignedStoreIds: editAssignedStoreIds,
           storeId: scopedPrimaryStoreId,
           department: matchedScopedStore ? matchedScopedStore.name : editDepartment.trim(),
           canGoOpening: editCanGoOpening,
+          directManagerId: editDirectManagerId,
         });
         setEditModalUser(null);
         return;
@@ -693,6 +818,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
         const primaryId = effectiveSelected[0] || editStoreId || '';
         const matched = primaryId ? storeMap.get(primaryId) : undefined;
         await onUpdateUser(editModalUser.id, {
+          staffCode: normalizedEditCode,
           internalName: editInternalName.trim(),
           username: editUsername.trim().toLowerCase(),
           assignedStoreIds: effectiveSelected,
@@ -719,6 +845,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
         : [];
 
       const payload: Parameters<typeof onUpdateUser>[1] = {
+        staffCode: normalizedEditCode,
         internalName: editInternalName.trim(),
         username: editUsername.trim().toLowerCase(),
         canGoOpening: editCanGoOpening,
@@ -735,6 +862,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
         payload.canScheduleOpenings = editCanScheduleOpenings;
         payload.assignedStoreIds = nextAssignedStores;
         payload.assignedKioskIds = nextAssignedKiosks;
+        payload.directManagerId = editDirectManagerId;
       } else if (canSelectMultipleStoresRole(normalizeUserRole(editModalUser.role))) {
         payload.assignedStoreIds = nextAssignedStores;
         payload.assignedKioskIds = nextAssignedKiosks;
@@ -783,7 +911,10 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
         ? 'takeaway'
         : 'opening';
 
+      const normalizedCreateCode = normalizeStaffCodeInput(staffCode);
+
       await onCreateUser({
+        staffCode: normalizedCreateCode,
         internalName,
         username,
         role: effectiveRole,
@@ -797,6 +928,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
         storeId: primaryStoreId,
         department: matchedStore ? matchedStore.name : department,
         linkedEmail: isAdmin ? linkedEmail.trim().toLowerCase() : '',
+        directManagerId: isAdmin || isChainMgr ? directManagerId : undefined,
       });
       setShowCreate(false);
     } catch (err) {
@@ -867,6 +999,22 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {isAdmin && onUpdateStaffCodeConfig && (
+              <button
+                type="button"
+                onClick={openStaffCodeConfigModal}
+                className="min-h-[44px] sm:min-h-0 sm:h-9 px-3 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 text-xs font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Hash className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
+                <span>Cấu hình mã nhân sự</span>
+                {missingStaffCodeCount > 0 && (
+                  <span className="text-[11px] font-mono tabular-nums font-semibold text-orange-600 dark:text-orange-400">
+                    ({missingStaffCodeCount})
+                  </span>
+                )}
+              </button>
+            )}
+
             {showStoreConfigButton && canConfigureStores && onCreateStore && (
               <button
                 type="button"
@@ -1116,7 +1264,11 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
               const assignedStoresReq =
                 selectedStoresForReq[req.uid] ??
                 (!isCreateNew && matchedProfile ? resolveEffectiveUserStoreIds(matchedProfile) : []);
+              const defaultReqCode = effectiveCodeConfig.enabled
+                ? computeNextAvailableStaffCode(effectiveCodeConfig, users).code
+                : '';
               const newForm = newUserFormForReq[req.uid] || {
+                staffCode: defaultReqCode,
                 internalName: req.displayName || req.email.split('@')[0],
                 username: slugifyUsername(req.displayName || req.email.split('@')[0]),
                 storeId: '',
@@ -1371,7 +1523,29 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2">
+                        <ClearableInput
+                          type="text"
+                          value={newForm.staffCode ?? ''}
+                          onChange={(e) =>
+                            setNewUserFormForReq((prev) => ({
+                              ...prev,
+                              [req.uid]: {
+                                ...newForm,
+                                staffCode: e.target.value.toUpperCase(),
+                              },
+                            }))
+                          }
+                          onClear={() =>
+                            setNewUserFormForReq((prev) => ({
+                              ...prev,
+                              [req.uid]: { ...newForm, staffCode: '' },
+                            }))
+                          }
+                          clearButtonLabel="Xóa mã nhân viên"
+                          placeholder={defaultReqCode || 'Mã NV (tự sinh)'}
+                          className="w-full h-9 px-2.5 text-xs font-mono uppercase tabular-nums bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                        />
                         <ClearableInput
                           type="text"
                           value={newForm.internalName}
@@ -1606,6 +1780,9 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                                 await onApproveAndCreateUser({
                                   uid: req.uid,
                                   email: req.email,
+                                  staffCode: newForm.staffCode
+                                    ? normalizeStaffCodeInput(newForm.staffCode)
+                                    : undefined,
                                   internalName: newForm.internalName,
                                   username: newForm.username,
                                   role: assignedRole,
@@ -1673,6 +1850,51 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  Mã nhân viên{' '}
+                  {effectiveCodeConfig.enabled && (
+                    <span className="font-normal text-zinc-400 dark:text-zinc-500">(tự sinh)</span>
+                  )}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      setStaffCode(computeNextAvailableStaffCode(effectiveCodeConfig, users).code);
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className="text-[11px] font-medium text-orange-600 dark:text-orange-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Tự sinh mã</span>
+                </button>
+              </div>
+              <ClearableInput
+                type="text"
+                value={staffCode}
+                onChange={(e) => setStaffCode(e.target.value.toUpperCase())}
+                onClear={() => setStaffCode('')}
+                clearButtonLabel="Xóa mã nhân viên"
+                placeholder={
+                  effectiveCodeConfig.enabled ? 'Để trống sẽ tự sinh theo cấu hình' : 'VD: NV-0001'
+                }
+                className={`w-full h-10 px-3 text-sm font-mono uppercase tabular-nums bg-white dark:bg-zinc-950 border rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none ${
+                  createCodeDuplicate
+                    ? 'border-red-500 focus:border-red-600'
+                    : 'border-zinc-300 dark:border-zinc-700 focus:border-orange-600'
+                }`}
+              />
+              {createCodeDuplicate && (
+                <p className="text-[11px] text-red-600 dark:text-red-400 mt-1">
+                  Mã nhân viên này đã tồn tại trên hệ thống.
+                </p>
+              )}
+            </div>
+
             <div>
               <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
                 Tên người dùng nội bộ <span className="text-red-600 dark:text-red-400">*</span>
@@ -1800,6 +2022,40 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                 </div>
               </>
             )}
+
+            {(isAdmin || isChainMgr) && (() => {
+              const effectiveCreateRole: UserRole = isAdmin
+                ? role
+                : role === 'store_manager'
+                ? 'store_manager'
+                : 'staff';
+              const targetRank = getRoleHierarchyRank(effectiveCreateRole);
+              const eligibleManagers = users
+                .filter(
+                  (cand) =>
+                    cand.isActive && getRoleHierarchyRank(cand.role) > targetRank
+                )
+                .sort((a, b) => a.internalName.localeCompare(b.internalName, 'vi'));
+              return (
+                <div>
+                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                    Quản lý trực tiếp (tùy chọn)
+                  </label>
+                  <select
+                    value={directManagerId}
+                    onChange={(e) => setDirectManagerId(e.target.value)}
+                    className="w-full h-10 px-3 text-sm bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
+                  >
+                    <option value="">Mặc định theo đơn vị phụ trách</option>
+                    {eligibleManagers.map((mgr) => (
+                      <option key={mgr.id} value={mgr.id}>
+                        {mgr.internalName} ({roleLabel(normalizeUserRole(mgr.role))})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              );
+            })()}
           </div>
 
           {(isAdmin || isChainMgr) && (
@@ -1912,9 +2168,100 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
         </form>
       )}
 
-      {/* User Directory: Streamlined Outer List (Only Basic Info + Sửa Button) */}
+      {/* User Directory: Filter/Sort Controls + Streamlined Outer List */}
       {showUsersSection && (
       <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
+        {visibleUsers.length > 0 && (
+          <div className="p-4 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-950/30 space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2">
+              <div className="relative lg:col-span-4">
+                <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <ClearableInput
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onClear={() => setSearchQuery('')}
+                  clearButtonLabel="Xóa từ khóa tìm nhân sự"
+                  placeholder="Tìm mã NV, tên, username, SĐT, email..."
+                  className="w-full h-10 pl-8 pr-8 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
+                />
+              </div>
+
+              <select
+                value={roleFilter}
+                onChange={(e) => setRoleFilter(e.target.value as UserRole | 'all')}
+                aria-label="Lọc nhân sự theo vai trò"
+                className="lg:col-span-2 h-10 px-3 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs text-zinc-800 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
+              >
+                <option value="all">Tất cả vai trò</option>
+                {renderRoleOptions()}
+              </select>
+
+              <select
+                value={storeFilter}
+                onChange={(e) => setStoreFilter(e.target.value)}
+                aria-label="Lọc nhân sự theo cửa hàng"
+                className="lg:col-span-2 h-10 px-3 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs text-zinc-800 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
+              >
+                <option value="all">Tất cả cửa hàng</option>
+                <option value="__unassigned__">Chưa gắn cửa hàng</option>
+                {(isAdmin ? stores : assignableStoresForActor).map((st) => (
+                  <option key={st.id} value={st.id}>
+                    {st.code ? `${st.code} · ${st.name}` : st.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as StaffStatusFilter)}
+                aria-label="Lọc nhân sự theo trạng thái"
+                className="lg:col-span-2 h-10 px-3 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs text-zinc-800 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
+              >
+                <option value="all">Tất cả trạng thái</option>
+                <option value="active">Đang hoạt động</option>
+                <option value="locked">Đã khóa</option>
+                <option value="unlinked">Chưa gắn Google</option>
+              </select>
+
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as StaffSortOption)}
+                aria-label="Sắp xếp danh sách nhân sự"
+                className="lg:col-span-2 h-10 px-3 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs font-medium text-zinc-800 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
+              >
+                <option value="default">Mặc định (Vai trò &amp; Tên)</option>
+                <option value="code_asc">Mã NV (A → Z)</option>
+                <option value="code_desc">Mã NV (Z → A)</option>
+                <option value="name_asc">Tên (A → Z)</option>
+                <option value="name_desc">Tên (Z → A)</option>
+                <option value="newest">Mới tạo gần đây</option>
+              </select>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+              <div className="flex items-center gap-2 font-mono tabular-nums">
+                <SlidersHorizontal className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
+                <span>
+                  Đang hiện <strong className="text-zinc-900 dark:text-zinc-100">{filteredUsers.length}</strong> /{' '}
+                  {visibleUsers.length} nhân sự
+                </span>
+              </div>
+
+              {hasActiveDirectoryFilters && (
+                <button
+                  type="button"
+                  onClick={resetDirectoryFilters}
+                  className="text-xs font-semibold text-orange-600 dark:text-orange-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Xóa bộ lọc</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {visibleUsers.length === 0 ? (
           <div className="p-8 text-center">
             <UserPlus className="w-8 h-8 text-zinc-300 dark:text-zinc-600 mx-auto mb-2" />
@@ -1925,11 +2272,29 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
               Nhấn &quot;Khởi tạo người dùng mới&quot; để thêm hồ sơ nhân sự mới.
             </p>
           </div>
+        ) : filteredUsers.length === 0 ? (
+          <div className="p-8 text-center space-y-2">
+            <Search className="w-7 h-7 text-zinc-300 dark:text-zinc-600 mx-auto" />
+            <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              Không tìm thấy nhân sự phù hợp bộ lọc
+            </p>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              Thử thay đổi từ khóa, vai trò, cửa hàng hoặc trạng thái tài khoản.
+            </p>
+            <button
+              type="button"
+              onClick={resetDirectoryFilters}
+              className="mt-1 min-h-[40px] px-3.5 bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-100 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Xóa bộ lọc</span>
+            </button>
+          </div>
         ) : (
           <>
             {/* Mobile Card Directory */}
             <div className="md:hidden divide-y divide-zinc-100 dark:divide-zinc-800">
-              {visibleUsers.map((u) => {
+              {filteredUsers.map((u) => {
                 const normalizedRole = normalizeUserRole(u.role);
                 const isSelf = u.id === currentUser.id;
                 const canOpening = u.canGoOpening !== false;
@@ -1945,6 +2310,11 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                   >
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        {u.staffCode && (
+                          <span className="font-mono text-xs font-semibold tabular-nums text-orange-700 dark:text-orange-400">
+                            {u.staffCode}
+                          </span>
+                        )}
                         <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
                           {u.internalName}{' '}
                           {isSelf && (
@@ -2007,6 +2377,18 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                         </div>
                       )}
 
+                      {u.directManagerId && (() => {
+                        const directMgr = users.find((cand) => cand.id === u.directManagerId);
+                        return (
+                          <div className="text-[11px] text-zinc-600 dark:text-zinc-400">
+                            QL trực tiếp:{' '}
+                            <span className="font-medium text-zinc-800 dark:text-zinc-200">
+                              {directMgr ? directMgr.internalName : u.directManagerId}
+                            </span>
+                          </div>
+                        );
+                      })()}
+
                       <div className="text-xs">
                         {u.linkedUid ? (
                           <div className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
@@ -2046,7 +2428,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-zinc-800 bg-zinc-950 dark:bg-[#232427] text-xs font-semibold text-zinc-200">
-                    <th className="py-3 px-4">Tên nhân sự</th>
+                    <th className="py-3 px-4">Mã NV &amp; Tên nhân sự</th>
                     <th className="py-3 px-4">Tài khoản &amp; Google</th>
                     <th className="py-3 px-4">Vai trò</th>
                     <th className="py-3 px-4">Cửa hàng &amp; Liên hệ</th>
@@ -2054,7 +2436,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800 text-sm">
-                  {visibleUsers.map((u) => {
+                  {filteredUsers.map((u) => {
                     const normalizedRole = normalizeUserRole(u.role);
                     const isSelf = u.id === currentUser.id;
                     const canOpening = u.canGoOpening !== false;
@@ -2069,13 +2451,24 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                         }`}
                       >
                         <td className="py-3 px-4">
-                          <div className="font-semibold text-zinc-900 dark:text-zinc-100">
-                            {u.internalName}{' '}
-                            {isSelf && (
-                              <span className="text-xs font-normal text-orange-600 dark:text-orange-400">
-                                (Bạn)
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            {u.staffCode ? (
+                              <span className="font-mono text-xs font-semibold tabular-nums text-orange-700 dark:text-orange-400">
+                                {u.staffCode}
+                              </span>
+                            ) : (
+                              <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500">
+                                Chưa có mã
                               </span>
                             )}
+                            <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                              {u.internalName}{' '}
+                              {isSelf && (
+                                <span className="text-xs font-normal text-orange-600 dark:text-orange-400">
+                                  (Bạn)
+                                </span>
+                              )}
+                            </span>
                           </div>
                           <div className="mt-0.5 text-[11px] font-medium flex flex-wrap items-center gap-x-1.5">
                             <span
@@ -2135,6 +2528,14 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                               Phụ trách: {assignedStoresSummary}
                             </div>
                           )}
+                          {u.directManagerId && (() => {
+                            const directMgr = users.find((cand) => cand.id === u.directManagerId);
+                            return (
+                              <div className="text-[11px] text-zinc-500 dark:text-zinc-400 max-w-[240px] truncate mt-0.5">
+                                QL trực tiếp: {directMgr ? directMgr.internalName : u.directManagerId}
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="py-3 px-4 text-xs text-zinc-600 dark:text-zinc-400">
                           <div>{storeOrDeptLabel || '—'}</div>
@@ -2222,6 +2623,55 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
               )}
 
               <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                    Mã nhân viên
+                  </label>
+                  {canEditBasicInfo && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try {
+                          setEditStaffCode(
+                            computeNextAvailableStaffCode(
+                              effectiveCodeConfig,
+                              users,
+                              editModalUser.id
+                            ).code
+                          );
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      className="text-[11px] font-medium text-orange-600 dark:text-orange-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>Cấp mã tự động</span>
+                    </button>
+                  )}
+                </div>
+                <ClearableInput
+                  type="text"
+                  disabled={!canEditBasicInfo}
+                  value={editStaffCode}
+                  onChange={(e) => setEditStaffCode(e.target.value.toUpperCase())}
+                  onClear={() => setEditStaffCode('')}
+                  clearButtonLabel="Xóa mã nhân viên"
+                  placeholder="VD: NV-0001"
+                  className={`w-full h-10 px-3 text-sm font-mono uppercase tabular-nums bg-white dark:bg-zinc-950 border rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none disabled:bg-zinc-100 dark:disabled:bg-zinc-900 disabled:text-zinc-500 ${
+                    editCodeDuplicate
+                      ? 'border-red-500 focus:border-red-600'
+                      : 'border-zinc-300 dark:border-zinc-700 focus:border-orange-600'
+                  }`}
+                />
+                {editCodeDuplicate && (
+                  <p className="text-[11px] text-red-600 dark:text-red-400 mt-1">
+                    Mã nhân viên này đã được gán cho nhân sự khác.
+                  </p>
+                )}
+              </div>
+
+              <div>
                 <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
                   Tên người dùng nội bộ <span className="text-red-600 dark:text-red-400">*</span>
                 </label>
@@ -2295,6 +2745,40 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                     />
                   </div>
                 )}
+
+                {(isAdmin || isChainMgr) && editModalUser.id !== currentUser.id && (() => {
+                  const targetRank = getRoleHierarchyRank(editRole);
+                  const eligibleManagers = users
+                    .filter(
+                      (cand) =>
+                        cand.isActive &&
+                        cand.id !== editModalUser.id &&
+                        getRoleHierarchyRank(cand.role) > targetRank
+                    )
+                    .sort((a, b) => a.internalName.localeCompare(b.internalName, 'vi'));
+                  return (
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                        Quản lý trực tiếp (tùy chọn)
+                      </label>
+                      <select
+                        value={editDirectManagerId}
+                        onChange={(e) => setEditDirectManagerId(e.target.value)}
+                        className="w-full h-10 px-3 text-sm bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
+                      >
+                        <option value="">Mặc định theo đơn vị phụ trách</option>
+                        {eligibleManagers.map((mgr) => (
+                          <option key={mgr.id} value={mgr.id}>
+                            {mgr.internalName} ({roleLabel(normalizeUserRole(mgr.role))})
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
+                        Nếu gán cụ thể, chỉ quản lý này (cùng Admin và Chủ thương hiệu) mới xem được cấu hình lương &amp; can thiệp chấm công nhân sự này.
+                      </p>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Dual Opening Permissions — Visible on ALL user accounts */}
@@ -2654,6 +3138,243 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Admin Employee Code Pattern & Batch Backfill Modal */}
+      {isAdmin && staffCodeModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-zinc-950/60 backdrop-blur-[2px]"
+          onClick={() =>
+            busyKey !== 'staff_code_cfg' &&
+            busyKey !== 'staff_code_backfill' &&
+            setStaffCodeModalOpen(false)
+          }
+        >
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!onUpdateStaffCodeConfig) return;
+              setCfgError(null);
+              setCfgNotice(null);
+              setBusyKey('staff_code_cfg');
+              try {
+                await onUpdateStaffCodeConfig({
+                  enabled: cfgEnabled,
+                  prefix: normalizeStaffCodePrefix(cfgPrefix),
+                  separator: normalizeStaffCodeSeparator(cfgSeparator),
+                  padLength: Math.min(8, Math.max(2, Math.round(cfgPadLength || 4))),
+                  nextSequence: Math.min(999_999, Math.max(1, Math.floor(cfgNextSequence || 1))),
+                });
+                setCfgNotice('Đã lưu cấu hình mẫu mã nhân viên.');
+              } catch (err) {
+                setCfgError(formatUserActionError(err, 'Không lưu được cấu hình mã nhân sự.'));
+              } finally {
+                setBusyKey(null);
+              }
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg max-h-[90dvh] flex flex-col bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden shadow-xl"
+          >
+            <div className="bg-zinc-950 dark:bg-[#232427] px-5 py-4 flex items-center justify-between border-b border-zinc-800 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-orange-600 text-white flex items-center justify-center shrink-0">
+                  <Hash className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white dark:text-zinc-100">
+                    Cấu hình tự sinh mã nhân viên
+                  </h3>
+                  <p className="text-[11px] text-zinc-400">
+                    Thiết lập tiền tố, số chữ số và cấp mã hàng loạt cho hồ sơ còn thiếu
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setStaffCodeModalOpen(false)}
+                aria-label="Đóng cấu hình mã nhân sự"
+                className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto">
+              {cfgError && (
+                <div className="text-xs text-red-700 dark:text-red-200 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/40 rounded-xl px-3.5 py-2.5">
+                  {cfgError}
+                </div>
+              )}
+              {cfgNotice && (
+                <div className="text-xs text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-500/40 rounded-xl px-3.5 py-2.5 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span>{cfgNotice}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-950/60 px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                    Tự động cấp mã khi thêm nhân sự mới
+                  </div>
+                  <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                    Tự điền sẵn mã khả dụng khi tạo hồ sơ hoặc duyệt yêu cầu Google mới.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={cfgEnabled}
+                  aria-label="Bật hoặc tắt tự động cấp mã nhân viên"
+                  onClick={() => setCfgEnabled((v) => !v)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    cfgEnabled ? 'bg-orange-600' : 'bg-zinc-300 dark:bg-zinc-700'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
+                      cfgEnabled ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                    Tiền tố mã (Prefix)
+                  </label>
+                  <ClearableInput
+                    type="text"
+                    value={cfgPrefix}
+                    onChange={(e) => setCfgPrefix(e.target.value.toUpperCase().slice(0, 12))}
+                    onClear={() => setCfgPrefix('NV')}
+                    clearButtonLabel="Đặt lại tiền tố"
+                    placeholder="NV"
+                    className="w-full h-10 px-3 text-sm font-mono uppercase bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                    Ký tự phân tách
+                  </label>
+                  <select
+                    value={cfgSeparator}
+                    onChange={(e) => setCfgSeparator(e.target.value as StaffCodeSeparator)}
+                    className="w-full h-10 px-3 text-sm bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
+                  >
+                    <option value="-">Gạch ngang (-)</option>
+                    <option value="_">Gạch dưới (_)</option>
+                    <option value="">Liền nhau (không dấu)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                    Số chữ số tự tăng (2–8)
+                  </label>
+                  <input
+                    type="number"
+                    min={2}
+                    max={8}
+                    value={cfgPadLength}
+                    onChange={(e) => setCfgPadLength(Number(e.target.value) || 4)}
+                    className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                    Số thứ tự tiếp theo
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={999999}
+                    value={cfgNextSequence}
+                    onChange={(e) => setCfgNextSequence(Number(e.target.value) || 1)}
+                    className="w-full h-10 px-3 text-sm font-mono tabular-nums bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
+                  />
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <span className="text-xs text-zinc-600 dark:text-zinc-400">Xem trước mẫu mã:</span>
+                <span className="font-mono text-sm font-bold tabular-nums text-orange-700 dark:text-orange-400">
+                  {formatStaffCode(cfgNextSequence, {
+                    prefix: normalizeStaffCodePrefix(cfgPrefix),
+                    separator: normalizeStaffCodeSeparator(cfgSeparator),
+                    padLength: Math.min(8, Math.max(2, Math.round(cfgPadLength || 4))),
+                  })}
+                </span>
+              </div>
+
+              {onBackfillStaffCodes && (
+                <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3.5 flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                      Cấp mã cho nhân sự cũ chưa có mã
+                    </div>
+                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 font-mono tabular-nums">
+                      {missingStaffCodeCount > 0
+                        ? `Hiện có ${missingStaffCodeCount} hồ sơ đang trống mã nhân viên.`
+                        : 'Tất cả nhân sự đều đã có mã nhân viên.'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={missingStaffCodeCount === 0 || busyKey === 'staff_code_backfill'}
+                    onClick={async () => {
+                      setCfgError(null);
+                      setCfgNotice(null);
+                      setBusyKey('staff_code_backfill');
+                      try {
+                        const count = await onBackfillStaffCodes();
+                        setCfgNotice(
+                          count > 0
+                            ? `Đã cấp mã tự động cho ${count} nhân sự còn thiếu.`
+                            : 'Không có hồ sơ nào cần cấp mã.'
+                        );
+                      } catch (err) {
+                        setCfgError(
+                          formatUserActionError(err, 'Không thể cấp mã hàng loạt.')
+                        );
+                      } finally {
+                        setBusyKey(null);
+                      }
+                    }}
+                    className="min-h-[40px] px-3 bg-zinc-950 dark:bg-zinc-800 hover:bg-zinc-800 dark:hover:bg-zinc-700 disabled:opacity-45 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Hash className="w-3.5 h-3.5" />
+                    <span>
+                      {busyKey === 'staff_code_backfill'
+                        ? 'Đang cấp mã...'
+                        : `Cấp mã (${missingStaffCodeCount})`}
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setStaffCodeModalOpen(false)}
+                  className="min-h-[44px] sm:min-h-0 sm:h-10 px-4 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 text-xs font-medium rounded-xl cursor-pointer"
+                >
+                  Đóng
+                </button>
+                <button
+                  type="submit"
+                  disabled={busyKey === 'staff_code_cfg'}
+                  className="min-h-[44px] sm:min-h-0 sm:h-10 px-4 bg-orange-600 hover:bg-orange-700 disabled:bg-orange-400 text-white text-xs font-semibold rounded-xl cursor-pointer"
+                >
+                  {busyKey === 'staff_code_cfg' ? 'Đang lưu...' : 'Lưu cấu hình mã'}
+                </button>
+              </div>
+            </div>
+          </form>
         </div>
       )}
 

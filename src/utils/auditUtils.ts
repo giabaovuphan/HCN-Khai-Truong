@@ -61,10 +61,16 @@ export function auditTargetTypeLabel(targetType: AuditLogTargetType): string {
       return 'Ca Takeaway';
     case 'attendance':
       return 'Chấm công GPS';
+    case 'attendance_adjustment':
+      return 'Bổ sung chấm công';
+    case 'salary_advance':
+      return 'Ứng lương';
     case 'feedback':
       return 'Phản hồi điểm bán';
     case 'user':
       return 'Nhân sự';
+    case 'staff_code_config':
+      return 'Cấu hình mã nhân viên';
     case 'unit':
       return 'Đơn vị';
     case 'google_request':
@@ -112,6 +118,20 @@ export function auditActionLabel(actionType: AuditLogActionType): string {
       return 'Check-in ca Takeaway';
     case 'kiosk_checkout':
       return 'Check-out ca Takeaway';
+    case 'attendance_adjust_request':
+      return 'Đề xuất bổ sung chấm công';
+    case 'attendance_adjust_review':
+      return 'Duyệt bổ sung chấm công';
+    case 'attendance_adjust_cancel':
+      return 'Hủy đề xuất bổ sung công';
+    case 'salary_advance_request':
+      return 'Đề xuất ứng lương';
+    case 'salary_advance_review':
+      return 'Duyệt ứng lương';
+    case 'salary_advance_disburse':
+      return 'Đánh dấu đã chi ứng lương';
+    case 'salary_advance_cancel':
+      return 'Hủy đề xuất ứng lương';
     case 'feedback_create':
       return 'Gửi phản hồi điểm bán';
     case 'feedback_update':
@@ -124,6 +144,10 @@ export function auditActionLabel(actionType: AuditLogActionType): string {
       return 'Khóa / Mở khóa';
     case 'user_delete':
       return 'Xóa hồ sơ';
+    case 'staff_code_config':
+      return 'Cấu hình mã nhân viên';
+    case 'staff_code_backfill':
+      return 'Cấp mã NV hàng loạt';
     case 'google_approve':
       return 'Duyệt Google';
     case 'google_dismiss':
@@ -204,6 +228,9 @@ export function computeUserChanges(
   kioskNameMap?: Map<string, string>
 ): AuditLogChangeItem[] {
   const candidates: Array<AuditLogChangeItem | null> = [];
+  if (patch.staffCode !== undefined) {
+    candidates.push(createAuditChange('staffCode', 'Mã nhân viên', prev.staffCode || '', patch.staffCode));
+  }
   if (patch.internalName !== undefined) {
     candidates.push(createAuditChange('internalName', 'Họ và tên', prev.internalName, patch.internalName));
   }

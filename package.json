@@ -1,11 +1,12 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "3.8.3",
+  "version": "3.12.2",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
     "start": "NODE_ENV=production node server.ts",
+    "prebuild": "tsx scripts/version-sync.ts",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",

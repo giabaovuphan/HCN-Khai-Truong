@@ -44,7 +44,7 @@ export class ErrorBoundary extends React.Component<
                 <AlertTriangle className="w-4 h-4" />
               </div>
               <div>
-                <h1 className="text-sm font-bold text-white dark:text-zinc-100">HCN Khai Trương</h1>
+                <h1 className="text-sm font-bold text-white dark:text-zinc-100">HCN Staff</h1>
                 <p className="text-[11px] text-zinc-400">Thông báo bảo vệ dữ liệu</p>
               </div>
             </div>

@@ -90,6 +90,11 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "staffCode": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^(|[A-Z0-9._-]+)$"
+        },
         "internalName": {
           "type": "string",
           "minLength": 1,
@@ -140,6 +145,14 @@
           "maxLength": 128
         },
         "createdByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "directManagerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "directManagerUid": {
           "type": "string",
           "maxLength": 128
         },
@@ -319,7 +332,7 @@
         },
         "address": {
           "type": "string",
-          "minLength": 1,
+          "minLength": 0,
           "maxLength": 400
         },
         "lat": {
@@ -532,7 +545,11 @@
             "confirmation_requested",
             "staff_response",
             "kiosk_shift_assigned",
-            "kiosk_feedback"
+            "kiosk_feedback",
+            "attendance_adjustment_request",
+            "attendance_adjustment_result",
+            "salary_advance_request",
+            "salary_advance_result"
           ]
         },
         "title": {
@@ -1136,6 +1153,14 @@
           "type": "string",
           "maxLength": 500
         },
+        "sourceType": {
+          "type": "string",
+          "enum": ["scheduled", "supplemental_request", "manual_manager"]
+        },
+        "adjustmentRequestId": {
+          "type": "string",
+          "maxLength": 128
+        },
         "createdBy": {
           "type": "string",
           "minLength": 1,
@@ -1287,6 +1312,30 @@
           "type": "string",
           "maxLength": 300
         },
+        "sourceType": {
+          "type": "string",
+          "enum": ["kiosk_qr_gps", "supplemental_request", "manual_manager"]
+        },
+        "adjustmentRequestId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "editedByUserId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "editedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "editedByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "manualEditNote": {
+          "type": "string",
+          "maxLength": 300
+        },
         "managerUids": {
           "type": "array"
         },
@@ -1426,7 +1475,7 @@
     },
     "AuditLog": {
       "title": "AuditLog",
-      "description": "Immutable operational audit trail entry for admin and manager configuration actions.",
+      "description": "Immutable append-only operational audit trail entry stored permanently in Firestore alongside backend SQLite.",
       "type": "object",
       "properties": {
         "id": {
@@ -1454,13 +1503,52 @@
           "type": "string",
           "enum": ["admin", "owner", "chain_manager", "manager", "store_manager", "shop_manager", "staff"]
         },
+        "module": {
+          "type": "string",
+          "enum": ["opening", "takeaway", "config"]
+        },
         "actionType": {
           "type": "string",
           "enum": [
+            "opening_create",
+            "opening_update",
+            "opening_cancel",
+            "opening_restore",
+            "opening_delete",
+            "opening_remind",
+            "assignment_respond",
+            "dayoff_save",
+            "dayoff_update",
+            "dayoff_delete",
+            "kiosk_create",
+            "kiosk_update",
+            "kiosk_toggle",
+            "kiosk_shift_create",
+            "kiosk_shift_delete",
+            "kiosk_checkin",
+            "kiosk_checkout",
+            "attendance_manual_create",
+            "attendance_manual_update",
+            "attendance_manual_delete",
+            "attendance_adjust_request",
+            "attendance_adjust_review",
+            "attendance_adjust_cancel",
+            "salary_advance_request",
+            "salary_advance_review",
+            "salary_advance_disburse",
+            "salary_advance_cancel",
+            "payroll_standard_days_save",
+            "payroll_shift_rate_save",
+            "payroll_entry_save",
+            "payroll_entry_delete",
+            "feedback_create",
+            "feedback_update",
             "user_create",
             "user_update",
             "user_lock_toggle",
             "user_delete",
+            "staff_code_config",
+            "staff_code_backfill",
             "google_approve",
             "google_dismiss",
             "unit_create",
@@ -1473,7 +1561,25 @@
         },
         "targetType": {
           "type": "string",
-          "enum": ["user", "unit", "google_request", "system"]
+          "enum": [
+            "opening",
+            "assignment",
+            "dayoff",
+            "kiosk",
+            "kiosk_shift",
+            "attendance",
+            "attendance_adjustment",
+            "salary_advance",
+            "payroll_standard_days",
+            "payroll_shift_rate",
+            "payroll_entry",
+            "feedback",
+            "user",
+            "staff_code_config",
+            "unit",
+            "google_request",
+            "system"
+          ]
         },
         "targetId": {
           "type": "string",
@@ -1482,6 +1588,31 @@
         "targetLabel": {
           "type": "string",
           "maxLength": 200
+        },
+        "storeId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "kioskId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "openingId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "changes": {
+          "type": "array",
+          "maxItems": 15,
+          "items": {
+            "type": "object",
+            "properties": {
+              "field": { "type": "string", "maxLength": 64 },
+              "label": { "type": "string", "maxLength": 120 },
+              "before": { "type": "string", "maxLength": 240 },
+              "after": { "type": "string", "maxLength": 240 }
+            }
+          }
         },
         "summary": {
           "type": "string",
@@ -1506,6 +1637,170 @@
         "summary",
         "createdAt"
       ]
+    },
+    "StaffCodeConfig": {
+      "title": "StaffCodeConfig",
+      "description": "Configuration for automatic employee code generation stored at appConfig/staffCode.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^staffCode$" },
+        "enabled": { "type": "boolean" },
+        "prefix": { "type": "string", "minLength": 1, "maxLength": 12, "pattern": "^[A-Z0-9]+$" },
+        "separator": { "type": "string", "enum": ["-", "_", ""] },
+        "padLength": { "type": "integer" },
+        "nextSequence": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
+      },
+      "required": ["id", "enabled", "prefix", "separator", "padLength", "nextSequence", "updatedAt", "updatedByUid"]
+    },
+    "AttendanceAdjustmentRequest": {
+      "title": "AttendanceAdjustmentRequest",
+      "description": "Staff request for supplemental attendance on missed scheduled check-in/out or unscheduled extra shifts, reviewed by scoped managers.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestType": { "type": "string", "enum": ["scheduled_shift", "unscheduled_shift"] },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "userCode": { "type": "string", "maxLength": 32 },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "kioskId": { "type": "string", "maxLength": 128 },
+        "shiftId": { "type": "string", "maxLength": 128 },
+        "workDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "shiftName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "adjustmentTarget": { "type": "string", "enum": ["check_in", "check_out", "both"] },
+        "proposedCheckInTime": { "type": "string", "maxLength": 5 },
+        "proposedCheckOutTime": { "type": "string", "maxLength": 5 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "cancelled"] },
+        "reviewedByUserId": { "type": "string", "maxLength": 128 },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "appliedShiftId": { "type": "string", "maxLength": 128 },
+        "appliedAttendanceId": { "type": "string", "maxLength": 128 },
+        "managerUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "requestType", "userId", "userUid", "userName", "userCode",
+        "storeId", "kioskId", "shiftId", "workDate", "shiftName",
+        "adjustmentTarget", "proposedCheckInTime", "proposedCheckOutTime",
+        "reason", "status", "reviewedByUserId", "reviewedByUid", "reviewedByName",
+        "reviewedAt", "reviewNote", "appliedShiftId", "appliedAttendanceId",
+        "managerUids", "createdAt", "updatedAt"
+      ]
+    },
+    "SalaryAdvanceRequest": {
+      "title": "SalaryAdvanceRequest",
+      "description": "Staff salary advance request with scoped manager/owner/admin approval and disbursement tracking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "userCode": { "type": "string", "maxLength": 32 },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kioskId": { "type": "string", "maxLength": 128 },
+        "amount": { "type": "integer" },
+        "targetMonth": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^\\d{4}-(0[1-9]|1[0-2])$" },
+        "neededDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "manager_approved", "approved", "rejected", "disbursed", "cancelled"] },
+        "managerReviewedByUserId": { "type": "string", "maxLength": 128 },
+        "managerReviewedByUid": { "type": "string", "maxLength": 128 },
+        "managerReviewedByName": { "type": "string", "maxLength": 120 },
+        "managerReviewedAt": { "type": "string", "format": "date-time" },
+        "managerReviewNote": { "type": "string", "maxLength": 500 },
+        "reviewedByUserId": { "type": "string", "maxLength": 128 },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "disbursedByUserId": { "type": "string", "maxLength": 128 },
+        "disbursedByUid": { "type": "string", "maxLength": 128 },
+        "disbursedByName": { "type": "string", "maxLength": 120 },
+        "disbursedAt": { "type": "string", "format": "date-time" },
+        "disbursementNote": { "type": "string", "maxLength": 500 },
+        "managerUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "userId", "userUid", "userName", "userCode", "storeId", "kioskId",
+        "amount", "targetMonth", "neededDate", "reason", "status",
+        "reviewedByUserId", "reviewedByUid", "reviewedByName", "reviewedAt", "reviewNote",
+        "disbursedByUserId", "disbursedByUid", "disbursedByName", "disbursedAt", "disbursementNote",
+        "managerUids", "createdAt", "updatedAt"
+      ]
+    },
+    "PayrollStandardDaysConfig": {
+      "title": "PayrollStandardDaysConfig",
+      "description": "Monthly standard working days per year/unit (defaults exclude Sundays, manually editable).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scopeKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "year": { "type": "integer" },
+        "months": { "type": "object" },
+        "updatedByUserId": { "type": "string", "maxLength": 128 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "scopeKey", "year", "months", "updatedByUserId", "updatedByUid", "updatedByName", "createdAt", "updatedAt"]
+    },
+    "StaffPayrollRateConfig": {
+      "title": "StaffPayrollRateConfig",
+      "description": "Per-staff shift salary configuration supporting up to 3 shifts per day with per-shift or per-hour unit rates.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "shiftRates": { "type": "array" },
+        "note": { "type": "string", "maxLength": 500 },
+        "managerUids": { "type": "array" },
+        "updatedByUserId": { "type": "string", "maxLength": 128 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "userName", "storeId", "shiftRates", "note", "managerUids", "updatedByUserId", "updatedByUid", "updatedByName", "createdAt", "updatedAt"]
+    },
+    "PayrollAdjustmentEntry": {
+      "title": "PayrollAdjustmentEntry",
+      "description": "Configured allowance, bonus, or deduction per staff (monthly fixed or ad-hoc month).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["allowance", "bonus", "deduction"] },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "userCode": { "type": "string", "maxLength": 32 },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "amount": { "type": "integer" },
+        "recurrence": { "type": "string", "enum": ["monthly_fixed", "monthly_adhoc"] },
+        "targetMonth": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^\\d{4}-(0[1-9]|1[0-2])$" },
+        "isActive": { "type": "boolean" },
+        "note": { "type": "string", "maxLength": 500 },
+        "managerUids": { "type": "array" },
+        "createdByUserId": { "type": "string", "maxLength": 128 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "kind", "userId", "userName", "userCode", "storeId", "title", "amount", "recurrence", "targetMonth", "isActive", "note", "managerUids", "createdByUserId", "createdByUid", "createdByName", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1633,7 +1928,43 @@
       "schema": {
         "$ref": "#/entities/AuditLog"
       },
-      "description": "Legacy read-only Firestore audit logs; new audit logs are recorded and served strictly by the backend server (/api/audit/log and /api/audit/logs)."
+      "description": "Permanent append-only Firestore audit trail mirrored with backend SQLite; creation allowed only for verified active actors writing self-attributed entries, with update and delete strictly denied."
+    },
+    "/appConfig/{configId}": {
+      "schema": {
+        "$ref": "#/entities/StaffCodeConfig"
+      },
+      "description": "Global application configuration documents such as automatic employee code numbering (appConfig/staffCode)."
+    },
+    "/attendanceAdjustmentRequests/{reqId}": {
+      "schema": {
+        "$ref": "#/entities/AttendanceAdjustmentRequest"
+      },
+      "description": "Supplemental attendance requests submitted by staff for missed check-in/out or unscheduled shifts, reviewed by scoped managers."
+    },
+    "/salaryAdvanceRequests/{reqId}": {
+      "schema": {
+        "$ref": "#/entities/SalaryAdvanceRequest"
+      },
+      "description": "Salary advance requests submitted by staff, approved by store/chain managers, owners, or admins within scope, and tracked through disbursement."
+    },
+    "/payrollStandardDays/{docId}": {
+      "schema": {
+        "$ref": "#/entities/PayrollStandardDaysConfig"
+      },
+      "description": "Standard working days configuration per year/scope (12 months, editable, default excludes Sundays)."
+    },
+    "/staffPayrollRates/{rateId}": {
+      "schema": {
+        "$ref": "#/entities/StaffPayrollRateConfig"
+      },
+      "description": "Per-staff multi-shift salary rate configuration (up to 3 shifts per day, per-shift or per-hour)."
+    },
+    "/payrollEntries/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/PayrollAdjustmentEntry"
+      },
+      "description": "Payroll allowances, bonuses, and deductions configured per staff (monthly fixed or ad-hoc month)."
     }
   }
 }

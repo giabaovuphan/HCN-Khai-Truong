@@ -21,6 +21,8 @@ import {
   getGoogleMapsDirectionsUrl,
   getGoogleMapsOpenUrl,
   getOpeningEffectiveDates,
+  getOpeningLocationMissingInfo,
+  hasNavigableOpeningLocation,
 } from '../utils/scheduleUtils';
 import {
   clusterMapPoints,
@@ -540,13 +542,15 @@ export const LocationMapView: React.FC<LocationMapViewProps> = ({
         <div className="flex-1 overflow-y-auto divide-y divide-zinc-100 dark:divide-zinc-800">
           {availableOpenings.map((op, index) => {
             const isSelected = op.id === selectedOpening?.id;
-            const hasCoords = op.lat !== null && op.lng !== null;
             const opAsgs = assignmentsByOpeningId.get(op.id) || EMPTY_ASSIGNMENTS;
             const staffCount = new Set(opAsgs.map((a) => a.userId)).size;
             const dateRunsLabel = formatDateRunsSummary(
               getOpeningEffectiveDates(op, opAsgs),
               false
             );
+
+            const locationInfo = getOpeningLocationMissingInfo(op);
+            const canNavigateMaps = hasNavigableOpeningLocation(op);
 
             return (
               <div
@@ -564,16 +568,24 @@ export const LocationMapView: React.FC<LocationMapViewProps> = ({
                       <span className="text-xs font-semibold text-orange-700 dark:text-orange-400 tabular-nums">
                         #{index + 1} · {op.customerName}
                       </span>
-                      {!hasCoords && (
-                        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
-                          Chưa ghim tọa độ
+                      {locationInfo.isMissingLocation && (
+                        <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                          · {locationInfo.summaryLabel}
                         </span>
                       )}
                     </div>
                     <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate mt-0.5">
                       {op.locationName}
                     </div>
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400 line-clamp-2 mt-1">{op.address}</p>
+                    <p
+                      className={`text-xs line-clamp-2 mt-1 ${
+                        locationInfo.missingAddress
+                          ? 'text-amber-700 dark:text-amber-300 font-medium'
+                          : 'text-zinc-500 dark:text-zinc-400'
+                      }`}
+                    >
+                      {op.address || 'Chưa cập nhật địa chỉ'}
+                    </p>
                   </div>
                 </div>
 
@@ -590,16 +602,18 @@ export const LocationMapView: React.FC<LocationMapViewProps> = ({
                 </div>
 
                 <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                  <a
-                    href={getGoogleMapsDirectionsUrl(op)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={(e) => e.stopPropagation()}
-                    className="h-9 px-3 bg-orange-600 hover:bg-orange-700 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1 touch-manipulation"
-                  >
-                    <Navigation className="w-3.5 h-3.5" />
-                    <span>Chỉ đường Google Maps</span>
-                  </a>
+                  {canNavigateMaps && (
+                    <a
+                      href={getGoogleMapsDirectionsUrl(op)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      className="h-9 px-3 bg-orange-600 hover:bg-orange-700 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1 touch-manipulation"
+                    >
+                      <Navigation className="w-3.5 h-3.5" />
+                      <span>Chỉ đường Google Maps</span>
+                    </a>
+                  )}
                   <button
                     type="button"
                     onClick={(e) => {
@@ -608,7 +622,7 @@ export const LocationMapView: React.FC<LocationMapViewProps> = ({
                     }}
                     className="h-9 px-3 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-100 text-xs font-medium rounded-lg cursor-pointer touch-manipulation"
                   >
-                    Chi tiết
+                    {locationInfo.isMissingLocation ? 'Chi tiết / Cập nhật vị trí' : 'Chi tiết'}
                   </button>
                 </div>
               </div>
@@ -716,31 +730,43 @@ export const LocationMapView: React.FC<LocationMapViewProps> = ({
                 {selectedOpening.customerName} — {selectedOpening.locationName}
               </div>
               <div className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                {selectedOpening.address}
+                {selectedOpening.address || 'Chưa cập nhật địa chỉ'}
                 {selectedOpening.lat === null || selectedOpening.lng === null
                   ? ' · (Chưa ghim tọa độ trên bản đồ)'
                   : ''}
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <a
-                href={getGoogleMapsOpenUrl(selectedOpening)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="h-9 px-3 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-100 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 touch-manipulation"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Mở Google Maps</span>
-              </a>
-              <a
-                href={getGoogleMapsDirectionsUrl(selectedOpening)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="h-9 px-3 bg-orange-600 hover:bg-orange-700 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 touch-manipulation"
-              >
-                <Navigation className="w-3.5 h-3.5" />
-                <span>Chỉ đường</span>
-              </a>
+              {hasNavigableOpeningLocation(selectedOpening) ? (
+                <>
+                  <a
+                    href={getGoogleMapsOpenUrl(selectedOpening)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="h-9 px-3 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-100 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 touch-manipulation"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Mở Google Maps</span>
+                  </a>
+                  <a
+                    href={getGoogleMapsDirectionsUrl(selectedOpening)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="h-9 px-3 bg-orange-600 hover:bg-orange-700 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 touch-manipulation"
+                  >
+                    <Navigation className="w-3.5 h-3.5" />
+                    <span>Chỉ đường</span>
+                  </a>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onSelectOpening(selectedOpening)}
+                  className="h-9 px-3 bg-amber-600 hover:bg-amber-700 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
+                >
+                  <span>Cập nhật vị trí</span>
+                </button>
+              )}
             </div>
           </div>
         )}

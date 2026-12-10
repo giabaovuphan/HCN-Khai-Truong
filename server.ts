@@ -28,8 +28,7 @@ import {
 } from './src/server/firebaseAuth.ts';
 import {
   AUDIT_LOG_DAILY_QUOTA_PER_USER,
-  AUDIT_LOG_MAX_ROWS,
-  AUDIT_LOG_RETENTION_DAYS,
+  AUDIT_LOG_DEFAULT_DISPLAY_DAYS,
   type AuditViewerContext,
   buildContentSecurityPolicy,
   canActorRecordAuditAction,
@@ -392,8 +391,6 @@ function createRateLimiter(maxRequests: number, windowMs: number) {
 }
 
 
-const SERVER_MAPS_API_KEY =
-  process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY || '';
 
 function isValidCoordPair(lat: number, lng: number): boolean {
   return (
@@ -545,67 +542,7 @@ async function geocodeAddressCandidates(queryText: string): Promise<GeocodeCandi
   const q = queryText.trim();
   if (!q || q.length < 2) return [];
 
-  // 1. Prefer Google Places API (New) / Geocoding API on server when API key is configured
-  if (SERVER_MAPS_API_KEY) {
-    try {
-      const placesResp = await fetch('https://places.googleapis.com/v1/places:searchText', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Goog-Api-Key': SERVER_MAPS_API_KEY,
-          'X-Goog-FieldMask': 'places.displayName,places.formattedAddress,places.location',
-        },
-        body: JSON.stringify({
-          textQuery: q,
-          languageCode: 'vi',
-          regionCode: 'VN',
-          maxResultCount: 6,
-        }),
-      });
-      if (placesResp.ok) {
-        const pData = (await placesResp.json()) as {
-          places?: Array<{
-            displayName?: { text?: string };
-            formattedAddress?: string;
-            location?: { latitude?: number; longitude?: number };
-          }>;
-        };
-        const mapped = (pData.places || [])
-          .filter((p) => p.location?.latitude !== undefined && p.location?.longitude !== undefined)
-          .map((p) => ({
-            displayName: [p.displayName?.text, p.formattedAddress].filter(Boolean).join(' — '),
-            lat: Number(p.location!.latitude),
-            lng: Number(p.location!.longitude),
-          }));
-        if (mapped.length > 0) return mapped;
-      }
-
-      const geoUrl = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(
-        q
-      )}&region=vn&language=vi&key=${encodeURIComponent(SERVER_MAPS_API_KEY)}`;
-      const geoResp = await fetch(geoUrl);
-      if (geoResp.ok) {
-        const gData = (await geoResp.json()) as {
-          status?: string;
-          results?: Array<{
-            formatted_address: string;
-            geometry: { location: { lat: number; lng: number } };
-          }>;
-        };
-        if (gData.status === 'OK' && gData.results && gData.results.length > 0) {
-          return gData.results.slice(0, 6).map((r) => ({
-            displayName: r.formatted_address,
-            lat: Number(r.geometry.location.lat),
-            lng: Number(r.geometry.location.lng),
-          }));
-        }
-      }
-    } catch {
-      // Fall back to open geocoders if Google API key lacks Places/Geocoding enablement
-    }
-  }
-
-  // 2. Fallback: Nominatim + Photon (Vietnam-focused)
+  // Query OpenStreetMap Nominatim + Photon (Vietnam-focused, no API key required)
   const results: GeocodeCandidate[] = [];
   const seenKey = new Set<string>();
 
@@ -693,27 +630,6 @@ async function geocodeAddressCandidates(queryText: string): Promise<GeocodeCandi
 }
 
 async function reverseGeocodeCoords(lat: number, lng: number): Promise<string> {
-  if (SERVER_MAPS_API_KEY) {
-    try {
-      const resp = await fetch(
-        `https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lng}&language=vi&key=${encodeURIComponent(
-          SERVER_MAPS_API_KEY
-        )}`
-      );
-      if (resp.ok) {
-        const data = (await resp.json()) as {
-          status?: string;
-          results?: Array<{ formatted_address: string }>;
-        };
-        if (data.status === 'OK' && data.results?.[0]?.formatted_address) {
-          return data.results[0].formatted_address;
-        }
-      }
-    } catch {
-      // Fallback to Nominatim reverse
-    }
-  }
-
   try {
     const resp = await fetch(
       `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`,
@@ -836,7 +752,7 @@ async function startServer(): Promise<void> {
   });
   // Block direct access to local DB, server sources, rules, scripts, tests, and config across ALL modes (dev & prod)
   app.use((req: Request, res: Response, next: NextFunction) => {
-    if (isSensitiveServerPath(req.originalUrl || req.path || '')) {
+    if (isSensitiveServerPath(req.originalUrl || req.path || '', { isProduction })) {
       res.status(404).type('text/plain').send('Not Found');
       return;
     }
@@ -941,23 +857,9 @@ async function startServer(): Promise<void> {
   `);
 
   function pruneAuditLogsRetention(): void {
-    try {
-      const cutoffIso = new Date(Date.now() - AUDIT_LOG_RETENTION_DAYS * 86_400_000).toISOString();
-      pushDb.prepare('DELETE FROM audit_logs WHERE created_at < ?').run(cutoffIso);
-      pushDb
-        .prepare(
-          `DELETE FROM audit_logs
-           WHERE id NOT IN (
-             SELECT id FROM audit_logs ORDER BY created_at DESC LIMIT ?
-           )`
-        )
-        .run(AUDIT_LOG_MAX_ROWS);
-    } catch {
-      // Best-effort SQLite audit retention pruning
-    }
+    // Permanent audit log retention policy: keep all audit_logs rows indefinitely
+    // without time-based or row-count auto-pruning.
   }
-  pruneAuditLogsRetention();
-  setInterval(pruneAuditLogsRetention, 6 * 60 * 60 * 1000).unref();
 
   function getOrCreateVapidKeys(): { publicKey: string; privateKey: string } {
     const envPub = (process.env.VAPID_PUBLIC_KEY || '').trim();
@@ -1888,7 +1790,7 @@ async function startServer(): Promise<void> {
     const result = await sendPushToSubscriptions(
       rows,
       {
-        title: 'HCN Khai Trương — Thông báo thử',
+        title: 'HCN Staff — Thông báo thử',
         body: 'Thiết bị đã kết nối thông báo nền, pop-up, âm thanh và nhắc lịch tự động lúc 18:00 ngày hôm trước.',
         tag: 'hcn-test-push',
         requiresConfirmation: false,
@@ -2064,10 +1966,10 @@ async function startServer(): Promise<void> {
           )
         ).slice(0, 50)
       : [];
-    const title = String(req.body?.title || 'HCN Khai Trương')
+    const title = String(req.body?.title || 'HCN Staff')
       .replace(/[\r\n\t]+/g, ' ')
       .trim()
-      .slice(0, 200) || 'HCN Khai Trương';
+      .slice(0, 200) || 'HCN Staff';
     const body = String(req.body?.body || 'Bạn có thông báo lịch trình mới.').trim().slice(0, 1000);
     const rawOpeningId = String(req.body?.openingId || '').trim().slice(0, 128);
     const openingId = /^[a-zA-Z0-9_-]+$/.test(rawOpeningId) ? rawOpeningId : '';
@@ -2535,6 +2437,65 @@ async function startServer(): Promise<void> {
             return;
           }
         }
+      } else if (validated.targetType === 'attendance_adjustment') {
+        const adjDoc = await fetchFirestoreDocForAudit(
+          token,
+          'attendanceAdjustmentRequests',
+          validated.targetId
+        );
+        if (adjDoc.status === 404) {
+          res.status(400).json({ error: 'Không tìm thấy đề xuất bổ sung chấm công mục tiêu.' });
+          return;
+        }
+        if (adjDoc.status === 200 && adjDoc.fields) {
+          const adjUserUid = String(adjDoc.fields.userUid?.stringValue || '').trim();
+          const adjKioskId = String(adjDoc.fields.kioskId?.stringValue || '').trim();
+          const adjStoreId = String(adjDoc.fields.storeId?.stringValue || '').trim();
+          if (kioskId && adjKioskId && adjKioskId !== kioskId) {
+            res.status(403).json({ error: 'Đề xuất bổ sung công không khớp với quầy takeaway.' });
+            return;
+          }
+          if (storeId && adjStoreId && adjStoreId !== storeId) {
+            res.status(403).json({ error: 'Đề xuất bổ sung công không khớp với cửa hàng.' });
+            return;
+          }
+          if (
+            (validated.actionType === 'attendance_adjust_request' ||
+              validated.actionType === 'attendance_adjust_cancel') &&
+            adjUserUid &&
+            adjUserUid !== actorUid
+          ) {
+            res.status(403).json({ error: 'Không thể ghi nhật ký đề xuất bổ sung công cho nhân sự khác.' });
+            return;
+          }
+        }
+      } else if (validated.targetType === 'salary_advance') {
+        const advDoc = await fetchFirestoreDocForAudit(
+          token,
+          'salaryAdvanceRequests',
+          validated.targetId
+        );
+        if (advDoc.status === 404) {
+          res.status(400).json({ error: 'Không tìm thấy đề xuất ứng lương mục tiêu.' });
+          return;
+        }
+        if (advDoc.status === 200 && advDoc.fields) {
+          const advUserUid = String(advDoc.fields.userUid?.stringValue || '').trim();
+          const advStoreId = String(advDoc.fields.storeId?.stringValue || '').trim();
+          if (storeId && advStoreId && advStoreId !== storeId) {
+            res.status(403).json({ error: 'Đề xuất ứng lương không khớp với cửa hàng.' });
+            return;
+          }
+          if (
+            (validated.actionType === 'salary_advance_request' ||
+              validated.actionType === 'salary_advance_cancel') &&
+            advUserUid &&
+            advUserUid !== actorUid
+          ) {
+            res.status(403).json({ error: 'Không thể ghi nhật ký đề xuất ứng lương cho nhân sự khác.' });
+            return;
+          }
+        }
       } else if (validated.targetType === 'dayoff' && validated.actionType !== 'dayoff_delete') {
         const dayOffDoc = await fetchFirestoreDocForAudit(token, 'staffDayOffs', validated.targetId);
         if (dayOffDoc.status === 404) {
@@ -2563,9 +2524,17 @@ async function startServer(): Promise<void> {
     const actorUserId = access.staffId || actorUid;
     const actorRole = access.role;
     const actorName = await resolveAuthoritativeActorName(req);
-    const id = `log_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const id = validated.id || `log_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
     const createdAt = new Date().toISOString();
     const sourceIp = String(req.ip || '').slice(0, 64);
+
+    const existingRow = pushDb
+      .prepare('SELECT id FROM audit_logs WHERE id = ?')
+      .get(id) as { id?: string } | undefined;
+    if (existingRow?.id) {
+      res.status(409).json({ error: 'Bản ghi nhật ký với mã này đã tồn tại.' });
+      return;
+    }
 
     pushDb
       .prepare(
@@ -2596,9 +2565,7 @@ async function startServer(): Promise<void> {
       );
 
     auditInsertCounter += 1;
-    if (auditInsertCounter % 50 === 0) {
-      pruneAuditLogsRetention();
-    }
+    void auditInsertCounter;
 
     const publicEntry = {
       id,
@@ -2636,8 +2603,8 @@ async function startServer(): Promise<void> {
     const canViewAll =
       access.role === 'admin' || access.role === 'owner' || access.canApproveGoogleLink;
 
-    const rawLimit = Number(req.query.limit || 180);
-    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 300) : 180;
+    const rawLimit = Number(req.query.limit || 400);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 1000) : 400;
     const rawModule = String(req.query.module || '').trim() as AuditLogModule;
     const moduleFilter = VALID_AUDIT_MODULES.includes(rawModule) ? rawModule : '';
     const rawTargetType = String(req.query.targetType || '').trim() as AuditLogTargetType;
@@ -2646,6 +2613,36 @@ async function startServer(): Promise<void> {
     const openingIdFilter = rawOpeningId && /^[a-zA-Z0-9_-]+$/.test(rawOpeningId) ? rawOpeningId : '';
     const rawKioskId = String(req.query.kioskId || '').trim().slice(0, 128);
     const kioskIdFilter = rawKioskId && /^[a-zA-Z0-9_-]+$/.test(rawKioskId) ? rawKioskId : '';
+
+    const rawDaysParam = String(req.query.days ?? '').trim().toLowerCase();
+    const rawSinceParam = String(req.query.since ?? '').trim();
+    const rawBeforeParam = String(req.query.before ?? '').trim();
+
+    let sinceIso = '';
+    if (rawSinceParam && /^\d{4}-\d{2}-\d{2}(T.*)?$/.test(rawSinceParam)) {
+      const parsedSince = new Date(rawSinceParam);
+      if (!Number.isNaN(parsedSince.getTime())) {
+        sinceIso = parsedSince.toISOString();
+      }
+    } else if (rawDaysParam === 'all') {
+      sinceIso = '';
+    } else if (rawDaysParam) {
+      const parsedDays = Number(rawDaysParam);
+      if (Number.isFinite(parsedDays) && parsedDays > 0) {
+        const clampedDays = Math.min(Math.trunc(parsedDays), 36500);
+        sinceIso = new Date(Date.now() - clampedDays * 86_400_000).toISOString();
+      }
+    } else if (!openingIdFilter && !kioskIdFilter) {
+      sinceIso = new Date(Date.now() - AUDIT_LOG_DEFAULT_DISPLAY_DAYS * 86_400_000).toISOString();
+    }
+
+    let beforeIso = '';
+    if (rawBeforeParam && /^\d{4}-\d{2}-\d{2}(T.*)?$/.test(rawBeforeParam)) {
+      const parsedBefore = new Date(rawBeforeParam);
+      if (!Number.isNaN(parsedBefore.getTime())) {
+        beforeIso = parsedBefore.toISOString();
+      }
+    }
 
     const whereClauses: string[] = [];
     const params: Array<string | number> = [];
@@ -2665,9 +2662,17 @@ async function startServer(): Promise<void> {
       whereClauses.push('(kiosk_id = ? OR (target_type = ? AND target_id = ?))');
       params.push(kioskIdFilter, 'kiosk', kioskIdFilter);
     }
+    if (sinceIso) {
+      whereClauses.push('created_at >= ?');
+      params.push(sinceIso);
+    }
+    if (beforeIso) {
+      whereClauses.push('created_at < ?');
+      params.push(beforeIso);
+    }
 
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
-    const fetchCap = canViewAll ? limit : Math.min(500, limit * 3);
+    const fetchCap = canViewAll ? limit + 1 : Math.min(2000, (limit + 1) * 3);
 
     interface AuditRow {
       id: string;
@@ -2721,9 +2726,14 @@ async function startServer(): Promise<void> {
       });
     }
 
+    const hasMore = filteredRows.length > limit || (!canViewAll && rawRows.length >= fetchCap);
     const finalRows = filteredRows.slice(0, limit);
+    const nextBefore = finalRows.length > 0 ? finalRows[finalRows.length - 1].created_at : null;
 
     res.json({
+      hasMore,
+      nextBefore,
+      retentionMode: 'permanent',
       logs: finalRows.map((r) => {
         const actionType = r.action_type as AuditLogActionType;
         const mod = (VALID_AUDIT_MODULES.includes(r.module as AuditLogModule)

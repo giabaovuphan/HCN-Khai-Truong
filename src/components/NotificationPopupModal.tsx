@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BellRing,
@@ -17,6 +17,7 @@ import type {
   RespondAssignmentOptions,
 } from '../shared/types';
 import {
+  evaluateOpeningConfirmAction,
   formatDateRunsSummary,
   getOpeningEffectiveDates,
   isUserPendingOpeningNoteConfirmation,
@@ -64,8 +65,16 @@ export const NotificationPopupModal: React.FC<NotificationPopupModalProps> = ({
   const [busyOpen, setBusyOpen] = useState(false);
   const [busyNote, setBusyNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [optimisticConfirmed, setOptimisticConfirmed] = useState(false);
+  const respondLockRef = useRef(false);
 
   const current = queue[0] || null;
+
+  useEffect(() => {
+    setOptimisticConfirmed(false);
+    setSubmitting(false);
+    respondLockRef.current = false;
+  }, [current?.id]);
 
   const linkedOpening = useMemo(() => {
     if (!current?.openingId) return null;
@@ -112,6 +121,12 @@ export const NotificationPopupModal: React.FC<NotificationPopupModalProps> = ({
       needsNoteConfirmation &&
       myOpeningAssignments.some((a) => a.confirmationStatus === 'confirmed')
   );
+  const confirmActionState = evaluateOpeningConfirmAction({
+    opening: linkedOpening,
+    userAssignments: myOpeningAssignments,
+    acknowledgeNoteOnly: isNoteOnlyConfirm,
+  });
+  const isConfirmLocked = !confirmActionState.canConfirm || optimisticConfirmed;
 
   if (!current) return null;
 
@@ -159,7 +174,9 @@ export const NotificationPopupModal: React.FC<NotificationPopupModalProps> = ({
   };
 
   const handleConfirm = async () => {
-    if (!linkedOpening) return;
+    if (!linkedOpening || respondLockRef.current || isConfirmLocked) return;
+    respondLockRef.current = true;
+    setOptimisticConfirmed(true);
     setSubmitting(true);
     try {
       await onRespond(
@@ -171,13 +188,18 @@ export const NotificationPopupModal: React.FC<NotificationPopupModalProps> = ({
       setBusyOpen(false);
       setBusyNote('');
       onCloseCurrent();
+    } catch (err) {
+      setOptimisticConfirmed(false);
+      throw err;
     } finally {
+      respondLockRef.current = false;
       setSubmitting(false);
     }
   };
 
   const handleBusySubmit = async () => {
-    if (!linkedOpening) return;
+    if (!linkedOpening || respondLockRef.current) return;
+    respondLockRef.current = true;
     setSubmitting(true);
     try {
       await onRespond(linkedOpening.id, 'busy', busyNote);
@@ -185,6 +207,7 @@ export const NotificationPopupModal: React.FC<NotificationPopupModalProps> = ({
       setBusyNote('');
       onCloseCurrent();
     } finally {
+      respondLockRef.current = false;
       setSubmitting(false);
     }
   };
@@ -270,13 +293,22 @@ export const NotificationPopupModal: React.FC<NotificationPopupModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <button
                   type="button"
-                  disabled={submitting}
-                  onClick={handleConfirm}
-                  className="min-h-[44px] px-4 bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  disabled={submitting || isConfirmLocked}
+                  aria-disabled={submitting || isConfirmLocked}
+                  onClick={() => void handleConfirm()}
+                  className={`min-h-[44px] px-4 text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 transition-colors ${
+                    isConfirmLocked
+                      ? 'bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-500/35 text-emerald-700 dark:text-emerald-300 cursor-default'
+                      : 'bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white cursor-pointer'
+                  }`}
                 >
                   <CheckCircle2 className="w-4 h-4 shrink-0" />
                   <span>
-                    {isNoteOnlyConfirm
+                    {isConfirmLocked
+                      ? isNoteOnlyConfirm && optimisticConfirmed
+                        ? 'Đã xác nhận nắm lưu ý'
+                        : 'Đã xác nhận tham gia'
+                      : isNoteOnlyConfirm
                       ? 'Xác nhận đã nắm lưu ý'
                       : needsNoteConfirmation
                       ? 'Xác nhận tham gia & lưu ý'
@@ -293,7 +325,7 @@ export const NotificationPopupModal: React.FC<NotificationPopupModalProps> = ({
                       return next;
                     });
                   }}
-                  className="min-h-[44px] px-4 bg-white dark:bg-zinc-800 border border-red-200 dark:border-red-500/40 hover:bg-red-50 dark:hover:bg-red-950/35 text-red-700 dark:text-red-300 text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-4 bg-white dark:bg-zinc-800 border border-red-200 dark:border-red-500/40 hover:bg-red-50 dark:hover:bg-red-950/35 disabled:opacity-60 text-red-700 dark:text-red-300 text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <XCircle className="w-4 h-4" />
                   <span>Báo bận</span>
@@ -315,10 +347,10 @@ export const NotificationPopupModal: React.FC<NotificationPopupModalProps> = ({
                   <button
                     type="button"
                     disabled={submitting}
-                    onClick={handleBusySubmit}
+                    onClick={() => void handleBusySubmit()}
                     className="min-h-[44px] px-4 bg-red-600 hover:bg-red-700 disabled:bg-red-400 text-white text-xs font-semibold rounded-xl cursor-pointer shrink-0"
                   >
-                    Gửi
+                    {submitting ? 'Đang gửi...' : 'Gửi'}
                   </button>
                 </div>
               )}

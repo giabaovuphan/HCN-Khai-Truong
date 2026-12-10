@@ -25,7 +25,6 @@ const SENSITIVE_PATH_PREFIXES = [
   '/src/server/',
   '/scripts/',
   '/tests/',
-  '/node_modules/',
 ];
 
 const SENSITIVE_EXACT_PATHS = new Set([
@@ -35,7 +34,6 @@ const SENSITIVE_EXACT_PATHS = new Set([
   '/src/server',
   '/scripts',
   '/tests',
-  '/node_modules',
 ]);
 
 const SENSITIVE_FILENAMES = new Set([
@@ -70,7 +68,10 @@ const SENSITIVE_EXTENSIONS = [
   '.sql',
 ];
 
-export function isSensitiveServerPath(rawUrlPath: string): boolean {
+export function isSensitiveServerPath(
+  rawUrlPath: string,
+  options?: { isProduction?: boolean }
+): boolean {
   const withoutQuery = String(rawUrlPath || '').split('?')[0].split('#')[0];
   let decoded = withoutQuery;
   try {
@@ -86,9 +87,14 @@ export function isSensitiveServerPath(rawUrlPath: string): boolean {
     candidates.push(rest);
   }
 
+  const isProd = Boolean(options?.isProduction);
+
   for (const candidate of candidates) {
     const normalized = path.posix.normalize(candidate.startsWith('/') ? candidate : `/${candidate}`).toLowerCase();
     if (SENSITIVE_EXACT_PATHS.has(normalized)) return true;
+    if (isProd && (normalized === '/node_modules' || normalized.startsWith('/node_modules/') || normalized.includes('/node_modules/'))) {
+      return true;
+    }
     for (const prefix of SENSITIVE_PATH_PREFIXES) {
       if (normalized.startsWith(prefix) || normalized.includes(prefix)) {
         return true;
@@ -149,7 +155,6 @@ export function buildContentSecurityPolicy(isProduction: boolean): string {
     'https://firestore.googleapis.com',
     'https://identitytoolkit.googleapis.com',
     'https://securetoken.googleapis.com',
-    'https://maps.googleapis.com',
     'https://*.tile.openstreetmap.org',
     'https://*.basemaps.cartocdn.com',
     'https://server.arcgisonline.com',
@@ -168,7 +173,7 @@ export function buildContentSecurityPolicy(isProduction: boolean): string {
     `script-src ${scriptSrc.join(' ')}`,
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' data: https://fonts.gstatic.com",
-    "img-src 'self' data: blob: https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com https://server.arcgisonline.com https://maps.gstatic.com https://maps.googleapis.com https://*.googleusercontent.com",
+    "img-src 'self' data: blob: https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com https://server.arcgisonline.com https://www.gstatic.com https://*.googleusercontent.com",
     `connect-src ${connectSrc.join(' ')}`,
     "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://*.google.com",
     "worker-src 'self' blob:",
@@ -421,6 +426,10 @@ const STAFF_SELF_SERVICE_ACTIONS = new Set<AuditLogActionType>([
   'dayoff_delete',
   'kiosk_checkin',
   'kiosk_checkout',
+  'attendance_adjust_request',
+  'attendance_adjust_cancel',
+  'salary_advance_request',
+  'salary_advance_cancel',
   'feedback_create',
 ]);
 
@@ -439,10 +448,14 @@ const TAKEAWAY_MANAGER_ACTIONS = new Set<AuditLogActionType>([
   'kiosk_toggle',
   'kiosk_shift_create',
   'kiosk_shift_delete',
+  'attendance_adjust_review',
+  'salary_advance_review',
+  'salary_advance_disburse',
   'feedback_update',
 ]);
 
 export interface ValidatedAuditLogInput {
+  id?: string;
   actionType: AuditLogActionType;
   targetType: AuditTargetType;
   targetId: string;
@@ -475,12 +488,14 @@ export function validateAuditLogPayload(raw: unknown): ValidatedAuditLogInput | 
   if (!VALID_ACTION_SET.has(actionType) || !VALID_TARGET_TYPES.has(targetType)) {
     return null;
   }
+  const optionalId = sanitizeSafeId(obj.id);
   const targetId = sanitizeSafeId(obj.targetId);
   const targetLabel = sanitizeAuditText(obj.targetLabel, 200);
   const summary = sanitizeAuditText(obj.summary, 400);
   if (!summary) return null;
 
   const result: ValidatedAuditLogInput = {
+    ...(optionalId ? { id: optionalId } : {}),
     actionType,
     targetType,
     targetId,
@@ -540,6 +555,9 @@ export function canActorRecordAuditAction(
   },
   actionType: AuditLogActionType
 ): boolean {
+  if (actionType === 'staff_code_config' || actionType === 'staff_code_backfill') {
+    return caller.role === 'admin' || caller.canApproveGoogleLink;
+  }
   if (caller.role === 'admin' || caller.role === 'owner') return true;
   if (STAFF_SELF_SERVICE_ACTIONS.has(actionType)) return true;
   if (OPENING_MANAGER_ACTIONS.has(actionType)) {
@@ -556,6 +574,8 @@ export function canActorRecordAuditAction(
   return caller.canCreateStaff || caller.canApproveGoogleLink;
 }
 
+export const AUDIT_LOG_PERMANENT_RETENTION = true;
+export const AUDIT_LOG_DEFAULT_DISPLAY_DAYS = 90;
 export const AUDIT_LOG_RETENTION_DAYS = 90;
 export const AUDIT_LOG_MAX_ROWS = 5000;
 export const AUDIT_LOG_DAILY_QUOTA_PER_USER = 400;

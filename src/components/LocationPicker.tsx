@@ -24,6 +24,7 @@ interface LocationPickerProps {
   lat: number | null;
   lng: number | null;
   mapsUrl: string;
+  addressRequired?: boolean;
   apiFetch: <T = unknown>(url: string, options?: RequestInit) => Promise<T>;
   onChange: (next: { address?: string; lat?: number | null; lng?: number | null; mapsUrl?: string }) => void;
 }
@@ -55,6 +56,7 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
   lat,
   lng,
   mapsUrl,
+  addressRequired = true,
   apiFetch,
   onChange,
 }) => {
@@ -455,7 +457,14 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
       <div>
         <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
           <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-            Địa chỉ chi tiết <span className="text-red-600 dark:text-red-400">*</span>
+            Địa chỉ chi tiết{' '}
+            {addressRequired ? (
+              <span className="text-red-600 dark:text-red-400">*</span>
+            ) : (
+              <span className="text-zinc-500 dark:text-zinc-400 font-normal">
+                (có thể bỏ trống và cập nhật sau)
+              </span>
+            )}
           </label>
           <div className="flex items-center gap-3">
             <button

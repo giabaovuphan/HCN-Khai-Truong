@@ -53,7 +53,7 @@ import {
   groupKiosksByStore,
 } from '../utils/takeawayUtils';
 import { sortAuditLogsList } from '../lib/firestoreSyncMappers';
-import { unitTypeLabel } from '../lib/firestoreValidation';
+import { canActorInterveneAttendance, unitTypeLabel } from '../lib/firestoreValidation';
 import { auditActionLabel } from '../utils/auditUtils';
 import { AuditHistoryTimeline } from './AuditHistoryTimeline';
 import { ClearableInput } from './ClearableFields';
@@ -62,6 +62,7 @@ import { KioskShiftFormModal } from './KioskShiftFormModal';
 import { StoreConfigModal } from './StoreConfigModal';
 
 interface TakeawayKiosksViewProps {
+  currentUser?: UserProfile;
   sessionCapabilities: SessionCapabilities;
   stores?: TakeawayStore[];
   kiosks: TakeawayKiosk[];
@@ -85,6 +86,7 @@ interface TakeawayKiosksViewProps {
 }
 
 export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
+  currentUser,
   sessionCapabilities,
   stores = [],
   kiosks,
@@ -124,6 +126,34 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
   const [fetchedHistoryLogs, setFetchedHistoryLogs] = useState<AuditLogEntry[]>([]);
 
   const userMap = useMemo(() => new Map(users.map((u) => [u.id, u])), [users]);
+  const assignableShiftUsers = useMemo(
+    () =>
+      users.filter((u) =>
+        canActorInterveneAttendance({
+          actorUserId: currentUser?.id || sessionCapabilities.staffId || undefined,
+          actorUid: currentUser?.linkedUid || undefined,
+          actorRole: sessionCapabilities.role,
+          actorAssignedStoreIds: sessionCapabilities.assignedStoreIds,
+          actorAssignedKioskIds: sessionCapabilities.assignedKioskIds,
+          actorStoreId: currentUser?.storeId,
+          actorDepartment: currentUser?.department,
+          kiosks,
+          target: u,
+        })
+      ),
+    [
+      users,
+      currentUser?.id,
+      currentUser?.linkedUid,
+      currentUser?.storeId,
+      currentUser?.department,
+      sessionCapabilities.staffId,
+      sessionCapabilities.role,
+      sessionCapabilities.assignedStoreIds,
+      sessionCapabilities.assignedKioskIds,
+      kiosks,
+    ]
+  );
   const storeMap = useMemo(() => new Map(stores.map((s) => [s.id, s])), [stores]);
   const weekDates = useMemo(() => getSevenDayWindow(windowStartYMD), [windowStartYMD]);
 
@@ -685,7 +715,27 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
                             ) : (
                               <div className="space-y-1">
                                 {cellShifts.map((s) => {
-                                  const staffName = userMap.get(s.userId)?.internalName || s.userId;
+                                  const staffUser = userMap.get(s.userId);
+                                  const staffName = staffUser?.internalName || s.userId;
+                                  const canInterveneThisShift =
+                                    canManageThis &&
+                                    canActorInterveneAttendance({
+                                      actorUserId:
+                                        currentUser?.id || sessionCapabilities.staffId || undefined,
+                                      actorUid: currentUser?.linkedUid || undefined,
+                                      actorRole: sessionCapabilities.role,
+                                      actorAssignedStoreIds: sessionCapabilities.assignedStoreIds,
+                                      actorAssignedKioskIds: sessionCapabilities.assignedKioskIds,
+                                      actorStoreId: currentUser?.storeId,
+                                      actorDepartment: currentUser?.department,
+                                      kiosks,
+                                      target: staffUser || {
+                                        id: s.userId,
+                                        role: 'staff',
+                                        storeId: k.storeId,
+                                        assignedKioskIds: [s.kioskId],
+                                      },
+                                    });
                                   return (
                                     <div
                                       key={s.id}
@@ -699,7 +749,7 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
                                           {s.shiftName} · {s.startTime}–{s.endTime}
                                         </div>
                                       </div>
-                                      {canManageThis && (
+                                      {canInterveneThisShift && (
                                         <button
                                           type="button"
                                           disabled={deletingShiftId === s.id}
@@ -755,7 +805,7 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
       <KioskShiftFormModal
         isOpen={shiftModalOpen}
         kiosks={scopedKiosks}
-        users={users}
+        users={assignableShiftUsers}
         existingShifts={shifts}
         openings={openings}
         assignments={assignments}

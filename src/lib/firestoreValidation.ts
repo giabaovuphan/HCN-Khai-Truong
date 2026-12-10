@@ -1,5 +1,9 @@
 import type {
+  AdminRoleSimulationConfig,
   AppModuleId,
+  AttendanceAdjustmentRequestType,
+  AttendanceAdjustmentStatus,
+  AttendanceAdjustmentTarget,
   AuditLogActionType,
   AuditLogModule,
   AuditLogTargetType,
@@ -11,15 +15,27 @@ import type {
   LegacyUserRole,
   NotificationType,
   OpeningStatus,
+  PayrollAdjustmentEntry,
+  PayrollEntryKind,
+  PayrollEntryRecurrence,
+  PayrollSalaryUnitType,
+  PayrollShiftRateSlot,
+  SalaryAdvanceStatus,
+  SessionCapabilities,
+  StaffCodeConfig,
+  StaffCodeSeparator,
   TakeawayShiftTemplate,
   UnitType,
+  UserProfile,
   UserRole,
   WorkSession,
 } from '../shared/types';
 
 export const ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 export const USERNAME_REGEX = /^[a-z0-9._-]+$/;
+export const STAFF_CODE_REGEX = /^[A-Z0-9._-]+$/;
 export const DATE_YMD_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+export const MONTH_YM_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
 export const TIME_HHMM_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 export const VALID_ROLES: UserRole[] = [
@@ -41,6 +57,10 @@ export const VALID_NOTIFICATION_TYPES: NotificationType[] = [
   'staff_response',
   'kiosk_shift_assigned',
   'kiosk_feedback',
+  'attendance_adjustment_request',
+  'attendance_adjustment_result',
+  'salary_advance_request',
+  'salary_advance_result',
 ];
 export const VALID_KIOSK_SHIFT_STATUSES: KioskShiftStatus[] = ['scheduled', 'cancelled'];
 export const VALID_FEEDBACK_CATEGORIES: KioskFeedbackCategory[] = [
@@ -52,6 +72,31 @@ export const VALID_FEEDBACK_CATEGORIES: KioskFeedbackCategory[] = [
 ];
 export const VALID_FEEDBACK_PRIORITIES: KioskFeedbackPriority[] = ['low', 'medium', 'high'];
 export const VALID_FEEDBACK_STATUSES: KioskFeedbackStatus[] = ['open', 'in_progress', 'resolved'];
+export const VALID_ATTENDANCE_ADJUSTMENT_TYPES: AttendanceAdjustmentRequestType[] = [
+  'scheduled_shift',
+  'unscheduled_shift',
+];
+export const VALID_ATTENDANCE_ADJUSTMENT_TARGETS: AttendanceAdjustmentTarget[] = [
+  'check_in',
+  'check_out',
+  'both',
+];
+export const VALID_ATTENDANCE_ADJUSTMENT_STATUSES: AttendanceAdjustmentStatus[] = [
+  'pending',
+  'approved',
+  'rejected',
+  'cancelled',
+];
+export const VALID_SALARY_ADVANCE_STATUSES: SalaryAdvanceStatus[] = [
+  'pending',
+  'manager_approved',
+  'approved',
+  'rejected',
+  'disbursed',
+  'cancelled',
+];
+export const MIN_SALARY_ADVANCE_VND = 10_000;
+export const MAX_SALARY_ADVANCE_VND = 100_000_000;
 
 export const APP_MODULES: Array<{
   id: AppModuleId;
@@ -69,7 +114,7 @@ export const APP_MODULES: Array<{
     id: 'takeaway',
     label: 'Quầy Takeaway',
     shortLabel: 'Takeaway',
-    description: 'Quản lý quầy, xếp ca, chấm công GPS & phản hồi điểm bán',
+    description: 'Quản lý quầy, xếp ca, chấm công GPS, ứng lương & phản hồi điểm bán',
   },
 ];
 
@@ -84,8 +129,14 @@ export const VALID_AUDIT_TARGET_TYPES: AuditLogTargetType[] = [
   'kiosk',
   'kiosk_shift',
   'attendance',
+  'attendance_adjustment',
+  'salary_advance',
+  'payroll_standard_days',
+  'payroll_shift_rate',
+  'payroll_entry',
   'feedback',
   'user',
+  'staff_code_config',
   'unit',
   'google_request',
   'system',
@@ -109,12 +160,28 @@ export const VALID_AUDIT_ACTION_TYPES: AuditLogActionType[] = [
   'kiosk_shift_delete',
   'kiosk_checkin',
   'kiosk_checkout',
+  'attendance_manual_create',
+  'attendance_manual_update',
+  'attendance_manual_delete',
+  'attendance_adjust_request',
+  'attendance_adjust_review',
+  'attendance_adjust_cancel',
+  'salary_advance_request',
+  'salary_advance_review',
+  'salary_advance_disburse',
+  'salary_advance_cancel',
+  'payroll_standard_days_save',
+  'payroll_shift_rate_save',
+  'payroll_entry_save',
+  'payroll_entry_delete',
   'feedback_create',
   'feedback_update',
   'user_create',
   'user_update',
   'user_lock_toggle',
   'user_delete',
+  'staff_code_config',
+  'staff_code_backfill',
   'google_approve',
   'google_dismiss',
   'unit_create',
@@ -135,7 +202,11 @@ export function inferAuditModuleFromAction(actionType: AuditLogActionType): Audi
   }
   if (
     actionType.startsWith('kiosk_') ||
-    actionType.startsWith('feedback_')
+    actionType.startsWith('feedback_') ||
+    actionType.startsWith('attendance_manual_') ||
+    actionType.startsWith('attendance_adjust_') ||
+    actionType.startsWith('salary_advance_') ||
+    actionType.startsWith('payroll_')
   ) {
     return 'takeaway';
   }
@@ -206,6 +277,24 @@ export function canAccessUsersTabRole(raw: unknown): boolean {
 
 export function canAccessConfigTabRole(raw: unknown): boolean {
   return canCreateStaffRole(raw);
+}
+
+/** Only pure 'staff' accounts perform self Check-in / Check-out attendance. */
+export function isSelfAttendanceRole(raw: unknown): boolean {
+  return normalizeUserRole(raw) === 'staff';
+}
+
+/** Manager+ roles (shop_manager, store_manager, chain_manager, owner, admin) never self-clock-in. */
+export function isManagerOrAboveRole(raw: unknown): boolean {
+  return normalizeUserRole(raw) !== 'staff';
+}
+
+export function canManageAttendanceRecordsRole(raw: unknown): boolean {
+  return isManagerOrAboveRole(raw);
+}
+
+export function canManagePayrollConfigRole(raw: unknown): boolean {
+  return isManagerOrAboveRole(raw);
 }
 
 export function normalizeUnitType(raw: unknown): UnitType {
@@ -638,4 +727,742 @@ export function resolveDayOffTeamUids(params: {
   return boundTeamUids(uids);
 }
 
+export const DEFAULT_STAFF_CODE_CONFIG: StaffCodeConfig = {
+  id: 'staffCode',
+  enabled: true,
+  prefix: 'NV',
+  separator: '-',
+  padLength: 4,
+  nextSequence: 1,
+  updatedAt: '',
+};
 
+export function normalizeStaffCodePrefix(raw: unknown): string {
+  const cleaned = String(raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 12);
+  return cleaned || 'NV';
+}
+
+export function normalizeStaffCodeSeparator(raw: unknown): StaffCodeSeparator {
+  const val = String(raw ?? '-').trim();
+  if (val === '_' || val === '') return val;
+  return '-';
+}
+
+export function normalizeStaffCodeConfig(raw?: Partial<StaffCodeConfig> | null): StaffCodeConfig {
+  const padRaw = Number(raw?.padLength);
+  const seqRaw = Number(raw?.nextSequence);
+  return {
+    id: 'staffCode',
+    enabled: raw?.enabled !== false,
+    prefix: normalizeStaffCodePrefix(raw?.prefix ?? DEFAULT_STAFF_CODE_CONFIG.prefix),
+    separator: normalizeStaffCodeSeparator(raw?.separator ?? DEFAULT_STAFF_CODE_CONFIG.separator),
+    padLength: Number.isFinite(padRaw) ? Math.min(8, Math.max(2, Math.round(padRaw))) : 4,
+    nextSequence: Number.isFinite(seqRaw) ? Math.min(999_999, Math.max(1, Math.floor(seqRaw))) : 1,
+    updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : '',
+    ...(typeof raw?.updatedByUid === 'string' && raw.updatedByUid
+      ? { updatedByUid: raw.updatedByUid }
+      : {}),
+  };
+}
+
+export function normalizeStaffCodeInput(raw: unknown): string {
+  const cleaned = String(raw ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '')
+    .slice(0, 32);
+  if (!cleaned) return '';
+  if (!STAFF_CODE_REGEX.test(cleaned)) {
+    throw new Error('Mã nhân viên chỉ được chứa chữ không dấu A-Z, số 0-9 và ký tự (- _ .).');
+  }
+  return cleaned;
+}
+
+export function formatStaffCode(
+  sequence: number,
+  config: Pick<StaffCodeConfig, 'prefix' | 'separator' | 'padLength'> = DEFAULT_STAFF_CODE_CONFIG
+): string {
+  const safeSeq = Math.max(1, Math.floor(Number.isFinite(sequence) ? sequence : 1));
+  const prefix = normalizeStaffCodePrefix(config.prefix);
+  const separator = normalizeStaffCodeSeparator(config.separator);
+  const padLength = Math.min(8, Math.max(2, Math.round(Number(config.padLength) || 4)));
+  const numPart = String(safeSeq).padStart(padLength, '0');
+  return `${prefix}${separator}${numPart}`;
+}
+
+export function isDuplicateStaffCode(
+  candidateCode: string,
+  users: Array<{ id: string; staffCode?: string }>,
+  excludeUserId?: string
+): boolean {
+  const target = String(candidateCode || '').trim().toUpperCase();
+  if (!target) return false;
+  return users.some(
+    (u) => u.id !== excludeUserId && String(u.staffCode || '').trim().toUpperCase() === target
+  );
+}
+
+export function computeNextAvailableStaffCode(
+  config: StaffCodeConfig,
+  users: Array<{ id: string; staffCode?: string }>,
+  excludeUserId?: string
+): { code: string; sequenceUsed: number; nextSequence: number } {
+  const normalized = normalizeStaffCodeConfig(config);
+  const used = new Set(
+    users
+      .filter((u) => u.id !== excludeUserId)
+      .map((u) => String(u.staffCode || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+  let seq = normalized.nextSequence;
+  let guard = 0;
+  while (guard < 10_000) {
+    const candidate = formatStaffCode(seq, normalized).toUpperCase();
+    if (!used.has(candidate)) {
+      return {
+        code: candidate,
+        sequenceUsed: seq,
+        nextSequence: Math.min(999_999, seq + 1),
+      };
+    }
+    seq += 1;
+    guard += 1;
+  }
+  throw new Error('Không thể tìm được mã nhân viên khả dụng tiếp theo.');
+}
+
+export function validateSalaryAdvanceAmount(raw: unknown): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || !Number.isInteger(num)) {
+    throw new Error('Số tiền ứng lương phải là số nguyên (VNĐ).');
+  }
+  if (num < MIN_SALARY_ADVANCE_VND || num > MAX_SALARY_ADVANCE_VND) {
+    throw new Error(
+      `Số tiền ứng lương phải từ ${MIN_SALARY_ADVANCE_VND.toLocaleString('vi-VN')} đ đến ${MAX_SALARY_ADVANCE_VND.toLocaleString('vi-VN')} đ.`
+    );
+  }
+  return num;
+}
+
+export function validateTargetMonthYM(raw: unknown): string {
+  const val = String(raw ?? '').trim();
+  if (!MONTH_YM_REGEX.test(val)) {
+    throw new Error('Kỳ lương phải đúng định dạng YYYY-MM.');
+  }
+  return val;
+}
+
+export function canApproveSalaryAdvanceRole(role: LegacyUserRole): boolean {
+  const normalized = normalizeUserRole(role);
+  return (
+    normalized === 'admin' ||
+    normalized === 'owner' ||
+    normalized === 'chain_manager' ||
+    normalized === 'store_manager'
+  );
+}
+
+export function canManagerReviewScopedRequest(params: {
+  actorUid: string;
+  actorRole: LegacyUserRole;
+  actorAssignedStoreIds?: string[];
+  actorAssignedKioskIds?: string[];
+  requesterUid: string;
+  requestStoreId?: string;
+  requestKioskId?: string;
+}): boolean {
+  if (!params.actorUid || params.actorUid === params.requesterUid) {
+    return false;
+  }
+  const role = normalizeUserRole(params.actorRole);
+  if (role === 'admin' || role === 'owner') return true;
+  if (role !== 'chain_manager' && role !== 'store_manager') return false;
+
+  const stores = sanitizeStoreIds(params.actorAssignedStoreIds);
+  const kiosks = sanitizeKioskIds(params.actorAssignedKioskIds);
+  if (role === 'chain_manager' && stores.length === 0 && kiosks.length === 0) {
+    return true;
+  }
+  if (params.requestKioskId && kiosks.includes(params.requestKioskId)) {
+    return true;
+  }
+  if (params.requestStoreId && stores.includes(params.requestStoreId)) {
+    return true;
+  }
+  return false;
+}
+
+export function isSalaryAdvanceStage1Role(role: LegacyUserRole): boolean {
+  const normalized = normalizeUserRole(role);
+  return normalized === 'store_manager' || normalized === 'chain_manager';
+}
+
+export function isSalaryAdvanceFinalApproverRole(role: LegacyUserRole): boolean {
+  const normalized = normalizeUserRole(role);
+  return normalized === 'owner' || normalized === 'admin';
+}
+
+export function canActorReviewSalaryAdvanceStep(params: {
+  actorUid: string;
+  actorUserId?: string;
+  actorRole: LegacyUserRole;
+  actorAssignedStoreIds?: string[];
+  actorAssignedKioskIds?: string[];
+  request: {
+    userId: string;
+    userUid: string;
+    storeId: string;
+    kioskId?: string;
+    status: SalaryAdvanceStatus;
+  };
+}): 'stage1' | 'stage2' | null {
+  const { request } = params;
+  if (!params.actorUid) return null;
+  if (params.actorUserId && request.userId === params.actorUserId) return null;
+  if (request.userUid && request.userUid === params.actorUid) return null;
+
+  const canScope = canManagerReviewScopedRequest({
+    actorUid: params.actorUid,
+    actorRole: params.actorRole,
+    actorAssignedStoreIds: params.actorAssignedStoreIds,
+    actorAssignedKioskIds: params.actorAssignedKioskIds,
+    requesterUid: request.userUid || request.userId,
+    requestStoreId: request.storeId,
+    requestKioskId: request.kioskId,
+  });
+  if (!canScope) return null;
+
+  if (isSalaryAdvanceFinalApproverRole(params.actorRole)) {
+    if (request.status === 'pending' || request.status === 'manager_approved') {
+      return 'stage2';
+    }
+    return null;
+  }
+
+  if (isSalaryAdvanceStage1Role(params.actorRole) && request.status === 'pending') {
+    return 'stage1';
+  }
+  return null;
+}
+
+/** Check if an actor (Manager+ within assigned unit scope, or Owner/Admin globally) manages a store/kiosk. */
+export function canActorManageUnitScope(params: {
+  actorRole: LegacyUserRole;
+  actorAssignedStoreIds?: string[];
+  actorAssignedKioskIds?: string[];
+  storeId?: string;
+  kioskId?: string;
+  kioskStoreId?: string;
+}): boolean {
+  const role = normalizeUserRole(params.actorRole);
+  if (role === 'admin' || role === 'owner') return true;
+  if (role === 'staff') return false;
+
+  const stores = sanitizeStoreIds(params.actorAssignedStoreIds);
+  const kiosks = sanitizeKioskIds(params.actorAssignedKioskIds);
+  if (role === 'chain_manager' && stores.length === 0 && kiosks.length === 0) {
+    return true;
+  }
+  if (params.kioskId && kiosks.includes(params.kioskId)) {
+    return true;
+  }
+  const effectiveStoreId = params.storeId || params.kioskStoreId || '';
+  if (effectiveStoreId && stores.includes(effectiveStoreId)) {
+    return true;
+  }
+  return false;
+}
+
+export const VALID_PAYROLL_UNIT_TYPES: PayrollSalaryUnitType[] = ['per_shift', 'per_hour'];
+export const VALID_PAYROLL_ENTRY_KINDS: PayrollEntryKind[] = ['allowance', 'bonus', 'deduction'];
+export const VALID_PAYROLL_RECURRENCES: PayrollEntryRecurrence[] = [
+  'monthly_fixed',
+  'monthly_adhoc',
+];
+export const MAX_PAYROLL_AMOUNT_VND = 500_000_000;
+
+/**
+ * Counts working days in a month excluding Sundays (dayOfWeek === 0).
+ * Month is 1-indexed (1..12).
+ */
+export function computeDefaultStandardWorkDaysForMonth(year: number, month1To12: number): number {
+  const safeYear = Math.min(2099, Math.max(2000, Math.floor(year)));
+  const safeMonth = Math.min(12, Math.max(1, Math.floor(month1To12)));
+  const daysInMonth = new Date(Date.UTC(safeYear, safeMonth, 0)).getUTCDate();
+  let workDays = 0;
+  for (let day = 1; day <= daysInMonth; day += 1) {
+    const dow = new Date(Date.UTC(safeYear, safeMonth - 1, day)).getUTCDay();
+    if (dow !== 0) {
+      workDays += 1;
+    }
+  }
+  return workDays;
+}
+
+export function buildDefaultStandardWorkDaysYear(year: number): Record<string, number> {
+  const result: Record<string, number> = {};
+  for (let m = 1; m <= 12; m += 1) {
+    const key = String(m).padStart(2, '0');
+    result[key] = computeDefaultStandardWorkDaysForMonth(year, m);
+  }
+  return result;
+}
+
+export function normalizeStandardWorkDaysMap(year: number, raw: unknown): Record<string, number> {
+  const defaults = buildDefaultStandardWorkDaysYear(year);
+  if (!raw || typeof raw !== 'object') return defaults;
+  const record = raw as Record<string, unknown>;
+  const out: Record<string, number> = {};
+  for (let m = 1; m <= 12; m += 1) {
+    const key = String(m).padStart(2, '0');
+    const maxDays = new Date(Date.UTC(year, m, 0)).getUTCDate();
+    const rawVal = Number(record[key]);
+    if (Number.isFinite(rawVal) && rawVal >= 1 && rawVal <= maxDays) {
+      out[key] = Math.round(rawVal);
+    } else {
+      out[key] = defaults[key];
+    }
+  }
+  return out;
+}
+
+export function validatePayrollAmount(raw: unknown, label = 'Số tiền'): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || !Number.isInteger(num) || num < 0 || num > MAX_PAYROLL_AMOUNT_VND) {
+    throw new Error(
+      `${label} phải là số nguyên từ 0 đến ${MAX_PAYROLL_AMOUNT_VND.toLocaleString('vi-VN')} đ.`
+    );
+  }
+  return num;
+}
+
+export function buildDefaultPayrollShiftRates(): PayrollShiftRateSlot[] {
+  return [
+    { slotIndex: 1, shiftName: 'Ca 1', unitType: 'per_shift', amount: 0 },
+    { slotIndex: 2, shiftName: 'Ca 2', unitType: 'per_shift', amount: 0 },
+    { slotIndex: 3, shiftName: 'Ca 3', unitType: 'per_shift', amount: 0 },
+  ];
+}
+
+export function sanitizePayrollShiftRates(raw: unknown): PayrollShiftRateSlot[] {
+  const bySlot = new Map<1 | 2 | 3, PayrollShiftRateSlot>();
+  for (const def of buildDefaultPayrollShiftRates()) {
+    bySlot.set(def.slotIndex, def);
+  }
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      const rawIdx = Number(obj.slotIndex);
+      if (rawIdx !== 1 && rawIdx !== 2 && rawIdx !== 3) continue;
+      const slotIndex = rawIdx as 1 | 2 | 3;
+      const shiftName = clampString(obj.shiftName || `Ca ${slotIndex}`, 60) || `Ca ${slotIndex}`;
+      const unitType: PayrollSalaryUnitType =
+        obj.unitType === 'per_hour' ? 'per_hour' : 'per_shift';
+      const rawAmount = Number(obj.amount);
+      const amount =
+        Number.isFinite(rawAmount) && rawAmount >= 0
+          ? Math.min(MAX_PAYROLL_AMOUNT_VND, Math.round(rawAmount))
+          : 0;
+      bySlot.set(slotIndex, { slotIndex, shiftName, unitType, amount });
+    }
+  }
+  return [1, 2, 3].map((idx) => bySlot.get(idx as 1 | 2 | 3)!);
+}
+
+export function doesPayrollEntryApplyToMonth(
+  entry: Pick<PayrollAdjustmentEntry, 'recurrence' | 'targetMonth' | 'isActive'>,
+  yearMonthYM: string
+): boolean {
+  if (!entry.isActive) return false;
+  if (!MONTH_YM_REGEX.test(yearMonthYM) || !MONTH_YM_REGEX.test(entry.targetMonth)) {
+    return false;
+  }
+  if (entry.recurrence === 'monthly_fixed') {
+    return entry.targetMonth <= yearMonthYM;
+  }
+  return entry.targetMonth === yearMonthYM;
+}
+
+export const ROLE_HIERARCHY_RANK: Record<UserRole, number> = {
+  admin: 5,
+  owner: 4,
+  chain_manager: 3,
+  store_manager: 2,
+  shop_manager: 1,
+  staff: 0,
+};
+
+export function getRoleHierarchyRank(role: LegacyUserRole): number {
+  const normalized = normalizeUserRole(role);
+  return ROLE_HIERARCHY_RANK[normalized] ?? 0;
+}
+
+export interface DirectSupervisionTarget {
+  id: string;
+  role: LegacyUserRole;
+  linkedUid?: string;
+  storeId?: string;
+  assignedStoreIds?: string[];
+  assignedKioskIds?: string[];
+  department?: string;
+  createdByUid?: string;
+  directManagerId?: string;
+  directManagerUid?: string;
+}
+
+export interface DirectSupervisionParams {
+  actorUserId?: string;
+  actorUid?: string;
+  actorRole: LegacyUserRole;
+  actorAssignedStoreIds?: string[];
+  actorAssignedKioskIds?: string[];
+  actorStoreId?: string;
+  actorDepartment?: string;
+  kiosks?: Array<{ id: string; storeId?: string }>;
+  kioskStoreId?: string;
+  target: DirectSupervisionTarget | null | undefined;
+}
+
+/**
+ * Determines whether an actor is a global authority (Admin/Owner) or direct supervising manager
+ * for a given subordinate profile. Prevents peer managers and unrelated store/kiosk managers
+ * from accessing or interfering with staff outside their direct management.
+ */
+export function canActorSuperviseTargetStaff(params: DirectSupervisionParams): boolean {
+  const { target } = params;
+  if (!target) return false;
+
+  const actorUserId = String(params.actorUserId || '').trim();
+  const actorUid = String(params.actorUid || '').trim();
+  const targetLinkedUid = String(target.linkedUid || '').trim();
+
+  if (actorUserId && target.id === actorUserId) return false;
+  if (actorUid && targetLinkedUid && targetLinkedUid === actorUid) return false;
+
+  const actorRole = normalizeUserRole(params.actorRole);
+  if (actorRole === 'admin' || actorRole === 'owner') return true;
+  if (actorRole === 'staff') return false;
+
+  const targetRole = normalizeUserRole(target.role);
+  if (getRoleHierarchyRank(actorRole) <= getRoleHierarchyRank(targetRole)) {
+    return false;
+  }
+
+  const explicitMgrId = String(target.directManagerId || '').trim();
+  const explicitMgrUid = String(target.directManagerUid || '').trim();
+  const hasExplicitManager = Boolean(explicitMgrId || explicitMgrUid);
+  const matchesExplicitManager = Boolean(
+    (actorUserId && explicitMgrId && actorUserId === explicitMgrId) ||
+      (actorUid && explicitMgrUid && actorUid === explicitMgrUid)
+  );
+  if (matchesExplicitManager) return true;
+  if (hasExplicitManager && actorRole !== 'chain_manager') {
+    return false;
+  }
+
+  const actorStores = resolveEffectiveUserStoreIds({
+    assignedStoreIds: params.actorAssignedStoreIds,
+    storeId: params.actorStoreId,
+  });
+  const actorKiosks = sanitizeKioskIds(params.actorAssignedKioskIds ?? []);
+
+  if (actorRole === 'chain_manager' && actorStores.length === 0 && actorKiosks.length === 0) {
+    return true;
+  }
+
+  const targetStores = resolveEffectiveUserStoreIds({
+    assignedStoreIds: target.assignedStoreIds,
+    storeId: target.storeId,
+  });
+  const targetKiosks = sanitizeKioskIds(target.assignedKioskIds ?? []);
+  const kioskStoreIds = [
+    ...(params.kioskStoreId ? [String(params.kioskStoreId)] : []),
+    ...(params.kiosks || [])
+      .filter((k) => Boolean(k.storeId) && targetKiosks.includes(k.id))
+      .map((k) => String(k.storeId)),
+  ];
+
+  if (storesIntersect(actorStores, [...targetStores, ...kioskStoreIds])) {
+    return true;
+  }
+  if (actorKiosks.length > 0 && targetKiosks.some((kid) => actorKiosks.includes(kid))) {
+    return true;
+  }
+  if (actorUid && target.createdByUid && target.createdByUid === actorUid) {
+    return true;
+  }
+  if (actorRole === 'shop_manager') {
+    const actorDeptKey = normalizeStoreNameKey(params.actorDepartment);
+    const targetDeptKey = normalizeStoreNameKey(target.department);
+    if (actorDeptKey && targetDeptKey && actorDeptKey === targetDeptKey) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function canActorViewStaffPayroll(params: DirectSupervisionParams): boolean {
+  const { target } = params;
+  if (!target) return false;
+  const actorUserId = String(params.actorUserId || '').trim();
+  const actorUid = String(params.actorUid || '').trim();
+  const targetLinkedUid = String(target.linkedUid || '').trim();
+  if ((actorUserId && target.id === actorUserId) || (actorUid && targetLinkedUid === actorUid)) {
+    return true;
+  }
+  const actorRole = normalizeUserRole(params.actorRole);
+  if (actorRole === 'admin' || actorRole === 'owner') return true;
+  if (actorRole === 'staff') return false;
+
+  const targetRole = normalizeUserRole(target.role);
+  if (actorRole === 'chain_manager') {
+    if (
+      targetRole !== 'store_manager' &&
+      targetRole !== 'shop_manager' &&
+      targetRole !== 'staff'
+    ) {
+      return false;
+    }
+    return canActorSuperviseTargetStaff(params);
+  }
+  if (actorRole === 'store_manager' || actorRole === 'shop_manager') {
+    if (targetRole !== 'staff') return false;
+    return canActorSuperviseTargetStaff(params);
+  }
+  return false;
+}
+
+export function canActorEditStaffPayroll(params: DirectSupervisionParams): boolean {
+  const { target } = params;
+  if (!target) return false;
+  const actorRole = normalizeUserRole(params.actorRole);
+  if (actorRole === 'admin' || actorRole === 'owner') return true;
+  if (actorRole === 'staff') return false;
+
+  const targetRole = normalizeUserRole(target.role);
+  if (actorRole === 'chain_manager') {
+    if (
+      targetRole !== 'store_manager' &&
+      targetRole !== 'shop_manager' &&
+      targetRole !== 'staff'
+    ) {
+      return false;
+    }
+    return canActorSuperviseTargetStaff(params);
+  }
+  if (actorRole === 'store_manager' || actorRole === 'shop_manager') {
+    if (targetRole !== 'staff') return false;
+    return canActorSuperviseTargetStaff(params);
+  }
+  return false;
+}
+
+export function canActorInterveneAttendance(params: DirectSupervisionParams): boolean {
+  const { target } = params;
+  if (!target) return false;
+  if (normalizeUserRole(target.role) !== 'staff') {
+    return false;
+  }
+  return canActorSuperviseTargetStaff(params);
+}
+
+export interface ContextualHeaderTitleParams {
+  hubMode:
+    | 'home'
+    | 'tasks'
+    | 'profile'
+    | 'workspace'
+    | 'payroll_config'
+    | 'payroll_estimate'
+    | 'my_salary';
+  activeWorkspace: 'opening' | 'takeaway' | 'config';
+  openingTab: 'schedule' | 'map' | 'notifications';
+  takeawayTab:
+    | 'tk_attendance'
+    | 'tk_salary'
+    | 'tk_kiosks'
+    | 'tk_map'
+    | 'tk_feedback'
+    | 'notifications';
+  configTab?: 'users' | 'approvals' | 'system';
+}
+
+export function getContextualHeaderTitle(params: ContextualHeaderTitleParams): string {
+  if (params.hubMode === 'home') return 'Trang chủ';
+  if (params.hubMode === 'tasks') return 'Tác vụ';
+  if (params.hubMode === 'profile') return 'Cá nhân';
+  if (params.hubMode === 'payroll_config') return 'Cấu hình lương';
+  if (params.hubMode === 'payroll_estimate') return 'Bảng tính lương dự kiến';
+  if (params.hubMode === 'my_salary') return 'Lương của tôi';
+
+  if (params.activeWorkspace === 'config') {
+    if (params.configTab === 'approvals') return 'Duyệt Google';
+    if (params.configTab === 'system') return 'Hệ thống';
+    return 'Nhân sự & Mã NV';
+  }
+
+  if (params.activeWorkspace === 'opening') {
+    if (params.openingTab === 'map') return 'Bản đồ Khai Trương';
+    if (params.openingTab === 'notifications') return 'Thông báo';
+    return 'Lịch Khai Trương';
+  }
+
+  if (params.takeawayTab === 'tk_attendance') return 'Chấm công';
+  if (params.takeawayTab === 'tk_salary') return 'Ứng lương';
+  if (params.takeawayTab === 'tk_kiosks') return 'Quầy & Phân ca';
+  if (params.takeawayTab === 'tk_map') return 'Bản đồ Quầy';
+  if (params.takeawayTab === 'tk_feedback') return 'Phản hồi điểm bán';
+  return 'Thông báo';
+}
+
+export function buildDefaultRoleSimulationConfig(
+  role: LegacyUserRole,
+  stores?: Array<{ id: string; isActive?: boolean }>
+): AdminRoleSimulationConfig {
+  const normalizedRole = normalizeUserRole(role);
+  const unitScoped =
+    normalizedRole === 'chain_manager' ||
+    normalizedRole === 'store_manager' ||
+    normalizedRole === 'shop_manager' ||
+    normalizedRole === 'staff';
+  const activeStores = (stores || []).filter((s) => s.isActive !== false && Boolean(s.id));
+  const fallbackStores = activeStores.length > 0 ? activeStores : (stores || []).filter((s) => Boolean(s.id));
+  const assignedStoreIds = unitScoped && fallbackStores.length > 0 ? [fallbackStores[0].id] : [];
+  const allowedWorkspaces: AppModuleId[] = ['opening', 'takeaway'];
+  return {
+    role: normalizedRole,
+    assignedStoreIds,
+    assignedKioskIds: [],
+    allowedWorkspaces,
+    defaultWorkspace: 'opening',
+    canScheduleOpenings: defaultCanScheduleOpeningsForRole(normalizedRole),
+  };
+}
+
+export function sanitizeAdminRoleSimulationConfig(
+  raw: unknown
+): AdminRoleSimulationConfig | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (!isValidRoleInput(obj.role)) return null;
+  const role = normalizeUserRole(obj.role);
+  const rawAllowed = sanitizeAllowedWorkspaces(obj.allowedWorkspaces);
+  const allowedWorkspaces: AppModuleId[] =
+    rawAllowed.length > 0 ? rawAllowed : ['opening', 'takeaway'];
+  const defaultWorkspace = resolveDefaultWorkspace(obj.defaultWorkspace, allowedWorkspaces);
+  const isGlobal = role === 'admin' || role === 'owner';
+  const assignedStoreIds =
+    !isGlobal && canSelectMultipleStoresRole(role) ? sanitizeStoreIds(obj.assignedStoreIds) : [];
+  const assignedKioskIds =
+    !isGlobal && (role === 'chain_manager' || role === 'store_manager')
+      ? sanitizeKioskIds(obj.assignedKioskIds)
+      : [];
+  const canScheduleOpenings = resolveCanScheduleOpenings(role, obj.canScheduleOpenings);
+  return {
+    role,
+    assignedStoreIds,
+    assignedKioskIds,
+    allowedWorkspaces,
+    defaultWorkspace,
+    canScheduleOpenings,
+  };
+}
+
+/**
+ * Pure capability projector for Admin Role Switcher test mode.
+ * Strictly refuses to elevate or mutate capabilities unless realCapabilities is an active 'admin'.
+ */
+export function resolveSimulatedSessionCapabilities(
+  realCapabilities: SessionCapabilities,
+  simulation: AdminRoleSimulationConfig | null | undefined
+): SessionCapabilities {
+  if (!realCapabilities.isActive || realCapabilities.role !== 'admin' || !simulation) {
+    return realCapabilities;
+  }
+
+  const role = normalizeUserRole(simulation.role);
+  const rawAllowed = sanitizeAllowedWorkspaces(simulation.allowedWorkspaces);
+  const allowedWorkspaces: AppModuleId[] =
+    rawAllowed.length > 0 ? rawAllowed : ['opening', 'takeaway'];
+  const defaultWorkspace = resolveDefaultWorkspace(simulation.defaultWorkspace, allowedWorkspaces);
+
+  const isGlobalOperator = role === 'admin' || role === 'owner';
+  const assignedStoreIds =
+    !isGlobalOperator && canSelectMultipleStoresRole(role)
+      ? sanitizeStoreIds(simulation.assignedStoreIds)
+      : [];
+  const assignedKioskIds =
+    !isGlobalOperator && (role === 'chain_manager' || role === 'store_manager')
+      ? sanitizeKioskIds(simulation.assignedKioskIds)
+      : [];
+
+  const canManageSchedule = isChainOperatorRole(role);
+  const canScheduleOpenings = resolveCanScheduleOpenings(role, simulation.canScheduleOpenings);
+  const canManageTakeawayChain = hasGlobalTakeawayAccessRole(role);
+  const canManageAssignedKiosks =
+    canManageTakeawayChain ||
+    Boolean(
+      (role === 'chain_manager' || role === 'store_manager') &&
+        (assignedKioskIds.length > 0 || assignedStoreIds.length > 0)
+    );
+  const canManageUsers = role === 'admin';
+  const canCreateStaff = canCreateStaffRole(role);
+  const canApproveGoogleLink = canApproveGoogleLinkRole(role);
+  const canEditGoOpening = canEditGoOpeningRole(role);
+  const canAccessConfigTab = canAccessConfigTabRole(role);
+
+  return {
+    isActive: true,
+    role,
+    allowedWorkspaces,
+    defaultWorkspace,
+    canAccessConfigTab,
+    canManageSchedule,
+    canScheduleOpenings,
+    canManageTakeawayChain,
+    canManageAssignedKiosks,
+    assignedStoreIds,
+    assignedKioskIds,
+    canManageUsers,
+    canCreateStaff,
+    canApproveGoogleLink,
+    canEditGoOpening,
+    isBootstrapSession: realCapabilities.isBootstrapSession && role === 'admin',
+    staffId: realCapabilities.staffId,
+  };
+}
+
+export function applySimulatedRoleToUserProfile(
+  profile: UserProfile,
+  capabilities: SessionCapabilities,
+  isSimulating: boolean
+): UserProfile {
+  const activeAllowed = resolveAllowedWorkspaces(capabilities.allowedWorkspaces);
+  const activeDefault = resolveDefaultWorkspace(capabilities.defaultWorkspace, activeAllowed);
+  const assignedStoreIds = isSimulating
+    ? capabilities.assignedStoreIds ?? []
+    : capabilities.assignedStoreIds ?? profile.assignedStoreIds;
+  const storeId = isSimulating
+    ? assignedStoreIds && assignedStoreIds.length > 0
+      ? assignedStoreIds[0]
+      : ''
+    : profile.storeId || '';
+  return {
+    ...profile,
+    role: capabilities.role,
+    canScheduleOpenings: capabilities.canScheduleOpenings,
+    allowedWorkspaces: activeAllowed,
+    defaultWorkspace: activeDefault,
+    assignedStoreIds,
+    assignedKioskIds: capabilities.assignedKioskIds,
+    storeId,
+  };
+}

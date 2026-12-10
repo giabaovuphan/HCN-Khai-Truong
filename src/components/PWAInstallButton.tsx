@@ -83,7 +83,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'm
                 <div className="w-8 h-8 rounded-lg bg-orange-600 text-white flex items-center justify-center shrink-0">
                   <Smartphone className="w-4 h-4" />
                 </div>
-                <h3 id="pwa-install-guide-title" className="text-sm font-bold text-white dark:text-zinc-100">Cài đặt HCN Khai Trương</h3>
+                <h3 id="pwa-install-guide-title" className="text-sm font-bold text-white dark:text-zinc-100">Cài đặt HCN Staff</h3>
               </div>
               <button
                 type="button"

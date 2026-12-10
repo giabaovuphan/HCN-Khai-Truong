@@ -12,7 +12,7 @@ import {
   initializeFirestore,
   type Firestore,
 } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+import firebaseConfig from 'virtual:firebase-client-config';
 
 export const app = initializeApp(firebaseConfig);
 

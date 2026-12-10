@@ -321,7 +321,7 @@ export function usePushNotifications({ uid, staffId, teamUids, apiFetch }: UsePu
       if (perm !== 'granted') {
         setErrorMsg(
           env.isIOS
-            ? 'Quyền Thông báo trên iPhone đang bị từ chối. Hãy mở Cài đặt iPhone → HCN Khai Trương (hoặc Safari) → Thông báo → bật Cho phép thông báo rồi thử lại.'
+            ? 'Quyền Thông báo trên iPhone đang bị từ chối. Hãy mở Cài đặt iPhone → HCN Staff (hoặc Safari) → Thông báo → bật Cho phép thông báo rồi thử lại.'
             : 'Bạn chưa cấp quyền Thông báo cho trình duyệt. Hãy bật quyền Thông báo trong cài đặt trình duyệt rồi thử lại.'
         );
         return;
@@ -510,3 +510,6 @@ export function usePushNotifications({ uid, staffId, teamUids, apiFetch }: UsePu
     recheckPermission,
   };
 }
+
+export type UsePushNotificationsResult = ReturnType<typeof usePushNotifications>;
+

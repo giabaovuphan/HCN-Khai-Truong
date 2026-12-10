@@ -29,7 +29,7 @@ interface RoleUserGuideModalProps {
   currentUserRole: UserRole;
   allowedWorkspaces: AppModuleId[];
   canAccessConfigTab: boolean;
-  activeWorkspace: TopWorkspace;
+  activeWorkspace?: TopWorkspace;
   onClose: () => void;
   onStartInteractiveTour?: () => void;
 }

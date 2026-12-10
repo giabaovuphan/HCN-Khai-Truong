@@ -3,6 +3,7 @@ import { BookOpen, Check, ChevronLeft, ChevronRight, Compass, X } from 'lucide-r
 import type { TopWorkspace } from '../shared/types';
 import type {
   OnboardingAppTab,
+  OnboardingHubMode,
   OnboardingRoleGroup,
   OnboardingTakeawayTab,
   OnboardingTipStep,
@@ -14,8 +15,10 @@ interface OnboardingTourOverlayProps {
   steps: OnboardingTipStep[];
   roleGroup: OnboardingRoleGroup;
   tourRoleTitle?: string;
+  activeHubMode?: OnboardingHubMode;
   activeWorkspace?: TopWorkspace;
   activeTab: OnboardingAppTab;
+  onRequestHubMode?: (mode: OnboardingHubMode) => void;
   onRequestWorkspace?: (workspace: TopWorkspace) => void;
   onRequestTab: (tab: OnboardingAppTab) => void;
   onRequestTakeawayTab?: (tab: OnboardingTakeawayTab) => void;
@@ -50,8 +53,10 @@ export const OnboardingTourOverlay: React.FC<OnboardingTourOverlayProps> = ({
   steps,
   roleGroup,
   tourRoleTitle,
+  activeHubMode,
   activeWorkspace,
   activeTab,
+  onRequestHubMode,
   onRequestWorkspace,
   onRequestTab,
   onRequestTakeawayTab,
@@ -85,34 +90,42 @@ export const OnboardingTourOverlay: React.FC<OnboardingTourOverlayProps> = ({
     }
   }, [stepIndex, steps.length]);
 
-  // Switch workspace & tab automatically when a step requires a different workspace/tab
+  // Switch hubMode, workspace & tab automatically when a step requires a different destination
   useEffect(() => {
     if (!isOpen || !currentStep) return;
-    if (
-      currentStep.requiredWorkspace &&
-      activeWorkspace &&
-      activeWorkspace !== currentStep.requiredWorkspace &&
-      onRequestWorkspace
-    ) {
-      onRequestWorkspace(currentStep.requiredWorkspace);
+    const targetHubMode: OnboardingHubMode = currentStep.requiredHubMode ?? 'workspace';
+    if (activeHubMode && activeHubMode !== targetHubMode && onRequestHubMode) {
+      onRequestHubMode(targetHubMode);
     }
-    if (
-      currentStep.requiredWorkspace === 'takeaway' &&
-      currentStep.requiredTakeawayTab &&
-      onRequestTakeawayTab
-    ) {
-      onRequestTakeawayTab(currentStep.requiredTakeawayTab);
-    } else if (
-      (!currentStep.requiredWorkspace || currentStep.requiredWorkspace === 'opening') &&
-      activeTab !== currentStep.requiredTab
-    ) {
-      onRequestTab(currentStep.requiredTab);
+    if (targetHubMode === 'workspace') {
+      if (
+        currentStep.requiredWorkspace &&
+        activeWorkspace &&
+        activeWorkspace !== currentStep.requiredWorkspace &&
+        onRequestWorkspace
+      ) {
+        onRequestWorkspace(currentStep.requiredWorkspace);
+      }
+      if (
+        currentStep.requiredWorkspace === 'takeaway' &&
+        currentStep.requiredTakeawayTab &&
+        onRequestTakeawayTab
+      ) {
+        onRequestTakeawayTab(currentStep.requiredTakeawayTab);
+      } else if (
+        (!currentStep.requiredWorkspace || currentStep.requiredWorkspace === 'opening') &&
+        activeTab !== currentStep.requiredTab
+      ) {
+        onRequestTab(currentStep.requiredTab);
+      }
     }
   }, [
     isOpen,
     currentStep,
+    activeHubMode,
     activeWorkspace,
     activeTab,
+    onRequestHubMode,
     onRequestWorkspace,
     onRequestTab,
     onRequestTakeawayTab,
@@ -136,7 +149,7 @@ export const OnboardingTourOverlay: React.FC<OnboardingTourOverlayProps> = ({
         return;
       }
 
-      const stepKey = `${currentStep.id}|${activeTab}`;
+      const stepKey = `${currentStep.id}|${activeHubMode || ''}|${activeTab}`;
       if (shouldScrollIntoView && lastScrolledStepKeyRef.current !== stepKey) {
         lastScrolledStepKeyRef.current = stepKey;
         const rectBefore = el.getBoundingClientRect();
@@ -172,7 +185,7 @@ export const OnboardingTourOverlay: React.FC<OnboardingTourOverlayProps> = ({
         height: Math.min(rect.height + pad * 2, maxHeight),
       });
     },
-    [isOpen, currentStep, activeTab]
+    [isOpen, currentStep, activeHubMode, activeTab]
   );
 
   useLayoutEffect(() => {
@@ -180,9 +193,10 @@ export const OnboardingTourOverlay: React.FC<OnboardingTourOverlayProps> = ({
 
     measureCurrentTarget(true);
 
-    // Re-measure after tab switch / scroll animations settle
+    // Re-measure after lazy chunks, hub transitions, and scroll animations settle
     const t1 = window.setTimeout(() => measureCurrentTarget(true), 90);
     const t2 = window.setTimeout(() => measureCurrentTarget(false), 320);
+    const t3 = window.setTimeout(() => measureCurrentTarget(false), 650);
 
     const handleReposition = () => measureCurrentTarget(false);
     window.addEventListener('resize', handleReposition);
@@ -191,10 +205,11 @@ export const OnboardingTourOverlay: React.FC<OnboardingTourOverlayProps> = ({
     return () => {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
+      window.clearTimeout(t3);
       window.removeEventListener('resize', handleReposition);
       window.removeEventListener('scroll', handleReposition, true);
     };
-  }, [isOpen, currentStep, activeTab, measureCurrentTarget]);
+  }, [isOpen, currentStep, activeHubMode, activeWorkspace, activeTab, measureCurrentTarget]);
 
   const handleNext = useCallback(() => {
     if (stepIndex >= steps.length - 1) {
