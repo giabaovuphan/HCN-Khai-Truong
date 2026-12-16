@@ -3,7 +3,6 @@ import { registerSW } from 'virtual:pwa-register';
 import {
   clearStaticBrowserCaches,
   triggerServiceWorkerUpdates,
-  unregisterAllServiceWorkers,
 } from '../lib/pwaCacheReset';
 import {
   APP_VERSION_TAG,
@@ -73,24 +72,19 @@ export function useAppVersionSync() {
 
     try {
       await clearStaticBrowserCaches();
-      if (pendingUpdate?.source === 'server') {
-        await Promise.race([
-          unregisterAllServiceWorkers(),
-          new Promise<void>((resolve) => window.setTimeout(resolve, 1200)),
-        ]);
-      } else if (updateSwFnRef.current) {
+      // Always update Service Worker in-place (never unregister!) so Android/iOS PWA Web Push subscriptions stay intact across releases
+      await Promise.race([
+        triggerServiceWorkerUpdates(),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 1200)),
+      ]);
+      if (updateSwFnRef.current) {
         await Promise.race([
           updateSwFnRef.current(true),
           new Promise<void>((resolve) => window.setTimeout(resolve, 1200)),
         ]);
-      } else {
-        await Promise.race([
-          triggerServiceWorkerUpdates(),
-          new Promise<void>((resolve) => window.setTimeout(resolve, 1200)),
-        ]);
       }
     } catch {
-      // Proceed to hard reload even if SW helper throws
+      // Proceed to reload even if SW helper throws
     }
 
     window.location.reload();

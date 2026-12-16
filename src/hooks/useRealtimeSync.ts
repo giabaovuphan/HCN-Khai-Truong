@@ -1072,6 +1072,22 @@ export function useRealtimeSync() {
     []
   );
 
+  const dispatchPushRequestWithRetry = useCallback(
+    (url: string, bodyPayload: Record<string, unknown>) => {
+      const requestInit: RequestInit = {
+        method: 'POST',
+        keepalive: true,
+        body: JSON.stringify(bodyPayload),
+      };
+      void apiFetch(url, requestInit).catch(() => {
+        window.setTimeout(() => {
+          void apiFetch(url, requestInit).catch(() => {});
+        }, 800);
+      });
+    },
+    [apiFetch]
+  );
+
   const dispatchPush = useCallback(
     (
       recipientStaffIds: string[],
@@ -2734,24 +2750,81 @@ export function useRealtimeSync() {
             const prevSig = lastConvMsgSigRef.current.get(conv.id) || '';
             if (prevSig !== sig) {
               lastConvMsgSigRef.current.set(conv.id, sig);
-              if (
-                conv.lastSenderUserId &&
+              const isPageHidden =
+                typeof document !== 'undefined' && document.visibilityState === 'hidden';
+              const shouldAlert =
+                Boolean(conv.lastSenderUserId) &&
                 conv.lastSenderUserId !== myStaffId &&
-                activeChatConversationIdRef.current !== conv.id
-              ) {
+                (isPageHidden || activeChatConversationIdRef.current !== conv.id);
+              if (shouldAlert) {
                 const st = userChatStatesRef.current.find(
                   (s) => s.targetType === 'conversation' && s.targetId === conv.id
                 );
                 if (!st?.isMuted) {
+                  const senderLabel = conv.lastSenderName || 'Thành viên';
+                  const maskedTitle =
+                    conv.kind === 'group'
+                      ? conv.title
+                        ? `${senderLabel} · ${conv.title}`
+                        : senderLabel
+                      : senderLabel;
+                  const maskedBody =
+                    conv.kind === 'group'
+                      ? conv.channelMode === 'announcement'
+                        ? 'Có thông báo mới trong kênh. Chạm để mở xem.'
+                        : 'Có tin nhắn mới trong nhóm. Chạm để mở xem.'
+                      : 'Bạn có tin nhắn mới. Chạm để mở xem.';
+
                   void triggerDeviceNotificationAlert('assigned', false);
-                  pushToast({
-                    title:
-                      conv.kind === 'group'
-                        ? conv.title || 'Tin nhắn nhóm mới'
-                        : conv.lastSenderName || 'Tin nhắn mới',
-                    message: conv.lastMessagePreview || 'Bạn có tin nhắn nội bộ mới.',
-                    tone: 'info',
-                  });
+                  if (!isPageHidden) {
+                    pushToast({
+                      title: maskedTitle,
+                      message: maskedBody,
+                      tone: 'info',
+                    });
+                  }
+
+                  if (
+                    isPageHidden &&
+                    typeof Notification !== 'undefined' &&
+                    Notification.permission === 'granted'
+                  ) {
+                    const tag = conv.lastMessageId
+                      ? `hcn-chat-${conv.id}-${conv.lastMessageId}`
+                      : `hcn-chat-${conv.id}-${Date.now().toString(36)}`;
+                    const notifOptions = {
+                      body: maskedBody,
+                      icon: '/pwa-192x192.png',
+                      badge: '/pwa-badge-96x96.png',
+                      tag,
+                      renotify: true,
+                      silent: false,
+                      requireInteraction: false,
+                      vibrate: getVibrationPattern(resolveNotificationTone('assigned', false)),
+                      data: {
+                        url: `/?tab=messages&convId=${encodeURIComponent(conv.id)}`,
+                        convId: conv.id,
+                      },
+                    } as NotificationOptions & { vibrate?: number[]; renotify?: boolean };
+
+                    if ('serviceWorker' in navigator) {
+                      void navigator.serviceWorker.ready
+                        .then((reg) => reg.showNotification(maskedTitle, notifOptions))
+                        .catch(() => {
+                          try {
+                            new Notification(maskedTitle, { body: maskedBody, tag });
+                          } catch {
+                            // Ignore browser notification limits
+                          }
+                        });
+                    } else {
+                      try {
+                        new Notification(maskedTitle, { body: maskedBody, tag });
+                      } catch {
+                        // Ignore iframe notification limits
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -3524,19 +3597,66 @@ export function useRealtimeSync() {
           (s) => s.targetType === 'broadcast_inbox' && s.targetId === 'global'
         );
         const isMuted = Boolean(inboxState?.isMuted);
+        const isPageHidden =
+          typeof document !== 'undefined' && document.visibilityState === 'hidden';
         for (const item of sorted) {
           if (!seenBroadcastIdsRef.current.has(item.id)) {
             seenBroadcastIdsRef.current.add(item.id);
             if (item.senderUid !== uid && !isMuted) {
-              void triggerDeviceNotificationAlert('assigned', item.priority === 'important');
-              pushToast({
-                title:
-                  item.priority === 'important'
-                    ? `Thông báo quan trọng: ${item.title}`
-                    : item.title,
-                message: item.body.slice(0, 140),
-                tone: item.priority === 'important' ? 'warning' : 'info',
-              });
+              const isImportant = item.priority === 'important';
+              const senderLabel = item.senderName || 'Quản lý';
+              const maskedTitle = `${isImportant ? '[Quan trọng] ' : ''}Thông báo từ ${senderLabel}`;
+              const maskedBody = 'Bạn có thông báo mới. Chạm để mở xem.';
+
+              void triggerDeviceNotificationAlert('assigned', isImportant);
+              if (!isPageHidden) {
+                pushToast({
+                  title: maskedTitle,
+                  message: maskedBody,
+                  tone: isImportant ? 'warning' : 'info',
+                });
+              }
+
+              if (
+                isPageHidden &&
+                typeof Notification !== 'undefined' &&
+                Notification.permission === 'granted'
+              ) {
+                const tag = `hcn-bcast-${item.id}`;
+                const notifOptions = {
+                  body: maskedBody,
+                  icon: '/pwa-192x192.png',
+                  badge: '/pwa-badge-96x96.png',
+                  tag,
+                  renotify: true,
+                  silent: false,
+                  requireInteraction: isImportant,
+                  vibrate: getVibrationPattern(resolveNotificationTone('assigned', isImportant)),
+                  data: {
+                    url: `/?tab=messages&channel=broadcast&broadcastId=${encodeURIComponent(item.id)}`,
+                    channel: 'broadcast',
+                    broadcastId: item.id,
+                  },
+                } as NotificationOptions & { vibrate?: number[]; renotify?: boolean };
+
+                if ('serviceWorker' in navigator) {
+                  void navigator.serviceWorker.ready
+                    .then((reg) => reg.showNotification(maskedTitle, notifOptions))
+                    .catch(() => {
+                      try {
+                        new Notification(maskedTitle, { body: maskedBody, tag });
+                      } catch {
+                        // Ignore browser notification limits
+                      }
+                    });
+                } else {
+                  try {
+                    new Notification(maskedTitle, { body: maskedBody, tag });
+                  } catch {
+                    // Ignore iframe notification limits
+                  }
+                }
+              }
             }
           }
         }
@@ -3718,6 +3838,11 @@ export function useRealtimeSync() {
             );
           } catch (wrapped) {
             console.error(wrapped);
+            pushToast({
+              title: 'Lỗi đồng bộ tin nhắn',
+              message: 'Không thể tải danh sách tin nhắn. Vui lòng thử tải lại cuộc trò chuyện.',
+              tone: 'error',
+            });
           }
         }
       );
@@ -16465,25 +16590,17 @@ export function useRealtimeSync() {
 
         void upsertUserChatState('conversation', conv.id, { markRead: true }).catch(() => {});
 
-        const pushTitle =
-          conv.kind === 'group'
-            ? `${actorName} · ${conv.title || (conv.channelMode === 'announcement' ? 'Kênh thông báo' : 'Nhóm nội bộ')}`
-            : actorName;
-        void apiFetch('/api/push/chat-dispatch', {
-          method: 'POST',
-          body: JSON.stringify({
-            convId: conv.id,
-            msgId,
-            senderDeviceId: getOrCreatePushDeviceId(),
-            title: pushTitle,
-            body: preview,
-          }),
-        }).catch(() => {});
+        dispatchPushRequestWithRetry('/api/push/chat-dispatch', {
+          convId: conv.id,
+          msgId,
+          senderDeviceId: getOrCreatePushDeviceId(),
+          senderName: actorName,
+        });
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `conversations/${conv.id}/messages/${msgId}`);
       }
     },
-    [firebaseUser, currentUser, sessionCapabilities.role, upsertUserChatState, apiFetch]
+    [firebaseUser, currentUser, sessionCapabilities.role, upsertUserChatState, dispatchPushRequestWithRetry]
   );
 
   const togglePinChatMessage = useCallback(
@@ -16745,13 +16862,10 @@ export function useRealtimeSync() {
           summary: `${actorName} phát thông báo (${scopeDesc}): "${title}"`,
         });
 
-        void apiFetch('/api/push/broadcast-dispatch', {
-          method: 'POST',
-          body: JSON.stringify({
-            broadcastId,
-            senderDeviceId: getOrCreatePushDeviceId(),
-          }),
-        }).catch(() => {});
+        dispatchPushRequestWithRetry('/api/push/broadcast-dispatch', {
+          broadcastId,
+          senderDeviceId: getOrCreatePushDeviceId(),
+        });
 
         pushToast({
           title: 'Đã phát thông báo thành công',
@@ -16794,7 +16908,7 @@ export function useRealtimeSync() {
       takeawayKiosks,
       stores,
       recordAuditLog,
-      apiFetch,
+      dispatchPushRequestWithRetry,
       pushToast,
     ]
   );

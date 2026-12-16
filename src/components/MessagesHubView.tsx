@@ -259,6 +259,7 @@ export const MessagesHubView: React.FC<MessagesHubViewProps> = ({
   );
 
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const lastExternalNonceRef = useRef<number>(0);
 
@@ -475,13 +476,24 @@ export const MessagesHubView: React.FC<MessagesHubViewProps> = ({
     onMarkConversationRead,
   ]);
 
-  // Scroll to bottom only when switching conversations or when a newer message arrives at the end
+  // Scroll only the internal messages container to bottom (never scroll outer page/header off-screen)
   const latestChatMsgId = chatMessages.length > 0 ? chatMessages[chatMessages.length - 1].id : '';
+  const activeConvIdForScroll = selectedPane.kind === 'conversation' ? selectedPane.convId : '';
+  const prevScrolledConvRef = useRef<string>('');
   useEffect(() => {
-    if (selectedPane.kind === 'conversation' && latestChatMsgId) {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-    }
-  }, [selectedPane.kind, selectedPane.kind === 'conversation' ? selectedPane.convId : '', latestChatMsgId]);
+    if (selectedPane.kind !== 'conversation' || !latestChatMsgId) return;
+    const container = messagesContainerRef.current;
+    if (!container) return;
+    const isConvSwitch = prevScrolledConvRef.current !== activeConvIdForScroll;
+    prevScrolledConvRef.current = activeConvIdForScroll;
+    const frameId = window.requestAnimationFrame(() => {
+      container.scrollTo({
+        top: container.scrollHeight,
+        behavior: isConvSwitch ? 'auto' : 'smooth',
+      });
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [selectedPane.kind, activeConvIdForScroll, latestChatMsgId]);
 
   const effectiveUnreadOnly = unreadOnlyToggle || listFilter === 'unread';
 
@@ -684,7 +696,13 @@ export const MessagesHubView: React.FC<MessagesHubViewProps> = ({
 
   return (
     <div className="max-w-6xl mx-auto">
-      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden shadow-sm min-h-[calc(100vh-11.5rem)] lg:h-[calc(100vh-9.5rem)] flex flex-col lg:flex-row">
+      <div
+        className={`bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden shadow-sm ${
+          isDetailOpenMobile
+            ? 'h-[calc(100dvh-10.25rem)]'
+            : 'min-h-[calc(100dvh-11.5rem)]'
+        } lg:h-[calc(100dvh-9.5rem)] flex flex-col lg:flex-row`}
+      >
         {/* LEFT PANE: THREAD LIST */}
         <section
           aria-label="Danh sách hội thoại và kênh thông báo"
@@ -1083,7 +1101,7 @@ export const MessagesHubView: React.FC<MessagesHubViewProps> = ({
           aria-label="Nội dung chi tiết hội thoại"
           className={`${
             isDetailOpenMobile ? 'flex' : 'hidden lg:flex'
-          } flex-1 flex-col min-w-0 min-h-[68vh] lg:min-h-0 bg-zinc-50/40 dark:bg-zinc-950/40`}
+          } flex-1 flex-col min-w-0 min-h-0 overflow-hidden bg-zinc-50/40 dark:bg-zinc-950/40`}
         >
           {selectedPane.kind === 'list' && (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
@@ -1591,7 +1609,10 @@ export const MessagesHubView: React.FC<MessagesHubViewProps> = ({
               )}
 
               {/* Messages stream */}
-              <div className="flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-2.5">
+              <div
+                ref={messagesContainerRef}
+                className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-5 py-4 space-y-2.5"
+              >
                 {chatMessagesHasMore && onLoadOlderChatMessages && (
                   <div className="flex justify-center pb-2">
                     <button

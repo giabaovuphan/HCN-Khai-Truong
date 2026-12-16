@@ -180,7 +180,12 @@ import {
   isSubscriptionKeyMatching,
   urlBase64ToUint8Array,
 } from '../src/lib/pushDevice.ts';
-import { normalizeVapidSubject } from '../src/server/pushConfig.ts';
+import {
+  clampTestPushDelaySeconds,
+  deduplicatePushSubscriptions,
+  isPrunablePushFailure,
+  normalizeVapidSubject,
+} from '../src/server/pushConfig.ts';
 import {
   ALLOWED_PUSH_HOSTS,
   AUDIT_LOG_DAILY_QUOTA_PER_USER,
@@ -12368,6 +12373,163 @@ test('Test 105: Firestore optimization — hardened rules, composite indexes, sc
   assert.equal(notificationsViewSrc.includes('Tải thêm thông báo cũ'), true);
   assert.equal(notificationsViewSrc.includes('onLoadMoreNotifications'), true);
 });
+
+test('Test 106: Chat & Broadcast mobile push — role hydration, privacy-masked lock-screen text, per-message tags & background OS alerts', () => {
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  const syncSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useRealtimeSync.ts'), 'utf8');
+  const swSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/sw.ts'), 'utf8');
+
+  // 1. All 5 manager/admin roles hydrate team push devices; staff hydrates own device + mute states
+  assert.equal(serverSrc.includes('function isManagerOrAdminPushRole(role: string): boolean'), true);
+  assert.equal(serverSrc.includes("role === 'shop_manager'"), true);
+  assert.equal(serverSrc.includes('filterUid: callerUid'), true);
+  assert.equal(serverSrc.includes("from: [{ collectionId: 'userChatStates' }]"), true);
+
+  // 2. Chat push dispatch enforces privacy-masked lock-screen text and per-message unique tags
+  const chatDispatchIdx = serverSrc.indexOf("app.post('/api/push/chat-dispatch'");
+  const bcastDispatchIdx = serverSrc.indexOf("app.post('/api/push/broadcast-dispatch'");
+  assert.ok(chatDispatchIdx > 0 && bcastDispatchIdx > chatDispatchIdx);
+  const chatDispatchBlock = serverSrc.slice(chatDispatchIdx, bcastDispatchIdx);
+  assert.equal(chatDispatchBlock.includes('Bạn có tin nhắn mới. Chạm để mở xem.'), true);
+  assert.equal(chatDispatchBlock.includes('Có tin nhắn mới trong nhóm. Chạm để mở xem.'), true);
+  assert.equal(chatDispatchBlock.includes('`hcn-chat-${convId}-${msgId}`'), true);
+  assert.equal(chatDispatchBlock.includes('i += 30'), true);
+
+  // 3. Broadcast dispatch scopes staffProfiles for store/shop managers & masks body text
+  const bcastEndIdx = serverSrc.indexOf('// --- SERVER-SIDE AUTHORITATIVE AUDIT LOGS ---', bcastDispatchIdx);
+  const bcastDispatchBlock = serverSrc.slice(bcastDispatchIdx, bcastEndIdx);
+  assert.equal(bcastDispatchBlock.includes("field: { fieldPath: 'storeId' }"), true);
+  assert.equal(bcastDispatchBlock.includes('`Thông báo từ ${senderLabel}`') || bcastDispatchBlock.includes('Thông báo từ ${senderLabel}'), true);
+  assert.equal(bcastDispatchBlock.includes("body: 'Bạn có thông báo mới. Chạm để mở xem.'"), true);
+
+  // 4. Client sendChatMessage omits raw body preview and hidden-tab listeners fire OS notifications
+  assert.equal(syncSrc.includes('senderName: actorName'), true);
+  assert.equal(syncSrc.includes('hcn-chat-${conv.id}-${conv.lastMessageId}'), true);
+  assert.equal(syncSrc.includes('const tag = `hcn-bcast-${item.id}`'), true);
+
+  // 5. Service Worker fallback chat tag includes unique suffix
+  assert.equal(swSrc.includes('`hcn-chat-${payload.convId}-${Date.now().toString(36)}`'), true);
+});
+
+test('Test 107: Message sync rules, mobile chat pinned header layout & closed-app Android PWA push reliability', () => {
+  // 1. Firestore rules allow non-admin conversation members to list/paginate messages without redundant existing().conversationId filter
+  const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  const msgMatchIdx = rulesSrc.indexOf('match /messages/{msgId}');
+  const msgCreateIdx = rulesSrc.indexOf('allow create:', msgMatchIdx);
+  assert.ok(msgMatchIdx > 0 && msgCreateIdx > msgMatchIdx);
+  const msgReadRules = rulesSrc.slice(msgMatchIdx, msgCreateIdx);
+  assert.equal(msgReadRules.includes('isValidId(convId)'), true);
+  assert.equal(msgReadRules.includes('isMemberInConv(conversationData(convId))'), true);
+  assert.equal(
+    msgReadRules.includes('existing().conversationId == convId'),
+    false,
+    'allow list must not reference existing().conversationId because paginated message queries do not filter by conversationId'
+  );
+
+  // 2. Mobile chat detail pane uses fixed dvh height, internal scroll container, and never scrolls outer page
+  const messagesHubSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/MessagesHubView.tsx'), 'utf8');
+  assert.equal(messagesHubSrc.includes('h-[calc(100dvh-10.25rem)]'), true);
+  assert.equal(messagesHubSrc.includes('min-w-0 min-h-0 overflow-hidden'), true);
+  assert.equal(messagesHubSrc.includes('messagesContainerRef'), true);
+  assert.equal(messagesHubSrc.includes('container.scrollTo('), true);
+
+  // 3. App version updates NEVER unregister Service Worker (prevents destroying Android PWA FCM push subscriptions)
+  const versionSyncSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useAppVersionSync.ts'), 'utf8');
+  assert.equal(versionSyncSrc.includes('unregisterAllServiceWorkers'), false);
+  assert.equal(versionSyncSrc.includes('triggerServiceWorkerUpdates()'), true);
+
+  // 4. Push subscription deduplication keeps newest/cloud endpoint per (uid, device_id) and preserves other devices
+  const deduped = deduplicatePushSubscriptions(
+    [
+      {
+        endpoint: 'https://fcm.googleapis.com/fcm/send/new-admin-token',
+        uid: 'uid_admin',
+        device_id: 'dev_android_1',
+        firestore_doc_id: 'uid_admin_dev_android_1',
+        updated_at: '2026-12-16T11:05:00.000Z',
+      },
+    ],
+    [
+      {
+        endpoint: 'https://fcm.googleapis.com/fcm/send/old-admin-token-1',
+        uid: 'uid_admin',
+        device_id: 'dev_android_1',
+        updated_at: '2026-12-16T10:32:00.000Z',
+      },
+      {
+        endpoint: 'https://fcm.googleapis.com/fcm/send/old-admin-token-2',
+        uid: 'uid_admin',
+        device_id: 'dev_android_1',
+        updated_at: '2026-12-16T10:46:00.000Z',
+      },
+      {
+        endpoint: 'https://fcm.googleapis.com/fcm/send/staff-old-token',
+        uid: 'uid_staff',
+        device_id: 'dev_android_2',
+        updated_at: '2026-12-16T10:00:00.000Z',
+      },
+      {
+        endpoint: 'https://fcm.googleapis.com/fcm/send/staff-new-token',
+        uid: 'uid_staff',
+        device_id: 'dev_android_2',
+        updated_at: '2026-12-16T11:05:00.000Z',
+      },
+    ]
+  );
+  assert.equal(deduped.length, 2);
+  const adminRow = deduped.find((r) => r.uid === 'uid_admin');
+  const staffRow = deduped.find((r) => r.uid === 'uid_staff');
+  assert.equal(adminRow?.endpoint, 'https://fcm.googleapis.com/fcm/send/new-admin-token');
+  assert.equal(staffRow?.endpoint, 'https://fcm.googleapis.com/fcm/send/staff-new-token');
+
+  // 5. Expanded FCM/APNs failure pruning
+  assert.equal(isPrunablePushFailure(410, ''), true);
+  assert.equal(isPrunablePushFailure(404, ''), true);
+  assert.equal(isPrunablePushFailure(400, 'NotRegistered'), true);
+  assert.equal(isPrunablePushFailure(401, 'UnauthorizedRegistration'), true);
+  assert.equal(isPrunablePushFailure(400, 'MismatchSenderId'), true);
+  assert.equal(isPrunablePushFailure(400, 'VapidPkHashMismatch'), true);
+  assert.equal(isPrunablePushFailure(503, 'Service Unavailable'), false);
+  assert.equal(isPrunablePushFailure(429, 'Too Many Requests'), false);
+
+  // 6. Client chat/broadcast push dispatch uses keepalive + retry and push hook auto-heals on boot & online
+  const syncSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useRealtimeSync.ts'), 'utf8');
+  assert.equal(syncSrc.includes('keepalive: true'), true);
+  assert.equal(syncSrc.includes('dispatchPushRequestWithRetry'), true);
+  const pushHookSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/usePushNotifications.ts'), 'utf8');
+  assert.equal(pushHookSrc.includes('coldBootRetryTimer'), true);
+  assert.equal(pushHookSrc.includes("window.addEventListener('online', handleOnline)"), true);
+});
+
+test('Test 108: Delayed 15-second server-side test push & countdown UI for closed-app testing', () => {
+  // 1. Delay parameter clamps safely to [0, 30] and defaults to 15 seconds
+  assert.equal(clampTestPushDelaySeconds(undefined), 15);
+  assert.equal(clampTestPushDelaySeconds(null), 15);
+  assert.equal(clampTestPushDelaySeconds(''), 15);
+  assert.equal(clampTestPushDelaySeconds('not-a-number'), 15);
+  assert.equal(clampTestPushDelaySeconds(15), 15);
+  assert.equal(clampTestPushDelaySeconds(0), 0);
+  assert.equal(clampTestPushDelaySeconds(-10), 0);
+  assert.equal(clampTestPushDelaySeconds(120), 30);
+
+  // 2. Server schedules delayed test push with per-device timer deduplication and unique notification tags
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.equal(serverSrc.includes('pendingTestPushTimers'), true);
+  assert.equal(serverSrc.includes('clampTestPushDelaySeconds(req.body?.delaySeconds)'), true);
+  assert.equal(serverSrc.includes('`hcn-test-push-${Date.now().toString(36)}`'), true);
+  assert.equal(serverSrc.includes('scheduled: true'), true);
+
+  // 3. Client hook sends delaySeconds: 15 and NotificationsView displays live countdown + close-app reminder
+  const pushHookSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/usePushNotifications.ts'), 'utf8');
+  assert.equal(pushHookSrc.includes('delaySeconds: 15'), true);
+  assert.equal(pushHookSrc.includes('testCountdown'), true);
+
+  const notifViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/NotificationsView.tsx'), 'utf8');
+  assert.equal(notifViewSrc.includes('Gửi thông báo thử (15s)'), true);
+  assert.equal(notifViewSrc.includes('hãy đóng hoàn toàn tác vụ app ngay'), true);
+});
+
+
 
 
 

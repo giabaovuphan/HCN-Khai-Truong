@@ -4023,10 +4023,10 @@ service cloud.firestore {
           canReadConv(conversationData(convId));
         allow list: if isAdmin() || (
           isVerified() &&
+          isValidId(convId) &&
           isActiveMember() &&
           exists(/databases/$(database)/documents/conversations/$(convId)) &&
-          isMemberInConv(conversationData(convId)) &&
-          existing().conversationId == convId
+          isMemberInConv(conversationData(convId))
         );
         allow create: if isVerified() &&
           isValidId(convId) &&

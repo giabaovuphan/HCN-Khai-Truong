@@ -1,7 +1,7 @@
 {
   "name": "hcn-staff",
   "private": true,
-  "version": "3.22.3",
+  "version": "3.22.6",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",

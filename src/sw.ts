@@ -285,7 +285,7 @@ sw.addEventListener('push', (event) => {
   const tag =
     payload.tag ||
     (payload.convId
-      ? `hcn-chat-${payload.convId}`
+      ? `hcn-chat-${payload.convId}-${Date.now().toString(36)}`
       : payload.broadcastId
       ? `hcn-bcast-${payload.broadcastId}`
       : payload.openingId
@@ -323,6 +323,13 @@ sw.addEventListener('push', (event) => {
         icon: iconUrl,
         badge: badgeUrl,
         tag,
+        renotify: true,
+        data: dataPayload,
+      } as NotificationOptions)
+    )
+    .catch(() =>
+      sw.registration.showNotification(title, {
+        body,
         data: dataPayload,
       })
     );

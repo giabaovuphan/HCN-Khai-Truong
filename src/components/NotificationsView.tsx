@@ -54,6 +54,7 @@ export interface PushNotificationControls {
   reminderBeforeDay: boolean;
   loading: boolean;
   testing: boolean;
+  testCountdown?: number | null;
   errorMsg: string | null;
   statusMsg: string | null;
   enablePushNotifications: () => Promise<void>;
@@ -325,12 +326,23 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
               <>
                 <button
                   type="button"
-                  disabled={pushState.testing}
+                  disabled={
+                    pushState.testing ||
+                    (pushState.testCountdown !== null &&
+                      pushState.testCountdown !== undefined &&
+                      pushState.testCountdown > 0)
+                  }
                   onClick={pushState.sendTestPush}
                   className="min-h-[44px] px-3.5 bg-zinc-950 dark:bg-zinc-800 hover:bg-zinc-800 dark:hover:bg-zinc-700 disabled:bg-zinc-500 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  <span>{pushState.testing ? 'Đang gửi...' : 'Gửi thông báo thử'}</span>
+                  <span className="tabular-nums">
+                    {pushState.testing
+                      ? 'Đang hẹn gửi...'
+                      : pushState.testCountdown && pushState.testCountdown > 0
+                      ? `Chờ gửi (${pushState.testCountdown}s)...`
+                      : 'Gửi thông báo thử (15s)'}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -497,11 +509,19 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
           </div>
         )}
 
-        {pushState.statusMsg && !pushState.errorMsg && (
+        {pushState.testCountdown && pushState.testCountdown > 0 && !pushState.errorMsg ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-500/40 rounded-xl px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200 tabular-nums"
+          >
+            Đang hẹn gửi thông báo thử sau <strong>{pushState.testCountdown} giây</strong> — hãy đóng hoàn toàn tác vụ app ngay để kiểm thử thông báo nền.
+          </div>
+        ) : pushState.statusMsg && !pushState.errorMsg ? (
           <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-500/40 rounded-xl px-3.5 py-2 text-xs text-emerald-800 dark:text-emerald-200">
             {pushState.statusMsg}
           </div>
-        )}
+        ) : null}
       </div>
 
       {/* Per-device Pop-up, Sound & Vibration Controls */}

@@ -26,6 +26,8 @@ interface UsePushNotificationsArgs {
 
 interface PushTestResponse {
   ok: boolean;
+  scheduled?: boolean;
+  delaySeconds?: number;
   sentCount: number;
   totalTargets?: number;
   failures?: Array<{
@@ -79,6 +81,7 @@ export function usePushNotifications({ uid, staffId, teamUids, apiFetch }: UsePu
   const [prefsLoaded, setPrefsLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [testCountdown, setTestCountdown] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -219,6 +222,7 @@ export function usePushNotifications({ uid, staffId, teamUids, apiFetch }: UsePu
     }
 
     let cancelled = false;
+    let coldBootRetryTimer: number | undefined;
     const perm = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
     const shouldAutoRepair = prefsLoaded && perm === 'granted' && pushEnabledPref;
 
@@ -229,7 +233,19 @@ export function usePushNotifications({ uid, staffId, teamUids, apiFetch }: UsePu
           subscribeIfMissing: shouldAutoRepair,
         });
       } catch {
-        if (!cancelled) setIsSubscribed(false);
+        if (!cancelled) {
+          setIsSubscribed(false);
+          if (shouldAutoRepair) {
+            coldBootRetryTimer = window.setTimeout(() => {
+              if (!cancelled) {
+                void syncSubscriptionWithServer({
+                  forceRenew: false,
+                  subscribeIfMissing: true,
+                }).catch(() => {});
+              }
+            }, 4000);
+          }
+        }
       }
     })();
 
@@ -245,6 +261,14 @@ export function usePushNotifications({ uid, staffId, teamUids, apiFetch }: UsePu
       void syncSubscriptionWithServer({ forceRenew: false, subscribeIfMissing: true }).catch(() => {});
     };
 
+    const handleOnline = () => {
+      if (!prefsLoaded || !pushEnabledPref) return;
+      const currentPerm = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
+      if (currentPerm !== 'granted') return;
+      lastAutoHealAtRef.current = Date.now();
+      void syncSubscriptionWithServer({ forceRenew: false, subscribeIfMissing: true }).catch(() => {});
+    };
+
     const handleSwChange = (event: MessageEvent) => {
       const data = event.data as { type?: string } | undefined;
       if (data?.type === 'HCN_PUSH_SUBSCRIPTION_CHANGED') {
@@ -254,12 +278,17 @@ export function usePushNotifications({ uid, staffId, teamUids, apiFetch }: UsePu
 
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('online', handleOnline);
     navigator.serviceWorker?.addEventListener('message', handleSwChange);
 
     return () => {
       cancelled = true;
+      if (coldBootRetryTimer !== undefined) {
+        window.clearTimeout(coldBootRetryTimer);
+      }
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('online', handleOnline);
       navigator.serviceWorker?.removeEventListener('message', handleSwChange);
     };
   }, [env.isSupported, uid, staffId, prefsLoaded, pushEnabledPref, teamUidsKey, syncSubscriptionWithServer]);
@@ -441,7 +470,22 @@ export function usePushNotifications({ uid, staffId, teamUids, apiFetch }: UsePu
     [apiFetch, pushDocId, pushEnabledPref, isSubscribed, saveFirestorePrefs]
   );
 
+  // Live 15-second countdown after scheduling a server-side delayed test push
+  useEffect(() => {
+    if (testCountdown === null) return;
+    if (testCountdown <= 0) {
+      setTestCountdown(null);
+      setStatusMsg('Đã gửi thông báo thử nghiệm tới thiết bị của bạn.');
+      return;
+    }
+    const timerId = window.setTimeout(() => {
+      setTestCountdown((prev) => (prev !== null ? Math.max(0, prev - 1) : null));
+    }, 1000);
+    return () => window.clearTimeout(timerId);
+  }, [testCountdown]);
+
   const sendTestPush = useCallback(async () => {
+    if (testCountdown !== null && testCountdown > 0) return;
     setErrorMsg(null);
     setStatusMsg(null);
     setTesting(true);
@@ -453,10 +497,16 @@ export function usePushNotifications({ uid, staffId, teamUids, apiFetch }: UsePu
 
       const res = await apiFetch<PushTestResponse>('/api/push/test', {
         method: 'POST',
-        body: JSON.stringify({ deviceId: deviceIdRef.current }),
+        body: JSON.stringify({ deviceId: deviceIdRef.current, delaySeconds: 15 }),
       });
 
-      if (res.sentCount > 0) {
+      if (res.scheduled && (res.delaySeconds ?? 15) > 0) {
+        const seconds = res.delaySeconds ?? 15;
+        setTestCountdown(seconds);
+        setStatusMsg(
+          `Đã hẹn gửi thông báo thử sau ${seconds} giây — hãy đóng hoàn toàn tác vụ app ngay để kiểm thử thông báo nền.`
+        );
+      } else if (res.sentCount > 0) {
         setStatusMsg('Đã gửi thông báo thử nghiệm tới thiết bị của bạn.');
       } else if (res.failures && res.failures.length > 0) {
         const first = res.failures[0];
@@ -478,7 +528,7 @@ export function usePushNotifications({ uid, staffId, teamUids, apiFetch }: UsePu
     } finally {
       setTesting(false);
     }
-  }, [apiFetch, env.isSupported, syncSubscriptionWithServer]);
+  }, [apiFetch, env.isSupported, syncSubscriptionWithServer, testCountdown]);
 
   const recheckPermission = useCallback(() => {
     if (typeof Notification !== 'undefined') {
@@ -500,6 +550,7 @@ export function usePushNotifications({ uid, staffId, teamUids, apiFetch }: UsePu
     reminderBeforeDay,
     loading,
     testing,
+    testCountdown,
     errorMsg,
     statusMsg,
     enablePushNotifications,

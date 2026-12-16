@@ -21,7 +21,12 @@ import {
   isPrivateOrReservedIp,
   sanitizeSafeHttpUrl,
 } from './src/lib/securityUtils.ts';
-import { normalizeVapidSubject } from './src/server/pushConfig.ts';
+import {
+  clampTestPushDelaySeconds,
+  deduplicatePushSubscriptions,
+  isPrunablePushFailure,
+  normalizeVapidSubject,
+} from './src/server/pushConfig.ts';
 import { verifyCronSecret } from './src/server/cronAuth.ts';
 import {
   type FirebaseTokenClaims,
@@ -851,6 +856,25 @@ async function startServer(): Promise<void> {
   if (!pushSubColumns.some((col) => col.name === 'device_id')) {
     pushDb.exec("ALTER TABLE push_subscriptions ADD COLUMN device_id TEXT NOT NULL DEFAULT ''");
   }
+  // Clean up any stale duplicate endpoints for the same (uid, device_id), keeping only the newest row
+  try {
+    pushDb.exec(`
+      DELETE FROM push_subscriptions
+      WHERE device_id != ''
+        AND EXISTS (
+          SELECT 1
+          FROM push_subscriptions AS newer
+          WHERE newer.uid = push_subscriptions.uid
+            AND newer.device_id = push_subscriptions.device_id
+            AND (
+              newer.updated_at > push_subscriptions.updated_at
+              OR (newer.updated_at = push_subscriptions.updated_at AND newer.rowid > push_subscriptions.rowid)
+            )
+        );
+    `);
+  } catch {
+    // Ignore cleanup errors on startup
+  }
 
   const auditLogColumns = pushDb
     .prepare('PRAGMA table_info(audit_logs)')
@@ -923,6 +947,7 @@ async function startServer(): Promise<void> {
     subscription_json: string;
     reminder_before_day: number;
     firestore_doc_id?: string;
+    updated_at?: string;
   }
 
   interface PushFailureDetail {
@@ -934,6 +959,12 @@ async function startServer(): Promise<void> {
 
   function cachePushRowInSqlite(row: StoredSubRow): void {
     try {
+      const cleanDeviceId = (row.device_id || '').trim();
+      if (row.uid && cleanDeviceId) {
+        pushDb
+          .prepare('DELETE FROM push_subscriptions WHERE uid = ? AND device_id = ? AND endpoint != ?')
+          .run(row.uid, cleanDeviceId, row.endpoint);
+      }
       pushDb
         .prepare(
           `INSERT INTO push_subscriptions (endpoint, uid, staff_id, device_id, subscription_json, user_agent, reminder_before_day, updated_at)
@@ -950,11 +981,11 @@ async function startServer(): Promise<void> {
           row.endpoint,
           row.uid,
           row.staff_id,
-          row.device_id || '',
+          cleanDeviceId,
           row.subscription_json,
           'firestore-sync',
           row.reminder_before_day ? 1 : 0,
-          new Date().toISOString()
+          row.updated_at || new Date().toISOString()
         );
     } catch {
       // Best-effort local cache hydration
@@ -1045,6 +1076,7 @@ async function startServer(): Promise<void> {
             p256dh?: { stringValue?: string };
             auth?: { stringValue?: string };
             reminderBeforeDay?: { booleanValue?: boolean };
+            updatedAt?: { timestampValue?: string; stringValue?: string };
           };
         };
       }>
@@ -1069,6 +1101,9 @@ async function startServer(): Promise<void> {
         const docId =
           String(f.id?.stringValue || '').trim() ||
           (doc?.name ? doc.name.split('/').pop() || '' : '');
+        const updatedAt =
+          String(f.updatedAt?.timestampValue || f.updatedAt?.stringValue || '').trim() ||
+          new Date().toISOString();
         const row: StoredSubRow = {
           endpoint,
           uid,
@@ -1080,6 +1115,7 @@ async function startServer(): Promise<void> {
           }),
           reminder_before_day: f.reminderBeforeDay?.booleanValue === false ? 0 : 1,
           firestore_doc_id: docId || undefined,
+          updated_at: updatedAt,
         };
         cachePushRowInSqlite(row);
         parsed.push(row);
@@ -1106,20 +1142,7 @@ async function startServer(): Promise<void> {
   }
 
   function mergeUniquePushRows(primary: StoredSubRow[], secondary: StoredSubRow[]): StoredSubRow[] {
-    const byEndpoint = new Map<string, StoredSubRow>();
-    for (const row of secondary) {
-      if (row.endpoint) byEndpoint.set(row.endpoint, row);
-    }
-    for (const row of primary) {
-      if (!row.endpoint) continue;
-      const existing = byEndpoint.get(row.endpoint);
-      byEndpoint.set(row.endpoint, {
-        ...existing,
-        ...row,
-        firestore_doc_id: row.firestore_doc_id || existing?.firestore_doc_id,
-      });
-    }
-    return Array.from(byEndpoint.values());
+    return deduplicatePushSubscriptions(primary, secondary);
   }
 
   async function pruneFirestorePushDocs(
@@ -1177,7 +1200,7 @@ async function startServer(): Promise<void> {
       tag:
         payload.tag ||
         (payload.convId
-          ? `hcn-chat-${payload.convId}`
+          ? `hcn-chat-${payload.convId}-${uniqueSuffix}`
           : payload.broadcastId
           ? `hcn-bcast-${payload.broadcastId}`
           : payload.openingId
@@ -1230,10 +1253,7 @@ async function startServer(): Promise<void> {
             host = 'push-service';
           }
 
-          const shouldPrune =
-            statusCode === 404 ||
-            statusCode === 410 ||
-            /VapidPkHashMismatch|Unregistered|BadDeviceToken/i.test(rawBody);
+          const shouldPrune = isPrunablePushFailure(statusCode, rawBody);
 
           if (shouldPrune) {
             pushDb.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(row.endpoint);
@@ -1258,6 +1278,14 @@ async function startServer(): Promise<void> {
 
     if (firestoreDocsToPrune.length > 0 && pruneAuth?.bearerToken) {
       await pruneFirestorePushDocs(pruneAuth.bearerToken, firestoreDocsToPrune);
+    }
+
+    if (failures.length > 0) {
+      const summary = failures
+        .slice(0, 3)
+        .map((f) => `${f.host} HTTP ${f.statusCode || '?'} (${f.pruned ? 'pruned' : 'kept'}): ${f.reason}`)
+        .join(' | ');
+      console.warn(`[Push] Failed ${failures.length}/${rows.length} target(s): ${summary}`);
     }
 
     return { sentCount, totalTargets: rows.length, failures };
@@ -1411,10 +1439,21 @@ async function startServer(): Promise<void> {
     };
   }
 
+  function isManagerOrAdminPushRole(role: string): boolean {
+    return (
+      role === 'admin' ||
+      role === 'owner' ||
+      role === 'chain_manager' ||
+      role === 'store_manager' ||
+      role === 'shop_manager'
+    );
+  }
+
   async function hydrateRemindersFromCloud(
     bearerToken: string,
     callerUid: string,
-    canManageAll: boolean
+    canManageAll: boolean,
+    canHydrateAllDevices = canManageAll
   ): Promise<{ schedulesHydrated: number; sentHydrated: number; devicesHydrated: number }> {
     const projectId = firebaseConfig.projectId;
     const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
@@ -1439,14 +1478,94 @@ async function startServer(): Promise<void> {
       },
     });
 
-    const devices = await queryFirestorePushDevices(bearerToken, {
-      callerUid,
-      isBootstrap: canManageAll,
-      queryAll: canManageAll,
-    });
+    const devices = canHydrateAllDevices
+      ? await queryFirestorePushDevices(bearerToken, {
+          callerUid,
+          isBootstrap: true,
+          queryAll: true,
+        })
+      : await queryFirestorePushDevices(bearerToken, {
+          filterUid: callerUid,
+        });
+
+    // Hydrate caller's own chat mute states so muted threads stay muted across server restarts
+    try {
+      const muteResp = await fetch(runQueryUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${bearerToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'userChatStates' }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'uid' },
+                op: 'EQUAL',
+                value: { stringValue: callerUid },
+              },
+            },
+          },
+        }),
+        signal: AbortSignal.timeout(4000),
+      });
+      if (muteResp.ok) {
+        const muteItems = (await muteResp.json()) as Array<{
+          document?: {
+            fields?: {
+              targetType?: { stringValue?: string };
+              targetId?: { stringValue?: string };
+              isMuted?: { booleanValue?: boolean };
+            };
+          };
+        }>;
+        const upsertMute = pushDb.prepare(
+          `INSERT INTO chat_mute_states (uid, target_type, target_id, is_muted, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(uid, target_type, target_id) DO UPDATE SET
+             is_muted = excluded.is_muted,
+             updated_at = excluded.updated_at`
+        );
+        const nowIso = new Date().toISOString();
+        const txMute = pushDb.transaction(() => {
+          for (const item of Array.isArray(muteItems) ? muteItems : []) {
+            const f = item.document?.fields;
+            if (!f) continue;
+            const rawType = String(f.targetType?.stringValue || '').trim();
+            const targetType =
+              rawType === 'broadcast_inbox'
+                ? 'broadcast_inbox'
+                : rawType === 'conversation'
+                ? 'conversation'
+                : '';
+            const rawTargetId = String(f.targetId?.stringValue || '').trim().slice(0, 128);
+            const targetId =
+              targetType === 'broadcast_inbox'
+                ? 'global'
+                : /^[a-zA-Z0-9_-]+$/.test(rawTargetId)
+                ? rawTargetId
+                : '';
+            if (!targetType || !targetId) continue;
+            upsertMute.run(callerUid, targetType, targetId, f.isMuted?.booleanValue === true ? 1 : 0, nowIso);
+          }
+        });
+        txMute();
+      }
+    } catch {
+      // Best-effort mute state hydration
+    }
 
     let schedulesHydrated = 0;
     let sentHydrated = 0;
+
+    if (!canHydrateAllDevices) {
+      return {
+        schedulesHydrated: 0,
+        sentHydrated: 0,
+        devicesHydrated: devices.length,
+      };
+    }
 
     try {
       const schedResp = await fetch(runQueryUrl, {
@@ -1766,6 +1885,11 @@ async function startServer(): Promise<void> {
     if (previousEndpoint && previousEndpoint !== safeEndpoint) {
       pushDb.prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND uid = ?').run(previousEndpoint, uid);
     }
+    if (deviceId) {
+      pushDb
+        .prepare('DELETE FROM push_subscriptions WHERE uid = ? AND device_id = ? AND endpoint != ?')
+        .run(uid, deviceId, safeEndpoint);
+    }
 
     pushDb
       .prepare(
@@ -1814,11 +1938,14 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, reminderBeforeDay: reminderBeforeDay === 1 });
   });
 
+  const pendingTestPushTimers = new Map<string, NodeJS.Timeout>();
+
   app.post('/api/push/test', requireFirebaseAuth, requireActiveMember, pushLimiter, async (req: AuthedRequest, res: Response) => {
     const uid = req.firebaseClaims!.uid;
     const isAdminUser = req.memberAccess?.role === 'admin';
     const rawDeviceId = String(req.body?.deviceId || '').trim().slice(0, 128);
     const deviceId = /^[a-zA-Z0-9_-]+$/.test(rawDeviceId) ? rawDeviceId : '';
+    const delaySeconds = clampTestPushDelaySeconds(req.body?.delaySeconds);
 
     const localRows = pushDb
       .prepare('SELECT * FROM push_subscriptions WHERE uid = ?')
@@ -1836,21 +1963,56 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const result = await sendPushToSubscriptions(
-      rows,
-      {
-        title: 'HCN Staff — Thông báo thử',
-        body: 'Thiết bị đã kết nối thông báo nền, pop-up, âm thanh và nhắc lịch tự động lúc 18:00 ngày hôm trước.',
-        tag: 'hcn-test-push',
-        requiresConfirmation: false,
-      },
-      { bearerToken: req.firebaseToken, callerUid: uid, isAdmin: isAdminUser }
-    );
+    const timerKey = `${uid}:${deviceId || 'all'}`;
+    const existingTimer = pendingTestPushTimers.get(timerKey);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      pendingTestPushTimers.delete(timerKey);
+    }
+
+    const buildTestPayload = () => ({
+      title: 'HCN Staff — Thông báo thử',
+      body: 'Thiết bị đã kết nối thông báo nền thành công (kể cả khi đã đóng ứng dụng).',
+      tag: `hcn-test-push-${Date.now().toString(36)}`,
+      requiresConfirmation: false,
+    });
+
+    if (delaySeconds <= 0) {
+      const result = await sendPushToSubscriptions(
+        rows,
+        buildTestPayload(),
+        { bearerToken: req.firebaseToken, callerUid: uid, isAdmin: isAdminUser }
+      );
+      res.json({
+        ok: result.sentCount > 0,
+        scheduled: false,
+        delaySeconds: 0,
+        sentCount: result.sentCount,
+        totalTargets: result.totalTargets,
+        failures: result.failures,
+      });
+      return;
+    }
+
+    const targetRows = [...rows];
+    const bearerToken = req.firebaseToken;
+    const timer = setTimeout(() => {
+      pendingTestPushTimers.delete(timerKey);
+      void sendPushToSubscriptions(targetRows, buildTestPayload(), {
+        bearerToken,
+        callerUid: uid,
+        isAdmin: isAdminUser,
+      }).catch(() => {});
+    }, delaySeconds * 1000);
+    pendingTestPushTimers.set(timerKey, timer);
+
     res.json({
-      ok: result.sentCount > 0,
-      sentCount: result.sentCount,
-      totalTargets: result.totalTargets,
-      failures: result.failures,
+      ok: true,
+      scheduled: true,
+      delaySeconds,
+      sentCount: 0,
+      totalTargets: targetRows.length,
+      failures: [],
     });
   });
 
@@ -2129,8 +2291,11 @@ async function startServer(): Promise<void> {
 
   app.post('/api/push/chat-dispatch', requireFirebaseAuth, requireActiveMember, pushLimiter, async (req: AuthedRequest, res: Response) => {
     const callerUid = req.firebaseClaims!.uid;
+    const callerEmail = req.firebaseClaims!.email.toLowerCase();
     const callerRole = req.memberAccess?.role || 'staff';
     const isAdminUser = callerRole === 'admin';
+    const canQueryCloudPushDevices =
+      isBootstrapAdminEmail(callerEmail) || isManagerOrAdminPushRole(callerRole);
     const rawConvId = String(req.body?.convId || '').trim().slice(0, 128);
     const convId = /^[a-zA-Z0-9_-]+$/.test(rawConvId) ? rawConvId : '';
     if (!convId || !req.firebaseToken) {
@@ -2138,18 +2303,23 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const rawMsgId = String(req.body?.msgId || '').trim().slice(0, 128);
+    const msgId = /^[a-zA-Z0-9_-]+$/.test(rawMsgId) ? rawMsgId : '';
     const rawSenderDeviceId = String(req.body?.senderDeviceId || '').trim().slice(0, 128);
     const senderDeviceId = /^[a-zA-Z0-9_-]+$/.test(rawSenderDeviceId) ? rawSenderDeviceId : '';
-    const title = String(req.body?.title || 'Tin nhắn mới')
+    const fallbackSenderName = String(req.body?.senderName || '')
       .replace(/[\r\n\t]+/g, ' ')
       .trim()
-      .slice(0, 160) || 'Tin nhắn mới';
-    const body = String(req.body?.body || 'Bạn có tin nhắn mới.').trim().slice(0, 500) || 'Bạn có tin nhắn mới.';
+      .slice(0, 120);
 
     const projectId = firebaseConfig.projectId;
     const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
     let memberUids: string[] = [];
     let memberIds: string[] = [];
+    let convKind: 'direct' | 'group' = 'direct';
+    let convTitle = '';
+    let convChannelMode = 'standard';
+    let convLastSenderName = '';
     try {
       const convUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
         projectId
@@ -2166,10 +2336,24 @@ async function startServer(): Promise<void> {
       }
       const convJson = (await convResp.json()) as {
         fields?: {
+          kind?: { stringValue?: string };
+          title?: { stringValue?: string };
+          channelMode?: { stringValue?: string };
+          lastSenderName?: { stringValue?: string };
           memberUids?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
           memberIds?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
         };
       };
+      convKind = convJson.fields?.kind?.stringValue === 'group' ? 'group' : 'direct';
+      convTitle = String(convJson.fields?.title?.stringValue || '')
+        .replace(/[\r\n\t]+/g, ' ')
+        .trim()
+        .slice(0, 120);
+      convChannelMode = String(convJson.fields?.channelMode?.stringValue || 'standard').trim();
+      convLastSenderName = String(convJson.fields?.lastSenderName?.stringValue || '')
+        .replace(/[\r\n\t]+/g, ' ')
+        .trim()
+        .slice(0, 120);
       memberUids = Array.from(
         new Set(
           (convJson.fields?.memberUids?.arrayValue?.values || [])
@@ -2199,6 +2383,19 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    // Privacy-masked lock-screen content: show sender/group name only, never expose message preview
+    const senderLabel = fallbackSenderName || convLastSenderName || 'Thành viên';
+    const maskedTitle =
+      convKind === 'group'
+        ? (convTitle ? `${senderLabel} · ${convTitle}` : senderLabel).slice(0, 160)
+        : senderLabel.slice(0, 160);
+    const maskedBody =
+      convKind === 'group'
+        ? convChannelMode === 'announcement'
+          ? 'Có thông báo mới trong kênh. Chạm để mở xem.'
+          : 'Có tin nhắn mới trong nhóm. Chạm để mở xem.'
+        : 'Bạn có tin nhắn mới. Chạm để mở xem.';
+
     const mutedRows = pushDb
       .prepare("SELECT uid FROM chat_mute_states WHERE target_type = 'conversation' AND target_id = ? AND is_muted = 1")
       .all(convId) as Array<{ uid: string }>;
@@ -2220,14 +2417,18 @@ async function startServer(): Promise<void> {
             .all(...targetStaffIds) as StoredSubRow[])
         : [];
 
-    const cloudRows =
-      targetStaffIds.length > 0
-        ? await queryFirestorePushDevices(req.firebaseToken, {
-            callerUid,
-            targetStaffIds: targetStaffIds.slice(0, 30),
-            isBootstrap: isAdminUser || callerRole === 'owner' || callerRole === 'chain_manager' || callerRole === 'store_manager',
-          })
-        : [];
+    const cloudRows: StoredSubRow[] = [];
+    if (canQueryCloudPushDevices && targetStaffIds.length > 0) {
+      for (let i = 0; i < targetStaffIds.length; i += 30) {
+        const chunk = targetStaffIds.slice(i, i + 30);
+        const rows = await queryFirestorePushDevices(req.firebaseToken, {
+          callerUid,
+          targetStaffIds: chunk,
+          isBootstrap: true,
+        });
+        cloudRows.push(...rows);
+      }
+    }
 
     const filteredRows = mergeUniquePushRows(cloudRows, [...localRowsByUid, ...localRowsByStaff]).filter(
       (row) =>
@@ -2236,20 +2437,29 @@ async function startServer(): Promise<void> {
         (!senderDeviceId || !row.device_id || row.device_id !== senderDeviceId)
     );
 
+    const uniqueTag = msgId
+      ? `hcn-chat-${convId}-${msgId}`
+      : `hcn-chat-${convId}-${Date.now().toString(36)}`;
+
     const result = await sendPushToSubscriptions(
       filteredRows,
       {
-        title,
-        body,
+        title: maskedTitle,
+        body: maskedBody,
         convId,
         url: `/?tab=messages&convId=${encodeURIComponent(convId)}`,
-        tag: `hcn-chat-${convId}`,
+        tag: uniqueTag,
         requiresConfirmation: false,
       },
       { bearerToken: req.firebaseToken, callerUid, isAdmin: isAdminUser }
     );
 
-    res.json({ ok: true, sentCount: result.sentCount, targetDevices: filteredRows.length });
+    res.json({
+      ok: true,
+      sentCount: result.sentCount,
+      targetDevices: filteredRows.length,
+      failedCount: result.failures.length,
+    });
   });
 
   app.post('/api/push/broadcast-dispatch', requireFirebaseAuth, requireActiveMember, pushLimiter, async (req: AuthedRequest, res: Response) => {
@@ -2277,14 +2487,13 @@ async function startServer(): Promise<void> {
       projectId
     )}/databases/${encodeURIComponent(dbId)}/documents/chatBroadcasts/${encodeURIComponent(broadcastId)}`;
 
-    let bcastTitle = '';
-    let bcastBody = '';
     let targetScope = 'all';
     let targetStoreId = '';
     let targetKioskId = '';
     let targetDepartment = '';
     let priority = 'normal';
     let senderUid = '';
+    let senderName = '';
 
     try {
       const resp = await fetch(bcastUrl, {
@@ -2300,12 +2509,14 @@ async function startServer(): Promise<void> {
       };
       const f = json.fields || {};
       senderUid = String(f.senderUid?.stringValue || '').trim();
+      senderName = String(f.senderName?.stringValue || '')
+        .replace(/[\r\n\t]+/g, ' ')
+        .trim()
+        .slice(0, 120);
       if (!isAdminUser && callerRole !== 'owner' && senderUid && senderUid !== callerUid) {
         res.status(403).json({ error: 'Bạn chỉ có thể phát đẩy thông báo do mình tạo.' });
         return;
       }
-      bcastTitle = String(f.title?.stringValue || 'Thông báo mới').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 160);
-      bcastBody = String(f.body?.stringValue || '').trim().slice(0, 500);
       targetScope = String(f.targetScope?.stringValue || 'all').trim();
       targetStoreId = String(f.targetStoreId?.stringValue || '').trim();
       targetKioskId = String(f.targetKioskId?.stringValue || '').trim();
@@ -2321,74 +2532,102 @@ async function startServer(): Promise<void> {
       .all() as Array<{ uid: string }>;
     const mutedUidSet = new Set(mutedRows.map((r) => r.uid));
 
+    const canListAllStaff =
+      isAdminUser || callerRole === 'owner' || callerRole === 'chain_manager';
+    const scopedStoreIds = Array.from(
+      new Set([
+        ...(targetStoreId ? [targetStoreId] : []),
+        ...(req.memberAccess?.assignedStoreIds || []),
+      ])
+    )
+      .filter((id) => Boolean(id) && /^[a-zA-Z0-9_-]+$/.test(id))
+      .slice(0, 10);
+
     const matchedUids = new Set<string>();
     const matchedStaffIds = new Set<string>();
     try {
       const runQueryUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
         projectId
       )}/databases/${encodeURIComponent(dbId)}/documents:runQuery`;
-      const staffResp = await fetch(runQueryUrl, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${req.firebaseToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          structuredQuery: {
+      const staffStructuredQuery = canListAllStaff
+        ? { from: [{ collectionId: 'staffProfiles' }] }
+        : scopedStoreIds.length > 0
+        ? {
             from: [{ collectionId: 'staffProfiles' }],
-          },
-        }),
-        signal: AbortSignal.timeout(5000),
-      });
-      if (staffResp.ok) {
-        const items = (await staffResp.json()) as Array<{
-          document?: {
-            name?: string;
-            fields?: {
-              id?: { stringValue?: string };
-              role?: { stringValue?: string };
-              isActive?: { booleanValue?: boolean };
-              linkedUid?: { stringValue?: string };
-              storeId?: { stringValue?: string };
-              department?: { stringValue?: string };
-              assignedStoreIds?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
-              assignedKioskIds?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
-            };
-          };
-        }>;
-        for (const item of Array.isArray(items) ? items : []) {
-          const f = item.document?.fields;
-          if (!f || f.isActive?.booleanValue !== true) continue;
-          const uid = String(f.linkedUid?.stringValue || '').trim();
-          const staffId = String(f.id?.stringValue || item.document?.name?.split('/').pop() || '').trim();
-          if (!uid || uid === callerUid || mutedUidSet.has(uid)) continue;
-          const role = normalizeUserRole(f.role?.stringValue);
-          const storeId = String(f.storeId?.stringValue || '').trim();
-          const dept = String(f.department?.stringValue || '').trim().toLowerCase();
-          const stores = (f.assignedStoreIds?.arrayValue?.values || []).map((v) => String(v.stringValue || '').trim()).filter(Boolean);
-          if (storeId && !stores.includes(storeId)) stores.push(storeId);
-          const kiosks = (f.assignedKioskIds?.arrayValue?.values || []).map((v) => String(v.stringValue || '').trim()).filter(Boolean);
-          const isGlobalScopeViewer =
-            role === 'admin' ||
-            role === 'owner' ||
-            (role === 'chain_manager' && stores.length === 0 && kiosks.length === 0);
-
-          let matches = false;
-          if (isGlobalScopeViewer || targetScope === 'all' || targetScope === 'chain') {
-            matches = true;
-          } else if (targetScope === 'store') {
-            matches = Boolean(targetStoreId && stores.includes(targetStoreId));
-          } else if (targetScope === 'kiosk') {
-            matches = Boolean(
-              (targetKioskId && kiosks.includes(targetKioskId)) ||
-              (targetStoreId && stores.includes(targetStoreId))
-            );
-          } else if (targetScope === 'department') {
-            matches = Boolean(targetDepartment && dept && dept === targetDepartment);
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'storeId' },
+                op: 'IN',
+                value: {
+                  arrayValue: {
+                    values: scopedStoreIds.map((id) => ({ stringValue: id })),
+                  },
+                },
+              },
+            },
           }
-          if (matches) {
-            matchedUids.add(uid);
-            if (staffId) matchedStaffIds.add(staffId);
+        : null;
+
+      if (staffStructuredQuery) {
+        const staffResp = await fetch(runQueryUrl, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${req.firebaseToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ structuredQuery: staffStructuredQuery }),
+          signal: AbortSignal.timeout(5000),
+        });
+        if (staffResp.ok) {
+          const items = (await staffResp.json()) as Array<{
+            document?: {
+              name?: string;
+              fields?: {
+                id?: { stringValue?: string };
+                role?: { stringValue?: string };
+                isActive?: { booleanValue?: boolean };
+                linkedUid?: { stringValue?: string };
+                storeId?: { stringValue?: string };
+                department?: { stringValue?: string };
+                assignedStoreIds?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
+                assignedKioskIds?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
+              };
+            };
+          }>;
+          for (const item of Array.isArray(items) ? items : []) {
+            const f = item.document?.fields;
+            if (!f || f.isActive?.booleanValue !== true) continue;
+            const uid = String(f.linkedUid?.stringValue || '').trim();
+            const staffId = String(f.id?.stringValue || item.document?.name?.split('/').pop() || '').trim();
+            if (!uid || uid === callerUid || mutedUidSet.has(uid)) continue;
+            const role = normalizeUserRole(f.role?.stringValue);
+            const storeId = String(f.storeId?.stringValue || '').trim();
+            const dept = String(f.department?.stringValue || '').trim().toLowerCase();
+            const stores = (f.assignedStoreIds?.arrayValue?.values || []).map((v) => String(v.stringValue || '').trim()).filter(Boolean);
+            if (storeId && !stores.includes(storeId)) stores.push(storeId);
+            const kiosks = (f.assignedKioskIds?.arrayValue?.values || []).map((v) => String(v.stringValue || '').trim()).filter(Boolean);
+            const isGlobalScopeViewer =
+              role === 'admin' ||
+              role === 'owner' ||
+              (role === 'chain_manager' && stores.length === 0 && kiosks.length === 0);
+
+            let matches = false;
+            if (isGlobalScopeViewer || targetScope === 'all' || targetScope === 'chain') {
+              matches = true;
+            } else if (targetScope === 'store') {
+              matches = Boolean(targetStoreId && stores.includes(targetStoreId));
+            } else if (targetScope === 'kiosk') {
+              matches = Boolean(
+                (targetKioskId && kiosks.includes(targetKioskId)) ||
+                (targetStoreId && stores.includes(targetStoreId))
+              );
+            } else if (targetScope === 'department') {
+              matches = Boolean(targetDepartment && dept && dept === targetDepartment);
+            }
+            if (matches) {
+              matchedUids.add(uid);
+              if (staffId) matchedStaffIds.add(staffId);
+            }
           }
         }
       }
@@ -2397,28 +2636,41 @@ async function startServer(): Promise<void> {
     }
 
     const uidList = Array.from(matchedUids);
-    const localRows =
+    const staffIdList = Array.from(matchedStaffIds);
+    const localRowsByUid =
       uidList.length > 0
         ? (pushDb
             .prepare(`SELECT * FROM push_subscriptions WHERE uid IN (${uidList.map(() => '?').join(',')})`)
             .all(...uidList) as StoredSubRow[])
         : [];
-    const cloudRows =
-      targetScope === 'all' || targetScope === 'chain'
-        ? await queryFirestorePushDevices(req.firebaseToken, {
-            callerUid,
-            isBootstrap: isAdminUser || callerRole === 'owner' || callerRole === 'chain_manager',
-            queryAll: isAdminUser || callerRole === 'owner' || callerRole === 'chain_manager',
-          })
-        : matchedStaffIds.size > 0
-        ? await queryFirestorePushDevices(req.firebaseToken, {
-            callerUid,
-            targetStaffIds: Array.from(matchedStaffIds).slice(0, 30),
-            isBootstrap: isAdminUser || callerRole === 'owner' || callerRole === 'chain_manager' || callerRole === 'store_manager',
-          })
+    const localRowsByStaff =
+      staffIdList.length > 0
+        ? (pushDb
+            .prepare(`SELECT * FROM push_subscriptions WHERE staff_id IN (${staffIdList.map(() => '?').join(',')})`)
+            .all(...staffIdList) as StoredSubRow[])
         : [];
 
-    const filteredRows = mergeUniquePushRows(cloudRows, localRows).filter(
+    const cloudRows: StoredSubRow[] = [];
+    if ((targetScope === 'all' || targetScope === 'chain') && canListAllStaff) {
+      const allCloud = await queryFirestorePushDevices(req.firebaseToken, {
+        callerUid,
+        isBootstrap: true,
+        queryAll: true,
+      });
+      cloudRows.push(...allCloud);
+    } else if (staffIdList.length > 0 && isManagerOrAdminPushRole(callerRole)) {
+      for (let i = 0; i < staffIdList.length; i += 30) {
+        const chunk = staffIdList.slice(i, i + 30);
+        const rows = await queryFirestorePushDevices(req.firebaseToken, {
+          callerUid,
+          targetStaffIds: chunk,
+          isBootstrap: true,
+        });
+        cloudRows.push(...rows);
+      }
+    }
+
+    const filteredRows = mergeUniquePushRows(cloudRows, [...localRowsByUid, ...localRowsByStaff]).filter(
       (row) =>
         row.uid !== callerUid &&
         !mutedUidSet.has(row.uid) &&
@@ -2426,12 +2678,14 @@ async function startServer(): Promise<void> {
         (!senderDeviceId || !row.device_id || row.device_id !== senderDeviceId)
     );
 
+    // Privacy-masked lock-screen content: show sender name only, hide broadcast body
     const prefix = priority === 'important' ? '[Quan trọng] ' : '';
+    const senderLabel = senderName || 'Quản lý';
     const result = await sendPushToSubscriptions(
       filteredRows,
       {
-        title: `${prefix}${bcastTitle}`.slice(0, 180),
-        body: bcastBody || 'Mở mục Tin nhắn để xem chi tiết thông báo mới.',
+        title: `${prefix}Thông báo từ ${senderLabel}`.slice(0, 180),
+        body: 'Bạn có thông báo mới. Chạm để mở xem.',
         channel: 'broadcast',
         broadcastId,
         url: `/?tab=messages&channel=broadcast&broadcastId=${encodeURIComponent(broadcastId)}`,
@@ -2441,7 +2695,12 @@ async function startServer(): Promise<void> {
       { bearerToken: req.firebaseToken, callerUid, isAdmin: isAdminUser }
     );
 
-    res.json({ ok: true, sentCount: result.sentCount, targetDevices: filteredRows.length });
+    res.json({
+      ok: true,
+      sentCount: result.sentCount,
+      targetDevices: filteredRows.length,
+      failedCount: result.failures.length,
+    });
   });
 
   // --- SERVER-SIDE AUTHORITATIVE AUDIT LOGS ---
@@ -3254,9 +3513,15 @@ async function startServer(): Promise<void> {
     const isBootstrap = isBootstrapAdminEmail(req.firebaseClaims!.email);
     const role = req.memberAccess?.role || 'staff';
     const canManageAll = isBootstrap || isChainOperatorRole(role);
+    const canHydrateAllDevices = isBootstrap || isManagerOrAdminPushRole(role);
 
-    const hydrated = await hydrateRemindersFromCloud(req.firebaseToken!, uid, canManageAll);
-    const checkSummary = await runDaily18ReminderCheck().catch(() => null);
+    const hydrated = await hydrateRemindersFromCloud(
+      req.firebaseToken!,
+      uid,
+      canManageAll,
+      canHydrateAllDevices
+    );
+    const checkSummary = canManageAll ? await runDaily18ReminderCheck().catch(() => null) : null;
     res.json({ ok: true, ...hydrated, checkSummary });
   });
 
