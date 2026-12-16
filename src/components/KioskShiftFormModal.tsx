@@ -5,6 +5,7 @@ import {
   Check,
   Clock,
   Loader2,
+  Lock,
   Search,
   Store,
   Users,
@@ -15,10 +16,12 @@ import type {
   KioskShift,
   KioskShiftPayloadInput,
   OpeningEvent,
+  PayrollPeriod,
   StaffDayOff,
   TakeawayKiosk,
   UserProfile,
 } from '../shared/types';
+import { isDateInLockedPayrollPeriod } from '../lib/firestoreValidation';
 import { formatFullDisplayDate, formatYMD } from '../utils/scheduleUtils';
 import {
   collectKioskShiftConflicts,
@@ -39,6 +42,7 @@ interface KioskShiftFormModalProps {
   openings: OpeningEvent[];
   assignments: Assignment[];
   dayOffs: StaffDayOff[];
+  payrollPeriods?: PayrollPeriod[];
   defaultKioskId?: string | null;
   onClose: () => void;
   onSubmit: (payload: KioskShiftPayloadInput) => Promise<void>;
@@ -52,6 +56,7 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
   openings,
   assignments,
   dayOffs,
+  payrollPeriods = [],
   defaultKioskId,
   onClose,
   onSubmit,
@@ -167,6 +172,20 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
     dayOffs,
   ]);
 
+  const lockedWorkDates = useMemo(() => {
+    if (!selectedKiosk || payrollPeriods.length === 0) return [];
+    return workDates.filter(
+      (d) =>
+        isDateInLockedPayrollPeriod({
+          periods: payrollPeriods,
+          workDate: d,
+          storeId: selectedKiosk.storeId,
+          kioskId: selectedKiosk.id,
+          kiosks,
+        }).locked
+    );
+  }, [selectedKiosk, payrollPeriods, workDates, kiosks]);
+
   if (!isOpen) return null;
 
   function toggleUser(userId: string) {
@@ -188,6 +207,12 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
     }
     if (workDates.length === 0) {
       setError('Vui lòng chọn ít nhất 1 ngày làm việc.');
+      return;
+    }
+    if (lockedWorkDates.length > 0) {
+      setError(
+        `Kỳ lương tháng của ngày ${lockedWorkDates.map(formatFullDisplayDate).join(', ')} đã chốt chính thức, không thể xếp thêm ca mới.`
+      );
       return;
     }
     if (selectedUserIds.length === 0) {
@@ -454,6 +479,23 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
             </div>
           )}
 
+          {/* Payroll Lock Warning */}
+          {lockedWorkDates.length > 0 && (
+            <div className="p-3 rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/35 flex items-start gap-2 text-xs text-red-700 dark:text-red-300">
+              <Lock className="w-4 h-4 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-semibold">Kỳ lương tháng đã chốt chính thức</div>
+                <p className="mt-0.5">
+                  Các ngày{' '}
+                  <span className="font-mono tabular-nums font-semibold">
+                    {lockedWorkDates.map(formatFullDisplayDate).join(', ')}
+                  </span>{' '}
+                  thuộc kỳ lương đã chốt của đơn vị này nên tạm khóa xếp ca mới. Hãy bỏ chọn các ngày đã chốt hoặc liên hệ Admin/Chủ đầu tư/Quản lý chuỗi mở khóa kỳ lương.
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Notes */}
           <div>
             <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
@@ -485,7 +527,13 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
             </button>
             <button
               type="button"
-              disabled={saving || activeKiosks.length === 0 || selectedUserIds.length === 0 || workDates.length === 0}
+              disabled={
+                saving ||
+                activeKiosks.length === 0 ||
+                selectedUserIds.length === 0 ||
+                workDates.length === 0 ||
+                lockedWorkDates.length > 0
+              }
               onClick={(e) => void handleSubmit(e as unknown as React.FormEvent)}
               className="min-h-[44px] px-5 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-55 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
             >

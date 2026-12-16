@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
+import compression from 'compression';
 import { createRequire } from 'node:module';
 import Database from 'better-sqlite3';
 import type { PushSubscription as WebPushSubscription } from 'web-push';
@@ -758,6 +759,7 @@ async function startServer(): Promise<void> {
     }
     next();
   });
+  app.use(compression({ threshold: 1024 }));
   app.use(express.json({ limit: '2mb' }));
 
   const geocodeLimiter = createRateLimiter(30, 60_000);
@@ -769,7 +771,13 @@ async function startServer(): Promise<void> {
   // --- PERSISTENT WEB PUSH, AUDIT LOGS & 18:00 REMINDER STORE ---
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const pushDb = new Database(DB_PATH);
-  pushDb.pragma('journal_mode = DELETE');
+  pushDb.pragma('busy_timeout = 5000');
+  try {
+    pushDb.pragma('journal_mode = WAL');
+    pushDb.pragma('synchronous = NORMAL');
+  } catch {
+    pushDb.pragma('journal_mode = DELETE');
+  }
   pushDb.exec(`
     CREATE TABLE IF NOT EXISTS push_config (
       key TEXT PRIMARY KEY,
@@ -820,8 +828,21 @@ async function startServer(): Promise<void> {
       source_ip TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS chat_mute_states (
+      uid TEXT NOT NULL,
+      target_type TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      is_muted INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (uid, target_type, target_id)
+    );
     CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs (created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_audit_logs_actor_uid ON audit_logs (actor_uid, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_push_subscriptions_uid ON push_subscriptions (uid);
+    CREATE INDEX IF NOT EXISTS idx_push_subscriptions_staff_id ON push_subscriptions (staff_id);
+    CREATE INDEX IF NOT EXISTS idx_push_subscriptions_staff_reminder ON push_subscriptions (staff_id, reminder_before_day);
+    CREATE INDEX IF NOT EXISTS idx_sent_reminders_sent_at ON sent_reminders (sent_at);
+    CREATE INDEX IF NOT EXISTS idx_chat_mute_states_target ON chat_mute_states (target_type, target_id, is_muted);
   `);
 
   const pushSubColumns = pushDb
@@ -1130,6 +1151,9 @@ async function startServer(): Promise<void> {
       title: string;
       body: string;
       openingId?: string;
+      convId?: string;
+      channel?: string;
+      broadcastId?: string;
       url?: string;
       tag?: string;
       requiresConfirmation?: boolean;
@@ -1144,12 +1168,21 @@ async function startServer(): Promise<void> {
       title: payload.title,
       body: payload.body,
       openingId: payload.openingId || '',
+      convId: payload.convId || '',
+      channel: payload.channel || '',
+      broadcastId: payload.broadcastId || '',
       url: payload.url || '/',
       icon: '/pwa-192x192.png',
       badge: '/pwa-badge-96x96.png',
       tag:
         payload.tag ||
-        (payload.openingId ? `hcn-${payload.openingId}-${uniqueSuffix}` : `hcn-general-${uniqueSuffix}`),
+        (payload.convId
+          ? `hcn-chat-${payload.convId}`
+          : payload.broadcastId
+          ? `hcn-bcast-${payload.broadcastId}`
+          : payload.openingId
+          ? `hcn-${payload.openingId}-${uniqueSuffix}`
+          : `hcn-general-${uniqueSuffix}`),
       requiresConfirmation: Boolean(payload.requiresConfirmation),
     });
 
@@ -1580,11 +1613,27 @@ async function startServer(): Promise<void> {
     };
   }
 
-  // Run reminder check 5 seconds after boot and every 60 seconds thereafter
+  const SENT_REMINDER_RETENTION_DAYS = 120;
+  let lastReminderPruneMs = 0;
+  const pruneOldSentReminders = (): void => {
+    const nowMs = Date.now();
+    if (nowMs - lastReminderPruneMs < 6 * 60 * 60 * 1000) return;
+    lastReminderPruneMs = nowMs;
+    try {
+      const cutoffIso = new Date(nowMs - SENT_REMINDER_RETENTION_DAYS * 86_400_000).toISOString();
+      pushDb.prepare('DELETE FROM sent_reminders WHERE sent_at < ?').run(cutoffIso);
+    } catch {
+      // Ignore cleanup failures; will retry on the next window
+    }
+  };
+
+  // Run reminder check & retention prune 5 seconds after boot and every 60 seconds thereafter
   setTimeout(() => {
+    pruneOldSentReminders();
     void runDaily18ReminderCheck().catch(() => {});
   }, 5000);
   setInterval(() => {
+    pruneOldSentReminders();
     void runDaily18ReminderCheck().catch(() => {});
   }, 60 * 1000);
 
@@ -2051,6 +2100,350 @@ async function startServer(): Promise<void> {
     });
   });
 
+  app.post('/api/push/chat-mute', requireFirebaseAuth, requireActiveMember, pushLimiter, (req: AuthedRequest, res: Response) => {
+    const uid = req.firebaseClaims!.uid;
+    const rawTargetType = String(req.body?.targetType || '').trim();
+    const targetType = rawTargetType === 'broadcast_inbox' ? 'broadcast_inbox' : rawTargetType === 'conversation' ? 'conversation' : '';
+    const rawTargetId = String(req.body?.targetId || '').trim().slice(0, 128);
+    const targetId = targetType === 'broadcast_inbox'
+      ? 'global'
+      : /^[a-zA-Z0-9_-]+$/.test(rawTargetId)
+      ? rawTargetId
+      : '';
+    if (!targetType || !targetId) {
+      res.status(400).json({ error: 'Thông tin tắt tiếng hội thoại không hợp lệ.' });
+      return;
+    }
+    const isMuted = req.body?.isMuted ? 1 : 0;
+    pushDb
+      .prepare(
+        `INSERT INTO chat_mute_states (uid, target_type, target_id, is_muted, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(uid, target_type, target_id) DO UPDATE SET
+           is_muted = excluded.is_muted,
+           updated_at = excluded.updated_at`
+      )
+      .run(uid, targetType, targetId, isMuted, new Date().toISOString());
+    res.json({ ok: true, isMuted: isMuted === 1 });
+  });
+
+  app.post('/api/push/chat-dispatch', requireFirebaseAuth, requireActiveMember, pushLimiter, async (req: AuthedRequest, res: Response) => {
+    const callerUid = req.firebaseClaims!.uid;
+    const callerRole = req.memberAccess?.role || 'staff';
+    const isAdminUser = callerRole === 'admin';
+    const rawConvId = String(req.body?.convId || '').trim().slice(0, 128);
+    const convId = /^[a-zA-Z0-9_-]+$/.test(rawConvId) ? rawConvId : '';
+    if (!convId || !req.firebaseToken) {
+      res.status(400).json({ error: 'Thiếu mã hội thoại hợp lệ.' });
+      return;
+    }
+
+    const rawSenderDeviceId = String(req.body?.senderDeviceId || '').trim().slice(0, 128);
+    const senderDeviceId = /^[a-zA-Z0-9_-]+$/.test(rawSenderDeviceId) ? rawSenderDeviceId : '';
+    const title = String(req.body?.title || 'Tin nhắn mới')
+      .replace(/[\r\n\t]+/g, ' ')
+      .trim()
+      .slice(0, 160) || 'Tin nhắn mới';
+    const body = String(req.body?.body || 'Bạn có tin nhắn mới.').trim().slice(0, 500) || 'Bạn có tin nhắn mới.';
+
+    const projectId = firebaseConfig.projectId;
+    const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+    let memberUids: string[] = [];
+    let memberIds: string[] = [];
+    try {
+      const convUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        projectId
+      )}/databases/${encodeURIComponent(dbId)}/documents/conversations/${encodeURIComponent(convId)}`;
+      const convResp = await fetch(convUrl, {
+        headers: { Authorization: `Bearer ${req.firebaseToken}` },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (!convResp.ok) {
+        res.status(convResp.status === 404 ? 404 : 403).json({
+          error: 'Không tìm thấy hoặc không có quyền gửi thông báo cho hội thoại này.',
+        });
+        return;
+      }
+      const convJson = (await convResp.json()) as {
+        fields?: {
+          memberUids?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
+          memberIds?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
+        };
+      };
+      memberUids = Array.from(
+        new Set(
+          (convJson.fields?.memberUids?.arrayValue?.values || [])
+            .map((v) => String(v.stringValue || '').trim())
+            .filter(Boolean)
+        )
+      );
+      memberIds = Array.from(
+        new Set(
+          (convJson.fields?.memberIds?.arrayValue?.values || [])
+            .map((v) => String(v.stringValue || '').trim())
+            .filter((id) => Boolean(id) && /^[a-zA-Z0-9_-]+$/.test(id))
+        )
+      );
+    } catch {
+      res.status(502).json({ error: 'Không thể xác minh hội thoại trên đám mây.' });
+      return;
+    }
+
+    const callerStaffId = req.memberAccess?.staffId || '';
+    const isMember =
+      isAdminUser ||
+      memberUids.includes(callerUid) ||
+      (callerStaffId ? memberIds.includes(callerStaffId) : false);
+    if (!isMember) {
+      res.status(403).json({ error: 'Bạn không phải thành viên của hội thoại này.' });
+      return;
+    }
+
+    const mutedRows = pushDb
+      .prepare("SELECT uid FROM chat_mute_states WHERE target_type = 'conversation' AND target_id = ? AND is_muted = 1")
+      .all(convId) as Array<{ uid: string }>;
+    const mutedUidSet = new Set(mutedRows.map((r) => r.uid));
+
+    const targetUids = memberUids.filter((u) => u !== callerUid && !mutedUidSet.has(u));
+    const targetStaffIds = memberIds.filter((id) => id !== callerStaffId);
+
+    const localRowsByUid =
+      targetUids.length > 0
+        ? (pushDb
+            .prepare(`SELECT * FROM push_subscriptions WHERE uid IN (${targetUids.map(() => '?').join(',')})`)
+            .all(...targetUids) as StoredSubRow[])
+        : [];
+    const localRowsByStaff =
+      targetStaffIds.length > 0
+        ? (pushDb
+            .prepare(`SELECT * FROM push_subscriptions WHERE staff_id IN (${targetStaffIds.map(() => '?').join(',')})`)
+            .all(...targetStaffIds) as StoredSubRow[])
+        : [];
+
+    const cloudRows =
+      targetStaffIds.length > 0
+        ? await queryFirestorePushDevices(req.firebaseToken, {
+            callerUid,
+            targetStaffIds: targetStaffIds.slice(0, 30),
+            isBootstrap: isAdminUser || callerRole === 'owner' || callerRole === 'chain_manager' || callerRole === 'store_manager',
+          })
+        : [];
+
+    const filteredRows = mergeUniquePushRows(cloudRows, [...localRowsByUid, ...localRowsByStaff]).filter(
+      (row) =>
+        row.uid !== callerUid &&
+        !mutedUidSet.has(row.uid) &&
+        (!senderDeviceId || !row.device_id || row.device_id !== senderDeviceId)
+    );
+
+    const result = await sendPushToSubscriptions(
+      filteredRows,
+      {
+        title,
+        body,
+        convId,
+        url: `/?tab=messages&convId=${encodeURIComponent(convId)}`,
+        tag: `hcn-chat-${convId}`,
+        requiresConfirmation: false,
+      },
+      { bearerToken: req.firebaseToken, callerUid, isAdmin: isAdminUser }
+    );
+
+    res.json({ ok: true, sentCount: result.sentCount, targetDevices: filteredRows.length });
+  });
+
+  app.post('/api/push/broadcast-dispatch', requireFirebaseAuth, requireActiveMember, pushLimiter, async (req: AuthedRequest, res: Response) => {
+    const callerUid = req.firebaseClaims!.uid;
+    const callerRole = req.memberAccess?.role || 'staff';
+    const isAdminUser = callerRole === 'admin';
+    if (callerRole === 'staff' || !req.firebaseToken) {
+      res.status(403).json({ error: 'Chỉ cấp Quản lý trở lên mới có thể phát thông báo đẩy.' });
+      return;
+    }
+
+    const rawBroadcastId = String(req.body?.broadcastId || '').trim().slice(0, 128);
+    const broadcastId = /^[a-zA-Z0-9_-]+$/.test(rawBroadcastId) ? rawBroadcastId : '';
+    if (!broadcastId) {
+      res.status(400).json({ error: 'Thiếu mã thông báo hợp lệ.' });
+      return;
+    }
+
+    const rawSenderDeviceId = String(req.body?.senderDeviceId || '').trim().slice(0, 128);
+    const senderDeviceId = /^[a-zA-Z0-9_-]+$/.test(rawSenderDeviceId) ? rawSenderDeviceId : '';
+
+    const projectId = firebaseConfig.projectId;
+    const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+    const bcastUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/databases/${encodeURIComponent(dbId)}/documents/chatBroadcasts/${encodeURIComponent(broadcastId)}`;
+
+    let bcastTitle = '';
+    let bcastBody = '';
+    let targetScope = 'all';
+    let targetStoreId = '';
+    let targetKioskId = '';
+    let targetDepartment = '';
+    let priority = 'normal';
+    let senderUid = '';
+
+    try {
+      const resp = await fetch(bcastUrl, {
+        headers: { Authorization: `Bearer ${req.firebaseToken}` },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (!resp.ok) {
+        res.status(resp.status === 404 ? 404 : 403).json({ error: 'Không tìm thấy thông báo để gửi đẩy.' });
+        return;
+      }
+      const json = (await resp.json()) as {
+        fields?: Record<string, { stringValue?: string } | undefined>;
+      };
+      const f = json.fields || {};
+      senderUid = String(f.senderUid?.stringValue || '').trim();
+      if (!isAdminUser && callerRole !== 'owner' && senderUid && senderUid !== callerUid) {
+        res.status(403).json({ error: 'Bạn chỉ có thể phát đẩy thông báo do mình tạo.' });
+        return;
+      }
+      bcastTitle = String(f.title?.stringValue || 'Thông báo mới').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 160);
+      bcastBody = String(f.body?.stringValue || '').trim().slice(0, 500);
+      targetScope = String(f.targetScope?.stringValue || 'all').trim();
+      targetStoreId = String(f.targetStoreId?.stringValue || '').trim();
+      targetKioskId = String(f.targetKioskId?.stringValue || '').trim();
+      targetDepartment = String(f.targetDepartment?.stringValue || '').trim().toLowerCase();
+      priority = String(f.priority?.stringValue || 'normal').trim();
+    } catch {
+      res.status(502).json({ error: 'Không thể đọc dữ liệu thông báo từ đám mây.' });
+      return;
+    }
+
+    const mutedRows = pushDb
+      .prepare("SELECT uid FROM chat_mute_states WHERE target_type = 'broadcast_inbox' AND target_id = 'global' AND is_muted = 1")
+      .all() as Array<{ uid: string }>;
+    const mutedUidSet = new Set(mutedRows.map((r) => r.uid));
+
+    const matchedUids = new Set<string>();
+    const matchedStaffIds = new Set<string>();
+    try {
+      const runQueryUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        projectId
+      )}/databases/${encodeURIComponent(dbId)}/documents:runQuery`;
+      const staffResp = await fetch(runQueryUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${req.firebaseToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'staffProfiles' }],
+          },
+        }),
+        signal: AbortSignal.timeout(5000),
+      });
+      if (staffResp.ok) {
+        const items = (await staffResp.json()) as Array<{
+          document?: {
+            name?: string;
+            fields?: {
+              id?: { stringValue?: string };
+              role?: { stringValue?: string };
+              isActive?: { booleanValue?: boolean };
+              linkedUid?: { stringValue?: string };
+              storeId?: { stringValue?: string };
+              department?: { stringValue?: string };
+              assignedStoreIds?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
+              assignedKioskIds?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
+            };
+          };
+        }>;
+        for (const item of Array.isArray(items) ? items : []) {
+          const f = item.document?.fields;
+          if (!f || f.isActive?.booleanValue !== true) continue;
+          const uid = String(f.linkedUid?.stringValue || '').trim();
+          const staffId = String(f.id?.stringValue || item.document?.name?.split('/').pop() || '').trim();
+          if (!uid || uid === callerUid || mutedUidSet.has(uid)) continue;
+          const role = normalizeUserRole(f.role?.stringValue);
+          const storeId = String(f.storeId?.stringValue || '').trim();
+          const dept = String(f.department?.stringValue || '').trim().toLowerCase();
+          const stores = (f.assignedStoreIds?.arrayValue?.values || []).map((v) => String(v.stringValue || '').trim()).filter(Boolean);
+          if (storeId && !stores.includes(storeId)) stores.push(storeId);
+          const kiosks = (f.assignedKioskIds?.arrayValue?.values || []).map((v) => String(v.stringValue || '').trim()).filter(Boolean);
+          const isGlobalScopeViewer =
+            role === 'admin' ||
+            role === 'owner' ||
+            (role === 'chain_manager' && stores.length === 0 && kiosks.length === 0);
+
+          let matches = false;
+          if (isGlobalScopeViewer || targetScope === 'all' || targetScope === 'chain') {
+            matches = true;
+          } else if (targetScope === 'store') {
+            matches = Boolean(targetStoreId && stores.includes(targetStoreId));
+          } else if (targetScope === 'kiosk') {
+            matches = Boolean(
+              (targetKioskId && kiosks.includes(targetKioskId)) ||
+              (targetStoreId && stores.includes(targetStoreId))
+            );
+          } else if (targetScope === 'department') {
+            matches = Boolean(targetDepartment && dept && dept === targetDepartment);
+          }
+          if (matches) {
+            matchedUids.add(uid);
+            if (staffId) matchedStaffIds.add(staffId);
+          }
+        }
+      }
+    } catch {
+      // Fallback handled below
+    }
+
+    const uidList = Array.from(matchedUids);
+    const localRows =
+      uidList.length > 0
+        ? (pushDb
+            .prepare(`SELECT * FROM push_subscriptions WHERE uid IN (${uidList.map(() => '?').join(',')})`)
+            .all(...uidList) as StoredSubRow[])
+        : [];
+    const cloudRows =
+      targetScope === 'all' || targetScope === 'chain'
+        ? await queryFirestorePushDevices(req.firebaseToken, {
+            callerUid,
+            isBootstrap: isAdminUser || callerRole === 'owner' || callerRole === 'chain_manager',
+            queryAll: isAdminUser || callerRole === 'owner' || callerRole === 'chain_manager',
+          })
+        : matchedStaffIds.size > 0
+        ? await queryFirestorePushDevices(req.firebaseToken, {
+            callerUid,
+            targetStaffIds: Array.from(matchedStaffIds).slice(0, 30),
+            isBootstrap: isAdminUser || callerRole === 'owner' || callerRole === 'chain_manager' || callerRole === 'store_manager',
+          })
+        : [];
+
+    const filteredRows = mergeUniquePushRows(cloudRows, localRows).filter(
+      (row) =>
+        row.uid !== callerUid &&
+        !mutedUidSet.has(row.uid) &&
+        (matchedUids.size === 0 || matchedUids.has(row.uid)) &&
+        (!senderDeviceId || !row.device_id || row.device_id !== senderDeviceId)
+    );
+
+    const prefix = priority === 'important' ? '[Quan trọng] ' : '';
+    const result = await sendPushToSubscriptions(
+      filteredRows,
+      {
+        title: `${prefix}${bcastTitle}`.slice(0, 180),
+        body: bcastBody || 'Mở mục Tin nhắn để xem chi tiết thông báo mới.',
+        channel: 'broadcast',
+        broadcastId,
+        url: `/?tab=messages&channel=broadcast&broadcastId=${encodeURIComponent(broadcastId)}`,
+        tag: `hcn-bcast-${broadcastId}`,
+        requiresConfirmation: priority === 'important',
+      },
+      { bearerToken: req.firebaseToken, callerUid, isAdmin: isAdminUser }
+    );
+
+    res.json({ ok: true, sentCount: result.sentCount, targetDevices: filteredRows.length });
+  });
+
   // --- SERVER-SIDE AUTHORITATIVE AUDIT LOGS ---
   const auditActorNameCache = new Map<string, { name: string; expiresAt: number }>();
 
@@ -2309,10 +2702,11 @@ async function startServer(): Promise<void> {
     }
 
     const actorUid = req.firebaseClaims!.uid;
-    const todayPrefix = new Date().toISOString().slice(0, 10);
+    const { todayVN } = getVietnamTimeState();
+    const vnDayStartIso = new Date(`${todayVN}T00:00:00+07:00`).toISOString();
     const dailyCountRow = pushDb
       .prepare('SELECT COUNT(*) as cnt FROM audit_logs WHERE actor_uid = ? AND created_at >= ?')
-      .get(actorUid, `${todayPrefix}T00:00:00.000Z`) as { cnt?: number } | undefined;
+      .get(actorUid, vnDayStartIso) as { cnt?: number } | undefined;
     if (Number(dailyCountRow?.cnt || 0) >= AUDIT_LOG_DAILY_QUOTA_PER_USER) {
       res.status(429).json({ error: 'Bạn đã đạt giới hạn số bản ghi nhật ký kiểm toán trong ngày.' });
       return;
@@ -2514,6 +2908,18 @@ async function startServer(): Promise<void> {
             res.status(403).json({ error: 'Không thể ghi nhật ký lịch off cho nhân sự khác.' });
             return;
           }
+        }
+      } else if (validated.targetType === 'chat_conversation') {
+        const convDoc = await fetchFirestoreDocForAudit(token, 'conversations', validated.targetId);
+        if (convDoc.status === 404) {
+          res.status(400).json({ error: 'Không tìm thấy hội thoại mục tiêu.' });
+          return;
+        }
+      } else if (validated.targetType === 'chat_broadcast') {
+        const bcastDoc = await fetchFirestoreDocForAudit(token, 'chatBroadcasts', validated.targetId);
+        if (bcastDoc.status === 404) {
+          res.status(400).json({ error: 'Không tìm thấy thông báo mục tiêu.' });
+          return;
         }
       }
     }
@@ -3019,7 +3425,7 @@ async function startServer(): Promise<void> {
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
             res.setHeader('Pragma', 'no-cache');
             res.setHeader('Expires', '0');
-          } else if (normalized.includes('/assets/')) {
+          } else if (normalized.includes('/assets/') || normalized.includes('/fonts/')) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           }
         },

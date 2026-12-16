@@ -6,6 +6,7 @@ import {
   CalendarDays,
   Check,
   Coins,
+  Lock,
   MinusCircle,
   Pencil,
   Plus,
@@ -23,6 +24,7 @@ import type {
   PayrollAdjustmentEntryInput,
   PayrollEntryKind,
   PayrollEntryRecurrence,
+  PayrollPeriod,
   PayrollSalaryUnitType,
   PayrollShiftRateSlot,
   PayrollStandardDaysConfig,
@@ -39,6 +41,7 @@ import {
   canActorManageUnitScope,
   computeDefaultStandardWorkDaysForMonth,
   doesPayrollEntryApplyToMonth,
+  isPayrollPeriodLockedForMonthAndStore,
   normalizeStandardWorkDaysMap,
   normalizeUserRole,
   resolveEffectiveUserStoreIds,
@@ -66,6 +69,7 @@ interface PayrollConfigViewProps {
   standardDaysConfigs: PayrollStandardDaysConfig[];
   staffPayrollRates: StaffPayrollRateConfig[];
   payrollEntries: PayrollAdjustmentEntry[];
+  payrollPeriods?: PayrollPeriod[];
   onSaveStandardDays: (input: {
     scopeKey: string;
     year: number;
@@ -128,6 +132,7 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
   standardDaysConfigs,
   staffPayrollRates,
   payrollEntries,
+  payrollPeriods = [],
   onSaveStandardDays,
   onSaveStaffRate,
   onSavePayrollEntry,
@@ -477,6 +482,49 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
       adhocCount,
     };
   }, [scopedEntriesForKind, entryMonthFilter]);
+
+  const lockedStoresForEntryMonth = useMemo(() => {
+    if (entryStoreFilter !== 'all') {
+      const locked = isPayrollPeriodLockedForMonthAndStore({
+        periods: payrollPeriods,
+        targetMonth: entryMonthFilter,
+        storeId: entryStoreFilter,
+      });
+      return locked ? [storeNameMap.get(entryStoreFilter) || entryStoreFilter] : [];
+    }
+    const names: string[] = [];
+    for (const s of scopedStores) {
+      if (
+        isPayrollPeriodLockedForMonthAndStore({
+          periods: payrollPeriods,
+          targetMonth: entryMonthFilter,
+          storeId: s.id,
+        })
+      ) {
+        names.push(s.name);
+      }
+    }
+    return names;
+  }, [entryStoreFilter, payrollPeriods, entryMonthFilter, scopedStores, storeNameMap]);
+
+  const isSelectedFilterStoreMonthLocked = useMemo(() => {
+    if (entryStoreFilter === 'all') {
+      return scopedStores.length > 0 && lockedStoresForEntryMonth.length === scopedStores.length;
+    }
+    return isPayrollPeriodLockedForMonthAndStore({
+      periods: payrollPeriods,
+      targetMonth: entryMonthFilter,
+      storeId: entryStoreFilter,
+    });
+  }, [entryStoreFilter, scopedStores.length, lockedStoresForEntryMonth.length, payrollPeriods, entryMonthFilter]);
+
+  const isEntryFormTargetLocked = useMemo(() => {
+    return isPayrollPeriodLockedForMonthAndStore({
+      periods: payrollPeriods,
+      targetMonth: entryFormTargetMonth,
+      storeId: entryFormStoreId,
+    });
+  }, [payrollPeriods, entryFormTargetMonth, entryFormStoreId]);
 
   const openAddEntryModal = (kind: PayrollEntryKind) => {
     setFormError('');
@@ -932,7 +980,7 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
               )}
             </div>
             <div className="text-xs text-zinc-500 dark:text-zinc-400">
-              Cấu hình độc lập <strong className="text-zinc-900 dark:text-zinc-100">Ca 1 · Ca 2 · Ca 3</strong> (Theo ca hoặc Theo giờ) cho từng nhân sự
+              Cấu hình độc lập <strong className="text-zinc-900 dark:text-zinc-100">Ca 1 · Ca 2 · Ca 3</strong> (Theo ca hoặc Theo giờ) cho kỳ lương chưa chốt
             </div>
           </div>
 
@@ -1084,14 +1132,25 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
               </div>
               <button
                 type="button"
+                disabled={isSelectedFilterStoreMonthLocked}
                 onClick={() => openAddEntryModal(activeEntryKind)}
-                className="min-h-[42px] px-3.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0 touch-manipulation"
+                className="min-h-[42px] px-3.5 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0 touch-manipulation"
               >
                 <Plus className="w-4 h-4" />
                 <span>{kindMeta[activeEntryKind].cta}</span>
               </button>
             </div>
           </div>
+
+          {lockedStoresForEntryMonth.length > 0 && (
+            <div className="rounded-xl bg-amber-50/75 dark:bg-amber-950/25 border border-amber-300 dark:border-amber-800/70 px-4 py-2.5 flex items-start gap-2 text-xs text-amber-800 dark:text-amber-200">
+              <Lock className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                Kỳ lương tháng <strong>{entryMonthFilter}</strong> đã chốt chính thức tại{' '}
+                <strong>{lockedStoresForEntryMonth.join(', ')}</strong>. Không thể thêm, sửa hoặc xóa các khoản {kindMeta[activeEntryKind].label.toLowerCase()} gắn với tháng đã chốt.
+              </span>
+            </div>
+          )}
 
           {/* Filter Bar */}
           <div className="rounded-2xl bg-[#fdfcfa] dark:bg-[#28292c] border border-[#e6dfd3] dark:border-zinc-800 p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
@@ -1178,6 +1237,11 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
                     entry,
                     entryMonthFilter
                   );
+                  const entryLocked = isPayrollPeriodLockedForMonthAndStore({
+                    periods: payrollPeriods,
+                    targetMonth: entry.targetMonth,
+                    storeId: entry.storeId,
+                  });
                   return (
                     <div
                       key={entry.id}
@@ -1192,6 +1256,11 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
                             · {entry.userName}
                             {entry.userCode ? ` (${entry.userCode})` : ''}
                           </span>
+                          {entryLocked && (
+                            <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 inline-flex items-center gap-1">
+                              · <Lock className="w-3 h-3" /> Đã chốt kỳ {entry.targetMonth}
+                            </span>
+                          )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
@@ -1242,18 +1311,22 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
+                            disabled={entryLocked}
+                            title={entryLocked ? `Kỳ lương ${entry.targetMonth} đã chốt chính thức` : undefined}
                             onClick={() => openEditEntryModal(entry)}
                             aria-label={`Sửa ${entry.title}`}
-                            className="min-w-[36px] min-h-[36px] px-2.5 rounded-xl border border-[#dfd5c5] dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:border-orange-500 text-zinc-700 dark:text-zinc-200 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                            className="min-w-[36px] min-h-[36px] px-2.5 rounded-xl border border-[#dfd5c5] dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:border-orange-500 disabled:opacity-45 disabled:cursor-not-allowed text-zinc-700 dark:text-zinc-200 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
                           >
                             <Pencil className="w-3.5 h-3.5" />
                             <span className="hidden sm:inline">Sửa</span>
                           </button>
                           <button
                             type="button"
+                            disabled={entryLocked}
+                            title={entryLocked ? `Kỳ lương ${entry.targetMonth} đã chốt chính thức` : undefined}
                             onClick={() => setConfirmDeleteEntry(entry)}
                             aria-label={`Xóa ${entry.title}`}
-                            className="min-w-[36px] min-h-[36px] px-2.5 rounded-xl border border-rose-200 dark:border-rose-900/50 bg-rose-50/70 dark:bg-rose-950/25 hover:bg-rose-100 dark:hover:bg-rose-900/40 text-rose-700 dark:text-rose-300 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                            className="min-w-[36px] min-h-[36px] px-2.5 rounded-xl border border-rose-200 dark:border-rose-900/50 bg-rose-50/70 dark:bg-rose-950/25 hover:bg-rose-100 dark:hover:bg-rose-900/40 disabled:opacity-45 disabled:cursor-not-allowed text-rose-700 dark:text-rose-300 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             <span className="hidden sm:inline">Xóa</span>
@@ -1629,6 +1702,15 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
               />
             </div>
 
+            {isEntryFormTargetLocked && (
+              <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/70 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
+                <Lock className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  Kỳ lương tháng <strong>{entryFormTargetMonth}</strong> của đơn vị này đã chốt chính thức. Vui lòng chọn tháng khác hoặc mở khóa kỳ lương trước khi lưu.
+                </span>
+              </div>
+            )}
+
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#efe8dc] dark:border-zinc-800">
               <button
                 type="button"
@@ -1639,8 +1721,8 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={savingEntry}
-                className="min-h-[42px] px-4 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:bg-orange-400 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                disabled={savingEntry || isEntryFormTargetLocked}
+                className="min-h-[42px] px-4 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:bg-orange-400 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Check className="w-4 h-4" />
                 <span>{savingEntry ? 'Đang lưu...' : 'Lưu cấu hình'}</span>

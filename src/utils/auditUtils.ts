@@ -59,12 +59,28 @@ export function auditTargetTypeLabel(targetType: AuditLogTargetType): string {
       return 'Quầy Takeaway';
     case 'kiosk_shift':
       return 'Ca Takeaway';
+    case 'kiosk_shift_swap':
+      return 'Đổi / Nhường ca';
+    case 'kiosk_checklist_template':
+      return 'Mẫu Checklist quầy';
+    case 'kiosk_checklist_submission':
+      return 'Checklist mở/đóng ca';
     case 'attendance':
       return 'Chấm công GPS';
     case 'attendance_adjustment':
       return 'Bổ sung chấm công';
     case 'salary_advance':
       return 'Ứng lương';
+    case 'payroll_standard_days':
+      return 'Ngày công chuẩn';
+    case 'payroll_shift_rate':
+      return 'Đơn giá ca';
+    case 'payroll_entry':
+      return 'Phụ cấp / Thưởng / Khấu trừ';
+    case 'payroll_period':
+      return 'Kỳ chốt lương tháng';
+    case 'official_payslip':
+      return 'Phiếu lương chính thức';
     case 'feedback':
       return 'Phản hồi điểm bán';
     case 'user':
@@ -114,6 +130,18 @@ export function auditActionLabel(actionType: AuditLogActionType): string {
       return 'Xếp ca Takeaway';
     case 'kiosk_shift_delete':
       return 'Hủy ca Takeaway';
+    case 'kiosk_shift_swap_request':
+      return 'Đề xuất đổi / nhường ca';
+    case 'kiosk_shift_swap_respond':
+      return 'Đồng nghiệp phản hồi đổi ca';
+    case 'kiosk_shift_swap_review':
+      return 'Duyệt đổi / nhường ca';
+    case 'kiosk_shift_swap_cancel':
+      return 'Hủy yêu cầu đổi ca';
+    case 'kiosk_checklist_template_save':
+      return 'Lưu mẫu Checklist quầy';
+    case 'kiosk_checklist_submit':
+      return 'Nộp Checklist mở/đóng ca';
     case 'kiosk_checkin':
       return 'Check-in ca Takeaway';
     case 'kiosk_checkout':
@@ -132,6 +160,22 @@ export function auditActionLabel(actionType: AuditLogActionType): string {
       return 'Đánh dấu đã chi ứng lương';
     case 'salary_advance_cancel':
       return 'Hủy đề xuất ứng lương';
+    case 'payroll_standard_days_save':
+      return 'Lưu ngày công chuẩn';
+    case 'payroll_shift_rate_save':
+      return 'Lưu đơn giá ca';
+    case 'payroll_entry_save':
+      return 'Lưu phụ cấp / khấu trừ';
+    case 'payroll_entry_delete':
+      return 'Xóa phụ cấp / khấu trừ';
+    case 'payroll_period_close':
+      return 'Chốt kỳ lương tháng';
+    case 'payroll_period_reopen':
+      return 'Mở khóa kỳ lương';
+    case 'official_payslip_ack':
+      return 'Nhân viên phản hồi phiếu lương';
+    case 'official_payslip_resolve':
+      return 'Xử lý sai sót phiếu lương';
     case 'feedback_create':
       return 'Gửi phản hồi điểm bán';
     case 'feedback_update':

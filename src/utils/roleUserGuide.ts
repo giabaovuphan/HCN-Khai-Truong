@@ -75,15 +75,15 @@ const SHARED_LOGIN_WORKFLOW: RoleGuideWorkflowSection = {
       tip: 'Nếu hồ sơ của bạn đã được Admin gán sẵn email Google, hệ thống tự động liên kết ở lần đăng nhập đầu tiên.',
     },
     {
-      title: 'Mặc định mở app tại Trang chủ & Giao diện Web HRM mới (Ctrl+K)',
+      title: 'Mặc định mở app tại Trang chủ, Lịch tổng hợp & Điều hướng hàng chờ (Ctrl+K)',
       detail:
-        'Khi mở ứng dụng, tất cả 6 vai trò đều mặc định vào thẳng Trang chủ (trừ khi bấm trực tiếp từ thông báo đi tới lịch khai trương). Trên máy tính, menu trái có thể thu gọn kết hợp thanh tìm kiếm nhanh Ctrl+K và bố cục Trang chủ 2 cột (Thống kê ca + Thẻ lương ngày dự kiến & danh sách chấm công theo ca).',
-      tip: 'Trong mục Tác vụ, nhóm Khai Trương (Lịch, Bản đồ, Tạo lịch, Báo off, Nhắc xác nhận 24h) được đặt tách riêng ở vị trí đầu tiên.',
+        'Khi mở ứng dụng, tất cả 6 vai trò đều mặc định vào thẳng Trang chủ với bố cục Tổng quan Khai Trương và Vận hành Quầy & Lương (trừ khi bấm trực tiếp từ thông báo). Các badge số đếm trên Tác vụ, Trang chủ và Thanh bên hiển thị đúng phạm vi quản lý/cá nhân; bấm vào "Yêu cầu chờ duyệt", mục Tác vụ (nay gồm 25 tác vụ đồng bộ, bổ sung Lịch tổng hợp & Giám sát Checklist), Thông báo hoặc Ctrl+K sẽ mở thẳng đúng màn hình cần xử lý.',
+      tip: 'Trong mục Tác vụ, nhóm Khai Trương luôn đặt ở đầu danh sách và Lịch tổng hợp nằm ngay đầu nhóm Chấm công & Lịch làm việc.',
     },
     {
-      title: 'Tùy chỉnh giao diện tại Cá nhân & Bật đẩy tại Thông báo',
+      title: 'Hồ sơ tự cập nhật tại Cá nhân & Trung tâm Tin nhắn (Kênh thông báo một chiều)',
       detail:
-        'Mở mục Cá nhân để đổi giao diện Sáng / Tối / Thiết bị, chọn phân hệ mặc định, xem Mã NV, kiểm tra phiên bản/xóa cache PWA hoặc mở lại Hướng dẫn nhanh. Để bật Web Push nhắc lịch 18:00 và pop-up/chuông/rung theo máy, vào mục Thông báo.',
+        'Mở mục Cá nhân để tự cập nhật ảnh đại diện (đồng bộ tại Tin nhắn, Cá nhân, Thanh tiêu đề và Nhân sự), ngày tháng năm sinh, số điện thoại, giới thiệu bản thân, đổi giao diện Sáng / Tối / Thiết bị, chọn phân hệ mặc định hoặc xóa cache PWA. Mở mục Tin nhắn (đặt ngay dưới Yêu cầu chờ duyệt) để dùng tab Cá nhân (Tin nhắn mới), Tạo nhóm mới (2 bước có ảnh đại diện), Kênh thông báo một chiều (chỉ Chủ nhóm/Quản trị viên gửi tin, thành viên chỉ đọc), Thông báo Hệ thống / Chi nhánh, tắt tiếng hội thoại hoặc bật Web Push 18:00 tại Tin nhắn vận hành.',
     },
   ],
 };
@@ -122,26 +122,31 @@ const SHARED_OPENING_SELF_WORKFLOW: RoleGuideWorkflowSection = {
 const SHARED_TAKEAWAY_ATTENDANCE_WORKFLOW: RoleGuideWorkflowSection = {
   id: 'takeaway-attendance-feedback',
   workspace: 'takeaway',
-  title: 'Chấm công GPS, Bổ sung công, Lương của tôi & Ứng lương 2 cấp',
-  subtitle: 'Quy trình chấm công tại quầy, tra cứu lương bảo mật cá nhân, gửi đề xuất và phản hồi điểm bán.',
+  title: 'Chấm công GPS, Checklist quầy, Đổi/Nhường ca & Phiếu lương chính thức',
+  subtitle: 'Quy trình chấm công kèm checklist, đổi ca cùng cửa hàng, bổ sung công, ứng lương 2 cấp và xác nhận phiếu lương PDF.',
   requiresModule: 'takeaway',
   steps: [
     {
-      title: 'Check-in / Check-out GPS & Bắt buộc đọc "Lưu ý điểm bán"',
+      title: 'Check-in / Check-out GPS, Lưu ý điểm bán & Checklist mở quầy / đóng ca',
       detail:
-        'Bấm nút Chấm công ngay tại Trang chủ hoặc trong Chấm công & Ca. Trước khi vào ca, hộp thoại Lưu ý điểm bán sẽ mở — hãy đánh dấu đã đọc để chốt giờ Check-in và đối chiếu GPS theo bán kính quầy.',
+        'Bấm nút Chấm công ngay tại Trang chủ hoặc Chấm công GPS. Trước khi Check-in cần xác nhận "Lưu ý điểm bán" và hoàn thành Checklist mở quầy; khi Check-out hoàn thành Checklist đóng ca. Nếu phát hiện hư hỏng/thiếu vật tư ở mục checklist, bấm "Báo sự cố" kèm mô tả — hệ thống tự tạo phiếu Phản hồi điểm bán gửi Quản lý.',
       tip: 'Luôn đứng gần quầy và bật quyền Vị trí trên trình duyệt/PWA để tránh gắn cảnh báo ngoài vùng GPS.',
     },
     {
-      title: 'Gửi Đề xuất bổ sung công & Theo dõi Lương của tôi (chỉ đọc)',
+      title: 'Đổi / Nhường ca 1 chiều & 2 chiều cùng Quầy/Cửa hàng',
       detail:
-        'Nếu quên chấm công hoặc có ca làm phát sinh, chọn Đề xuất bổ sung công để Quản lý trực tiếp phê duyệt. Để xem ngày công chuẩn, đơn giá 3 ca, phụ cấp, thưởng và khấu trừ cá nhân, mở mục "Lương của tôi" (chỉ đọc) từ Trang chủ hoặc Tác vụ.',
-      tip: 'Thông tin lương được bảo mật nghiêm ngặt: chỉ chính bạn, Quản lý cấp trên trực tiếp phụ trách và Owner/Admin mới xem được.',
+        'Trong tab "Đổi / Nhường ca", chọn ca sắp tới để Nhường ca cho đồng nghiệp rảnh hoặc Đổi ca 2 chiều với ca của đồng nghiệp cùng quầy/cửa hàng. Đồng nghiệp bấm Nhận ca → Quản lý phê duyệt → hệ thống tự động hoán đổi ca trực.',
     },
     {
-      title: 'Đề xuất Ứng lương 2 cấp & Phản hồi điểm bán',
+      title: 'Lịch tổng hợp (Khai Trương · Quầy · OFF) & Giám sát Checklist Quầy',
       detail:
-        'Yêu cầu Ứng lương đi qua 2 bước phê duyệt: Quản lý trực tiếp/đơn vị duyệt Cấp 1 → Owner/Admin chốt duyệt Cấp 2 → Đánh dấu Chi trả. Nếu phát sinh sự cố tại quầy, mở Phản hồi điểm bán để báo Quản lý xử lý.',
+        'Mục "Lịch tổng hợp" gộp toàn bộ lịch Khai Trương, ca Quầy Takeaway và ngày OFF trên một bảng Tuần/Tháng thống nhất, tự cảnh báo trùng lịch và hỗ trợ xuất Excel. Mục "Giám sát Checklist" giúp theo dõi tuân thủ checklist mở quầy / đóng ca theo từng Quầy và ngày, lọc nhanh ca Thiếu checklist hoặc Có báo sự cố.',
+    },
+    {
+      title: 'Bổ sung công, Ứng lương 2 cấp & Duyệt hàng loạt theo Cửa hàng',
+      detail:
+        'Khi quên chấm công/ca phát sinh, nhân viên gửi Đề xuất bổ sung công (tự khóa nếu kỳ lương tháng đã chốt chính thức). Quản lý có bộ lọc nhanh theo Cửa hàng và ô chọn đa dòng để Duyệt hàng loạt / Từ chối hàng loạt cho Bổ sung công, Ứng lương và Đổi/Nhường ca. Trong "Lương của tôi", nhân viên tải PDF phiếu lương chính thức và bấm Xác nhận hoặc Báo sai sót.',
+      tip: 'Thông tin lương được bảo mật nghiêm ngặt: chỉ chính bạn, Quản lý trực tiếp phụ trách và Owner/Admin mới xem được.',
     },
   ],
 };
@@ -151,27 +156,31 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
     role: 'staff',
     title: roleLabel('staff'),
     shortLabel: 'Nhân viên',
-    shortTagline: 'Trang chủ chấm công GPS, xem Lương của tôi chỉ đọc, bổ sung công & lịch khai trương',
+    shortTagline: 'Chấm công GPS + Checklist, Đổi/Nhường ca, Phiếu lương chính thức PDF & Lịch khai trương',
     summary:
-      'Tài khoản tác nghiệp tuyến đầu. Mặc định mở ứng dụng tại Trang chủ để chấm công GPS 1 chạm, xem ca làm hôm nay, lịch khai trương và mở nhanh mục Lương của tôi chỉ đọc. Nhân viên có thể thuộc nhiều Cửa hàng hoặc gắn dưới một Quản lý trực tiếp, gửi bổ sung công, ứng lương 2 cấp và tự quản lý ngày nghỉ.',
+      'Tài khoản tác nghiệp tuyến đầu. Mặc định mở ứng dụng tại Trang chủ để chấm công GPS kèm Checklist mở quầy/đóng ca, xem ca làm hôm nay, nhận/gửi Đổi hoặc Nhường ca, theo dõi Phiếu lương chính thức (tải PDF, Xác nhận / Báo sai sót) và tham gia Khai Trương.',
     defaultScheduleLabel: 'Tắt mặc định (không xếp lịch khai trương)',
     canGoOpeningPolicy: 'Bật mặc định (Admin / Quản lý chuỗi có thể tắt nếu chỉ làm tại quầy)',
     configAccessLabel:
       'Không thấy mục Cấu hình hệ thống (dùng Cá nhân để chỉnh giao diện/Tips và Thông báo để bật Push 18:00)',
     canDo: [
-      'Mở ứng dụng tại Trang chủ để Check-in / Check-out GPS nhanh, xem ca trong ngày và lịch khai trương sắp tới.',
-      'Xem mục "Lương của tôi" (chỉ đọc) trong Trang chủ hoặc Tác vụ: ngày công chuẩn, đơn giá 3 ca, phụ cấp, thưởng, khấu trừ và lịch sử ứng lương.',
-      'Có thể thuộc nhiều Cửa hàng hoặc được gắn Quản lý trực tiếp — chỉ chính bạn, Quản lý trực tiếp phụ trách và Owner/Admin mới xem được dữ liệu lương của bạn.',
-      'Gửi Đề xuất bổ sung công khi quên chấm công/ca phát sinh và gửi Đề xuất ứng lương theo quy trình duyệt 2 cấp.',
+      'Mở Trang chủ để Check-in / Check-out GPS kèm xác nhận Lưu ý điểm bán và hoàn tất Checklist mở quầy / đóng ca (hoặc Báo sự cố trực tiếp); tra cứu lịch sử Checklist của bản thân tại Giám sát Checklist.',
+      'Xem "Lịch tổng hợp" hợp nhất lịch Khai Trương, ca Quầy Takeaway và ngày OFF cá nhân theo Tuần/Tháng kèm cảnh báo trùng lịch.',
+      'Gửi hoặc nhận yêu cầu Nhường ca (1 chiều) / Đổi ca (2 chiều) cùng quầy/cửa hàng trong mục Đổi / Nhường ca.',
+      'Xem mục "Lương của tôi": tạm tính công ca, phụ cấp, thưởng, khấu trừ và bảng Phiếu lương chính thức đã chốt (xem chi tiết, tải PDF, bấm Xác nhận hoặc Báo sai sót).',
+      'Gửi Đề xuất bổ sung công khi quên chấm công/ca phát sinh và gửi Đề xuất ứng lương theo quy trình duyệt 2 cấp (bị khóa khi kỳ lương tháng đã chốt chính thức).',
       'Xác nhận tham gia / Báo bận từng ngày cho điểm khai trương và tự đăng ký, chỉnh sửa lịch nghỉ (OFF) cá nhân.',
       'Xem Bản đồ điểm khai trương, Bản đồ Quầy Takeaway và gửi Phản hồi điểm bán tại quầy được phân công.',
-      'Cài đặt giao diện Sáng/Tối/Thiết bị, xem Mã NV và chạy lại Tips tại Cá nhân; bật Web Push 18:00 và chuông báo tại Thông báo.',
+      'Dùng Trung tâm Tin nhắn (đặt dưới Yêu cầu chờ duyệt) với tab Cá nhân để gửi Tin nhắn mới cho đồng nghiệp/quản lý, trao đổi trong nhóm được mời, theo dõi Kênh thông báo một chiều (chỉ đọc, không nhắn/phản hồi), gửi ảnh nhanh, ghim tin quan trọng và Tắt tiếng hội thoại hoặc bật Web Push 18:00.',
+      'Tự cập nhật ảnh đại diện, ngày tháng năm sinh, số điện thoại, giới thiệu bản thân, cài đặt giao diện Sáng/Tối/Thiết bị, xem Mã NV và chạy lại Tips tại Cá nhân.',
     ],
     restrictions: [
-      'Không truy cập mục Cấu hình hệ thống, Cấu hình lương hay sửa trực tiếp bảng công đã chốt.',
+      'Không tự Tạo nhóm mới, Tạo kênh thông báo hoặc gửi Thông báo hệ thống / thông báo theo chi nhánh (thuộc cấp Quản lý trở lên).',
+      'Trong Kênh thông báo một chiều, nhân viên thông thường chỉ đọc và không có quyền gửi tin hay phản hồi lại (trừ khi được Chủ nhóm cấp quyền Quản trị viên kênh).',
+      'Không truy cập mục Cấu hình hệ thống, Cấu hình lương hay Chốt/Mở khóa kỳ lương.',
+      'Không chỉnh sửa chấm công, bổ sung công hoặc ứng lương thuộc tháng đã được chốt kỳ lương chính thức.',
       'Không xem được bảng lương hay lịch chấm công của nhân viên khác.',
       'Không tạo, sửa, hủy lịch khai trương, không tạo quầy mới và không duyệt đề xuất của người khác.',
-      'Chỉ nhìn thấy các phân hệ đã được Quản trị viên kích hoạt trong hồ sơ tài khoản.',
     ],
     workflows: [
       SHARED_LOGIN_WORKFLOW,
@@ -180,18 +189,18 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
       {
         id: 'staff-preferences',
         workspace: 'config',
-        title: 'Quản lý thông tin, Giao diện (Cá nhân) & Web Push (Thông báo)',
-        subtitle: 'Mỗi cài đặt cá nhân của Nhân viên nằm tại đúng 1 màn hình chuyên biệt.',
+        title: 'Trung tâm Tin nhắn, Kênh thông báo & Hồ sơ Cá nhân',
+        subtitle: 'Giao tiếp nội bộ tại tab Cá nhân, theo dõi Kênh thông báo một chiều và tự cập nhật hồ sơ.',
         steps: [
           {
-            title: 'Kiểm tra Mã NV, Đổi giao diện & Chọn Phân hệ mặc định tại Cá nhân',
+            title: 'Tab Cá nhân (Tin nhắn mới), Kênh thông báo & Tắt tiếng hội thoại',
             detail:
-              'Trong mục Cá nhân, bạn xem được Mã NV, vai trò, đơn vị công tác, chọn phân hệ mặc định khi mở app, đổi giao diện Sáng/Tối/Thiết bị, xóa cache PWA và bấm "Xem lại hướng dẫn nhanh".',
+              'Mở mục Tin nhắn để lọc tab Cá nhân hoặc bấm nút + -> Tin nhắn mới gửi tin tới đồng nghiệp/quản lý, gửi ảnh nhanh, trả lời trích dẫn hoặc ghim tin quan trọng. Với Kênh thông báo một chiều, chỉ Chủ nhóm/Quản trị viên được gửi tin, các thành viên khác chỉ đọc. Bấm biểu tượng chuông để Tắt tiếng thông báo đẩy khi cần.',
           },
           {
-            title: 'Bật thông báo nền 18:00 & thử chuông tại mục Thông báo',
+            title: 'Cập nhật Ảnh đại diện, Ngày sinh, SĐT & Giao diện tại Cá nhân',
             detail:
-              'Mở mục Thông báo để kích hoạt Web Push (trên iPhone/iPad nhớ Thêm app vào Màn hình chính từ Safari trước), bật nhắc lịch 18:00 và chỉnh pop-up/chuông/rung theo thiết bị.',
+              'Trong mục Cá nhân, bạn tự đổi ảnh đại diện (đồng bộ tức thì trên Tin nhắn, Thanh tiêu đề và Nhân sự), cập nhật ngày tháng năm sinh, số điện thoại, giới thiệu bản thân, đổi giao diện Sáng/Tối/Thiết bị và chạy lại Tips. Để bật Web Push nhắc lịch 18:00, vào mục Tin nhắn -> Tin nhắn vận hành.',
           },
         ],
       },
@@ -209,16 +218,20 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
     canGoOpeningPolicy: 'Bật mặc định (chỉ Admin hoặc Quản lý chuỗi được điều chỉnh)',
     configAccessLabel: 'Thấy mục Cấu hình (Nhân sự & Mã NV thuộc quyền, Cấu hình & Bảng tính lương NV trực thuộc)',
     canDo: [
-      'Mở app tại Trang chủ 2 cột với Tổng quan ca, Thẻ lương ngày dự kiến, trạng thái chấm công theo ca và Yêu cầu chờ duyệt.',
-      'Truy cập "Cấu hình lương" và "Bảng tính lương dự kiến" cho Nhân viên thuộc các cửa hàng / bộ phận đang quản lý; xem "Lương của tôi" cho chính mình.',
-      'Can thiệp chấm công (thêm, sửa, xóa công, duyệt bổ sung công) và duyệt Cấp 1 ứng lương cho Nhân viên trực thuộc.',
+      'Mở app tại Trang chủ 2 cột với Tổng quan ca, Thẻ lương ngày dự kiến, trạng thái chấm công theo ca và Yêu cầu chờ duyệt (bấm để mở thẳng hàng chờ cần xử lý).',
+      'Mở "Lịch tổng hợp" xem lịch Khai Trương, ca Quầy Takeaway và ngày OFF của đội ngũ; dùng "Giám sát Checklist" để lọc ca thiếu checklist hoặc có báo sự cố theo Quầy và ngày (xuất Excel).',
+      'Trong Quầy & Phân ca: Sao chép lịch trực theo tuần, thiết lập Checklist mở quầy/đóng ca chuẩn hoặc riêng theo quầy; xem Báo cáo Chuyên cần tháng (Excel/PDF) trong Chấm công GPS.',
+      'Lọc nhanh theo Cửa hàng và tích chọn Duyệt hàng loạt / Từ chối hàng loạt cho Đổi / Nhường ca, Bổ sung công và duyệt Cấp 1 ứng lương cho Nhân viên trực thuộc (tự khóa nếu kỳ lương đã chốt).',
+      'Truy cập "Cấu hình lương" và "Bảng tính lương dự kiến" cho Nhân viên thuộc các cửa hàng / bộ phận đang quản lý; xem "Lương của tôi" + Phiếu lương chính thức PDF cho chính mình.',
       'Trong Tác vụ (nhóm Khai Trương đầu danh sách): xem lịch, bản đồ, báo/sửa lịch off hộ; tạo lịch & Nhắc 24h nếu được bật quyền.',
+      'Mở Trung tâm Tin nhắn (ngay dưới Yêu cầu chờ duyệt) để dùng Tin nhắn mới (tab Cá nhân), Tạo nhóm mới, Tạo kênh thông báo một chiều (Chủ nhóm cấp quyền Quản trị viên gửi tin cho thành viên chỉ định) và gửi Thông báo đến Quán / Cửa hàng / Bộ phận thuộc phạm vi.',
       'Mở Cấu hình -> Nhân sự & Mã NV để tạo mới, chọn Cửa hàng, khóa/mở khóa và xem Mã NV tự tăng của nhân viên thuộc quyền.',
     ],
     restrictions: [
       'Phân tầng lương 4 cấp: Quản lý quán chỉ xem và tính lương cho Nhân viên thuộc cửa hàng đang quản lý; không xem lương của cấp quản lý khác hay nhân sự ngoài phạm vi.',
-      'Không sửa/xóa chấm công của tài khoản cấp Quản lý khác.',
-      'Không tự gắn email Google cho nhân viên, không đổi vai trò và không truy cập Đơn vị hệ thống hay Sao lưu JSON.',
+      'Không có quyền Chốt kỳ lương tháng chính thức hay Mở khóa kỳ lương (thuộc Quản lý chuỗi, Chủ đầu tư và Admin).',
+      'Không sửa/xóa chấm công, phụ cấp hay duyệt ứng lương của tháng đã chốt kỳ lương chính thức.',
+      'Không sửa/xóa chấm công của tài khoản cấp Quản lý khác; không tự gắn email Google cho nhân viên.',
     ],
     workflows: [
       SHARED_LOGIN_WORKFLOW,
@@ -245,19 +258,24 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
       {
         id: 'shop-manager-payroll-attendance',
         workspace: 'takeaway',
-        title: 'Quản lý công, duyệt bổ sung công & Cấu hình lương trực thuộc',
+        title: 'Chuyên cần tháng, Checklist, Đổi ca, Hàng chờ duyệt & Lương trực thuộc',
         subtitle: 'Phạm vi thao tác khóa chặt theo đúng nhân viên bạn phụ trách trực tiếp.',
         requiresModule: 'takeaway',
         steps: [
           {
-            title: 'Can thiệp chấm công & duyệt đề xuất trong phạm vi trực tiếp',
+            title: 'Xếp ca tuần, Checklist quầy & Báo cáo Chuyên cần tháng',
             detail:
-              'Từ Trang chủ hoặc Tác vụ -> Chấm công GPS / Duyệt bổ sung công, bạn chỉ thấy và thao tác được trên các nhân viên thuộc Bộ phận/Cửa hàng chung, do bạn tạo hoặc gán Quản lý trực tiếp là bạn.',
+              'Trong Quầy & Phân ca, dùng "Sao chép lịch tuần" để nhân bản lịch ca và cấu hình Checklist mở quầy/đóng ca. Vào Chấm công GPS -> tab "Chuyên cần tháng" để theo dõi đi muộn, về sớm, thiếu check-out và xuất Excel/PDF.',
           },
           {
-            title: 'Thiết lập Cấu hình lương bảo mật & Duyệt ứng lương Cấp 1',
+            title: 'Giám sát Checklist, Lịch tổng hợp & Duyệt hàng loạt theo Cửa hàng',
             detail:
-              'Vào Tác vụ -> Cấu hình lương để cập nhật ngày công chuẩn, đơn giá 3 ca, phụ cấp, thưởng/khấu trừ cho nhân sự trực thuộc. Duyệt Cấp 1 các phiếu ứng lương trước khi chuyển lên Owner/Admin duyệt Cấp 2.',
+              'Mở Giám sát Checklist để lọc ca thiếu checklist/có sự cố theo ngày; bấm trực tiếp các thẻ có badge trong Tác vụ hoặc Yêu cầu chờ duyệt để mở thẳng hàng chờ, lọc nhanh theo Cửa hàng rồi tích chọn Duyệt hàng loạt cho Đổi ca, Bổ sung công và Ứng lương Cấp 1.',
+          },
+          {
+            title: 'Thiết lập Cấu hình lương bảo mật & Theo dõi Phiếu lương',
+            detail:
+              'Vào Tác vụ -> Cấu hình lương để cập nhật ngày công chuẩn, đơn giá 3 ca, phụ cấp/thưởng/khấu trừ cho nhân sự trực thuộc (khi kỳ lương chưa chốt).',
           },
         ],
       },
@@ -295,17 +313,20 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
     canGoOpeningPolicy: 'Bật mặc định (chỉ Admin hoặc Quản lý chuỗi được điều chỉnh)',
     configAccessLabel: 'Thấy mục Cấu hình (Nhân sự & Mã NV, Cấu hình lương & Bảng tính lương dự kiến cho NV thuộc CH)',
     canDo: [
-      'Mở ứng dụng tại Trang chủ 2 cột với Tổng quan ngày theo Cửa hàng, Thẻ lương ngày dự kiến và danh sách Check-in/out theo ca.',
-      'Quản lý các Quầy thuộc nhiều Cửa hàng được giao: bán kính GPS, khung ca mẫu, Lưu ý điểm bán, xếp ca và xử lý Phản hồi điểm bán.',
-      'Can thiệp chấm công và duyệt ứng lương Cấp 1 cho Nhân viên thuộc các Cửa hàng phụ trách.',
-      'Mở "Cấu hình lương" và "Bảng tính lương dự kiến" (xuất CSV) dành cho Nhân viên thuộc các Cửa hàng đang quản lý; xem "Lương của tôi" cho chính mình.',
+      'Mở ứng dụng tại Trang chủ 2 cột với Tổng quan ngày theo Cửa hàng, Thẻ lương ngày dự kiến, trạng thái chấm công ca và Yêu cầu chờ duyệt kèm số đếm badge.',
+      'Dùng "Lịch tổng hợp" kiểm tra trùng lịch Khai Trương – Quầy – OFF toàn cụm Cửa hàng; dùng "Giám sát Checklist" theo dõi tuân thủ mở/đóng quầy theo ngày & sự cố (xuất Excel).',
+      'Quản lý các Quầy thuộc nhiều Cửa hàng được giao: bán kính GPS, khung ca mẫu, Lưu ý điểm bán, Checklist mở quầy/đóng ca, Sao chép lịch tuần và xử lý Phản hồi điểm bán.',
+      'Xem & xuất Excel/PDF báo cáo Chuyên cần tháng, lọc theo Cửa hàng và Duyệt hàng loạt theo ô chọn cho Đổi / Nhường ca, Bổ sung công và Ứng lương Cấp 1.',
+      'Mở "Cấu hình lương" và "Bảng tính lương dự kiến" (xuất CSV/Excel) dành cho Nhân viên thuộc các Cửa hàng đang quản lý; xem "Lương của tôi" + Phiếu lương chính thức PDF cho chính mình.',
       'Trong nhóm Khai Trương đầu mục Tác vụ: xem lịch, bản đồ, báo off hộ; tạo lịch & Nhắc 24h nếu được Admin bật quyền xếp lịch.',
+      'Trong Trung tâm Tin nhắn (đặt dưới Yêu cầu chờ duyệt): dùng Tin nhắn mới (tab Cá nhân), Tạo nhóm mới (2 bước kèm ảnh đại diện), Tạo kênh thông báo một chiều (chỉ Chủ nhóm/Quản trị viên được gửi tin) và gửi Thông báo đến các Cửa hàng hoặc Quầy được phân công quản lý.',
       'Trong Cấu hình -> Nhân sự & Mã NV: tạo mới, gán Cửa hàng trong phạm vi và khóa/mở khóa nhân viên chung Cửa hàng.',
     ],
     restrictions: [
       'Phân tầng lương 4 cấp: Quản lý cửa hàng chỉ xem & tính lương cho Nhân viên thuộc các cửa hàng đang quản lý (không xem lương của Quản lý quán / Quản lý chuỗi / CH khác).',
-      'Không sửa/xóa công của tài khoản Quản lý khác; không chốt duyệt Cấp 2 hoặc đánh dấu Chi trả ứng lương (thuộc Owner/Admin).',
-      'Không tự tạo/xóa danh mục Đơn vị, không duyệt Google link, không nâng vai trò hoặc cấp quyền phân hệ.',
+      'Không có quyền Chốt kỳ lương tháng chính thức hoặc Mở khóa kỳ lương (thuộc Quản lý chuỗi, Owner và Admin).',
+      'Không sửa/xóa chấm công, phụ cấp hay duyệt ứng lương của tháng đã được chốt kỳ lương chính thức.',
+      'Không sửa/xóa công của tài khoản Quản lý khác; không chốt duyệt Cấp 2 ứng lương; không duyệt Google link hay nâng vai trò.',
     ],
     workflows: [
       SHARED_LOGIN_WORKFLOW,
@@ -313,25 +334,25 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
       {
         id: 'store-manager-takeaway-ops',
         workspace: 'takeaway',
-        title: 'Vận hành Quầy, Quản lý công, Cấu hình lương & Duyệt Cấp 1',
+        title: 'Vận hành Quầy, Sao chép lịch tuần, Checklist, Chuyên cần & Duyệt Cấp 1',
         subtitle: 'Toàn bộ nghiệp vụ Quầy Takeaway và lương bảo mật trong phạm vi Cửa hàng được giao.',
         requiresModule: 'takeaway',
         steps: [
           {
-            title: 'Thiết lập Quầy, bán kính GPS & Lưu ý điểm bán',
+            title: 'Thiết lập Quầy, GPS, Lưu ý điểm bán, Checklist & Sao chép lịch tuần',
             detail:
-              'Mở Quản lý quầy. Chọn đúng Cửa hàng thuộc quyền bạn, dán tọa độ Google Maps, cài bán kính GPS (10m–5.000m), khung ca mẫu và "Lưu ý điểm bán" bắt buộc nhân viên xác nhận trước Check-in.',
+              'Mở Quầy & Phân ca để chọn Cửa hàng thuộc quyền, dán tọa độ GPS, cài bán kính (10m–5.000m), khung ca mẫu, Lưu ý điểm bán, Checklist mở quầy/đóng ca riêng hoặc dùng mẫu chuẩn và Sao chép lịch ca cả tuần nhanh chóng.',
           },
           {
-            title: 'Xếp ca, Can thiệp công & Duyệt bổ sung công nhân viên trực thuộc',
+            title: 'Chuyên cần tháng, Đổi/Nhường ca, Can thiệp công & Duyệt bổ sung công',
             detail:
-              'Trong Chấm công & Ca, xếp ca cho quầy (có cảnh báo trùng lịch Khai Trương), theo dõi log GPS và thực hiện thêm/sửa/xóa công hoặc duyệt bổ sung công đối với nhân viên thuộc quyền quản lý trực tiếp.',
-            tip: 'Hệ thống tự chặn thao tác can thiệp công lên nhân sự không thuộc Cửa hàng hoặc không do bạn phụ trách.',
+              'Trong Chấm công GPS, xem tab Chuyên cần tháng (xuất Excel/PDF), duyệt yêu cầu Đổi/Nhường ca, duyệt bổ sung công và tra cứu chi tiết Checklist từng ca của nhân sự thuộc quyền quản lý.',
+            tip: 'Hệ thống tự khóa thao tác sửa công/phụ cấp/ứng lương nếu tháng đó đã được Chốt kỳ lương chính thức.',
           },
           {
-            title: 'Cấu hình lương bảo mật, Duyệt ứng lương Cấp 1 & Xử lý phản hồi',
+            title: 'Lịch tổng hợp, Giám sát Checklist & Duyệt hàng loạt theo Cửa hàng',
             detail:
-              'Mở Tác vụ -> Cấu hình lương để nhập ngày công chuẩn, đơn giá 3 ca, phụ cấp/thưởng/khấu trừ cho nhân viên trực thuộc; duyệt Cấp 1 các đề xuất ứng lương và cập nhật trạng thái Phản hồi điểm bán.',
+              'Mở Tác vụ -> Lịch tổng hợp hoặc Giám sát Checklist để kiểm tra trùng lịch và ca thiếu checklist; ở hàng chờ Bổ sung công, Ứng lương và Đổi/Nhường ca, dùng bộ lọc Cửa hàng và ô chọn để Duyệt hàng loạt nhanh chóng.',
           },
         ],
       },
@@ -368,14 +389,16 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
     canGoOpeningPolicy: 'Bật mặc định + ĐƯỢC PHÉP bật/tắt quyền đi khai trương cho nhân sự',
     configAccessLabel: 'Thấy mục Cấu hình (Nhân sự & Mã NV trong cụm CH, gán Quản lý trực tiếp, Cấu hình & Tính lương cụm chuỗi)',
     canDo: [
-      'Mở app tại Trang chủ 2 cột xem Tổng quan ngày, Thẻ lương ngày dự kiến và trạng thái chấm công ca của cụm Cửa hàng thuộc chuỗi.',
-      'Điều phối toàn bộ nhóm Khai Trương (đứng đầu mục Tác vụ): Lịch, Bản đồ, Tạo lịch khai trương, Báo lịch off và Nhắc xác nhận 24h.',
-      'Quản lý cụm Cửa hàng được giao: tạo quầy mới, cấu hình GPS/khung ca, xếp ca, can thiệp công nhân viên, duyệt ứng lương Cấp 1 và xử lý Phản hồi điểm bán.',
-      'Mở "Cấu hình lương" và "Bảng tính lương dự kiến" cho các cửa hàng thuộc chuỗi, bao gồm cả Quản lý cửa hàng, Quản lý quán và Nhân viên trực thuộc; xem "Lương của tôi" cho chính mình.',
+      'Mở app tại Trang chủ 2 cột xem Tổng quan ngày, Thẻ lương ngày dự kiến, Yêu cầu chờ duyệt kèm số đếm badge và trạng thái chấm công ca của cụm Cửa hàng thuộc chuỗi.',
+      'Điều phối toàn bộ nhóm Khai Trương (đứng đầu mục Tác vụ) và đối chiếu xung đột với Quầy/OFF trên "Lịch tổng hợp" (xuất Excel).',
+      'Quản lý cụm Cửa hàng được giao: tạo quầy, GPS/Checklist mở-đóng quầy, "Giám sát Checklist" theo quầy & ngày, Sao chép lịch tuần, Chuyên cần tháng (Excel/PDF), lọc Cửa hàng & Duyệt hàng loạt Đổi/Nhường ca, Bổ sung công, Ứng lương Cấp 1.',
+      'Mở "Cấu hình lương" và "Bảng tính lương dự kiến": Chốt kỳ lương tháng chính thức & Mở khóa khi cần điều chỉnh trong cụm chuỗi (khóa sửa công/phụ cấp/ứng lương tháng đã chốt), xử lý phiếu lương báo sai sót; xem "Lương của tôi" cho chính mình.',
+      'Mở Trung tâm Tin nhắn (đặt dưới Yêu cầu chờ duyệt) để dùng Tin nhắn mới (tab Cá nhân), Tạo nhóm mới, Tạo kênh thông báo một chiều (quản lý quyền Quản trị viên gửi tin) và gửi Thông báo toàn chuỗi hoặc từng Cửa hàng/Quầy trực thuộc.',
       'Là cấp trên trực tiếp của QL cửa hàng & QL quán trực thuộc: tạo/sửa/khóa, gán "Quản lý trực tiếp", bật/tắt cờ đi khai trương và sửa Đơn vị được giao.',
     ],
     restrictions: [
-      'Phân tầng lương 4 cấp: chỉ xem & tính lương trong cụm Cửa hàng thuộc chuỗi được phân công và quản lý trực thuộc (chỉ Admin và Owner có tầm nhìn toàn hệ thống).',
+      'Phân tầng lương 4 cấp: chỉ xem, tính và Chốt/Mở khóa kỳ lương trong cụm Cửa hàng thuộc chuỗi được phân công và quản lý trực thuộc (chỉ Admin và Owner có tầm nhìn toàn hệ thống).',
+      'Khi kỳ lương tháng đã chốt chính thức, phải Mở khóa kỳ lương (kèm lý do) trước khi điều chỉnh công, phụ cấp hoặc ứng lương tháng đó.',
       'Không tự chốt duyệt Cấp 2 / Chi trả ứng lương và không can thiệp công tài khoản Quản lý ngang/trên cấp.',
       'Không tạo/xóa mới danh mục Cửa hàng hệ thống, không duyệt Google link, không bật/tắt quyền phân hệ hay Sao lưu JSON.',
     ],
@@ -403,19 +426,19 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
       {
         id: 'chain-manager-takeaway',
         workspace: 'takeaway',
-        title: 'Quản trị cụm Cửa hàng, Chấm công, Cấu hình lương & Ứng lương',
-        subtitle: 'Vận hành quầy, kiểm soát công và thiết lập lương bảo mật trong phạm vi cụm Cửa hàng được giao.',
+        title: 'Quản trị cụm CH, Checklist, Chuyên cần, Chốt kỳ lương & Ứng lương',
+        subtitle: 'Vận hành quầy, kiểm soát công và chốt kỳ lương chính thức trong phạm vi cụm Cửa hàng.',
         requiresModule: 'takeaway',
         steps: [
           {
-            title: 'Tạo & cấu hình các Quầy thuộc cụm Cửa hàng phụ trách',
+            title: 'Lịch tổng hợp, Giám sát Checklist, Duyệt hàng loạt & Chuyên cần tháng',
             detail:
-              'Trong Quản lý quầy, tạo quầy mới gắn vào Cửa hàng thuộc cụm mình, cài bán kính GPS, khung ca mẫu và Lưu ý điểm bán.',
+              'Trong Quầy & Phân ca, cấu hình Checklist chuẩn hoặc theo từng quầy, dùng Sao chép lịch tuần; mở Giám sát Checklist để lọc ca thiếu checklist/sự cố và Lịch tổng hợp để soát trùng ca; dùng lọc Cửa hàng + Duyệt hàng loạt trên các hàng chờ và xem Chuyên cần tháng (Excel/PDF).',
           },
           {
-            title: 'Can thiệp công, Duyệt Cấp 1 & Cấu hình lương trong phạm vi',
+            title: 'Chốt kỳ lương tháng chính thức, Mở khóa & Xử lý phiếu lương báo sai sót',
             detail:
-              'Xếp ca, chỉnh sửa công / duyệt bổ sung công cho nhân viên thuộc cụm; duyệt ứng lương Cấp 1 và cấu hình ngày công chuẩn, đơn giá 3 ca, phụ cấp/thưởng/khấu trừ trong mục Cấu hình lương.',
+              'Trong Bảng tính lương dự kiến, bấm "Chốt kỳ lương tháng" theo từng Cửa hàng để phát hành Phiếu lương chính thức cho nhân viên (tự khóa sửa công, phụ cấp, ứng lương tháng đó). Nếu có phiếu báo sai sót, lọc "Báo sai sót" để xử lý hoặc Mở khóa kỳ lương khi cần điều chỉnh lại.',
           },
         ],
       },
@@ -452,13 +475,15 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
     canGoOpeningPolicy: 'Bật mặc định (chỉ Admin hoặc Quản lý chuỗi được điều chỉnh)',
     configAccessLabel: 'Không dùng Cấu hình kỹ thuật hệ thống; có toàn quyền Cấu hình & Bảng tính lương dự kiến toàn hệ thống',
     canDo: [
-      'Mở app tại Trang chủ 2 cột với Tổng quan ngày toàn chuỗi, Thẻ lương ngày dự kiến và trạng thái chấm công ca theo thời gian thực.',
-      'Toàn quyền xem và thiết lập "Cấu hình lương" + "Bảng tính lương dự kiến" (xuất CSV) cho toàn bộ nhân sự ở mọi cấp.',
-      'Thực hiện phê duyệt Cấp 2 (chốt duyệt cuối) và đánh dấu Đã chi trả đối với các đề xuất Ứng lương toàn chuỗi.',
-      'Toàn quyền điều phối nhóm Khai Trương (đầu mục Tác vụ) và vận hành Quầy Takeaway.',
-      'Quản lý công toàn hệ thống và xử lý Phản hồi điểm bán; tùy chỉnh giao diện & phân hệ mặc định tại Cá nhân, bật thông báo đẩy tại Thông báo.',
+      'Mở app tại Trang chủ 2 cột với Tổng quan ngày toàn chuỗi, Thẻ lương ngày dự kiến, trạng thái chấm công ca và Yêu cầu chờ duyệt kèm số đếm badge.',
+      'Toàn quyền xem "Cấu hình lương" & "Bảng tính lương dự kiến": Chốt kỳ lương tháng chính thức, Mở khóa khi cần điều chỉnh, phát hành Phiếu lương chính thức PDF, giải quyết phiếu lương báo sai sót; xem "Lương của tôi" cho bản thân.',
+      'Lọc nhanh theo Cửa hàng và tích chọn Duyệt hàng loạt / Từ chối hàng loạt (kèm phê duyệt Cấp 2 & Đã chi trả Ứng lương, Duyệt công, Đổi/Nhường ca) toàn chuỗi.',
+      'Toàn quyền điều phối nhóm Khai Trương, xem "Lịch tổng hợp" (Khai Trương · Quầy · OFF) và "Giám sát Checklist" theo quầy/ngày/sự cố; giám sát Sao chép lịch tuần và Chuyên cần tháng Excel/PDF.',
+      'Dùng Trung tâm Tin nhắn (đặt dưới Yêu cầu chờ duyệt) để gửi Tin nhắn mới (tab Cá nhân), Tạo nhóm mới, Tạo kênh thông báo một chiều và phát Thông báo toàn hệ thống hoặc theo chuỗi / cửa hàng / quầy / bộ phận; tự cập nhật hồ sơ & ảnh đại diện tại Cá nhân.',
+      'Quản lý công toàn hệ thống và xử lý Phản hồi điểm bán.',
     ],
     restrictions: [
+      'Khi kỳ lương tháng của cửa hàng đã Chốt chính thức, hệ thống khóa chỉnh sửa công, phụ cấp và ứng lương tháng đó cho đến khi Owner / Quản lý chuỗi / Admin Mở khóa lại.',
       'Không truy cập Cấu hình kỹ thuật hệ thống (tạo/xóa tài khoản, chỉnh danh mục Đơn vị gốc, duyệt liên kết Google hay Sao lưu JSON — thuộc Quản trị viên).',
       'Không tự nâng vai trò hay thay đổi phân quyền phân hệ của tài khoản.',
     ],
@@ -486,32 +511,32 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
       {
         id: 'owner-takeaway-oversight',
         workspace: 'takeaway',
-        title: 'Giám sát Takeaway, Cấu hình lương toàn chuỗi & Chốt duyệt Cấp 2 Ứng lương',
-        subtitle: 'Bao quát mọi Cửa hàng, Quầy, quỹ lương và dòng tiền ứng lương trên toàn hệ thống.',
+        title: 'Chốt kỳ lương tháng chính thức, Chốt duyệt Cấp 2 Ứng lương & Giám sát Takeaway',
+        subtitle: 'Bao quát mọi Cửa hàng, Quầy, kỳ lương chính thức và dòng tiền ứng lương toàn hệ thống.',
         requiresModule: 'takeaway',
         steps: [
           {
-            title: 'Cấu hình lương toàn hệ thống & Lương của tôi',
+            title: 'Cấu hình lương, Chốt kỳ lương tháng & Xử lý phiếu lương báo sai sót',
             detail:
-              'Mở Tác vụ -> Cấu hình lương để thiết lập ngày công chuẩn, đơn giá 3 ca và biến động phụ cấp/thưởng/khấu trừ cho mọi Cửa hàng/nhân sự.',
+              'Mở Tác vụ -> Bảng tính lương dự kiến để đối soát Chuyên cần tháng, bấm "Chốt kỳ lương tháng" phát hành Phiếu lương chính thức cho từng Cửa hàng (khóa sửa công, phụ cấp, ứng lương tháng đó), Mở khóa kèm lý do nếu cần sửa và xử lý các phiếu báo sai sót.',
           },
           {
-            title: 'Chốt duyệt Cấp 2 & Chi trả Ứng lương + Giám sát công/phản hồi',
+            title: 'Chốt duyệt Cấp 2, Duyệt hàng loạt theo Cửa hàng & Giám sát Checklist/Lịch tổng hợp',
             detail:
-              'Kiểm tra danh sách ứng lương đã qua Quản lý duyệt Cấp 1 để bấm Duyệt chốt Cấp 2 và xác nhận Chi trả; giám sát chấm công GPS và chỉ đạo xử lý Phản hồi điểm bán toàn chuỗi.',
+              'Bấm badge ở Duyệt ứng lương, Bổ sung công hoặc Phản hồi điểm bán để mở thẳng hàng chờ: lọc Cửa hàng và Duyệt hàng loạt nhiều phiếu cùng lúc, phê duyệt Cấp 2 + Chi trả ứng lương; theo dõi Lịch tổng hợp và Giám sát Checklist toàn chuỗi.',
           },
         ],
       },
       {
         id: 'owner-notifications-prefs',
         workspace: 'config',
-        title: 'Tùy chỉnh Giao diện (Cá nhân) & Thông báo đẩy (Thông báo)',
-        subtitle: 'Owner quản lý thiết lập cá nhân tách bạch tại Cá nhân và Thông báo.',
+        title: 'Trung tâm Tin nhắn nội bộ, Kênh thông báo & Hồ sơ (Cá nhân)',
+        subtitle: 'Owner điều hành truyền thông nội bộ toàn hệ thống và tự cập nhật hồ sơ cá nhân.',
         steps: [
           {
-            title: 'Đổi giao diện, phân hệ mặc định & xem lại Tips tại Cá nhân; bật Web Push tại Thông báo',
+            title: 'Tab Cá nhân, Tạo nhóm mới, Kênh thông báo & Web Push tại Trung tâm Tin nhắn',
             detail:
-              'Mở mục Cá nhân để chuyển đổi Sáng/Tối/Thiết bị, chọn phân hệ mặc định, xóa cache PWA và chạy lại Hướng dẫn nhanh; vào Thông báo để bật Web Push nhắc lịch 18:00 và thử chuông báo.',
+              'Mở mục Tin nhắn để gửi Tin nhắn mới (tab Cá nhân), Tạo nhóm mới (2 bước kèm ảnh đại diện), Tạo kênh thông báo một chiều (chỉ Chủ nhóm/Quản trị viên được nhắn), gửi Thông báo hệ thống hoặc theo từng Cửa hàng/Quầy/Chuỗi; vào Cá nhân để cập nhật ảnh đại diện, ngày sinh, SĐT, giới thiệu hoặc đổi giao diện.',
           },
         ],
       },
@@ -529,18 +554,21 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
     canGoOpeningPolicy: 'Bật mặc định + Toàn quyền bật/tắt cho mọi nhân sự',
     configAccessLabel: 'Toàn quyền Cấu hình (Nhân sự & Mã NV, Đơn vị, Duyệt Google & Nhật ký, Hệ thống & Sao lưu) + Bảng tính & Cấu hình lương toàn hệ thống',
     canDo: [
-      'Mở ứng dụng tại Trang chủ Web HRM 2 cột: Tổng quan ca làm việc, bộ lọc nhanh, thẻ Tổng lương ngày dự kiến & danh sách ca trực tiếp toàn hệ thống (hỗ trợ Tìm nhanh Ctrl+K).',
-      'Mở nhóm Khai Trương đứng đầu mục Tác vụ (Lịch, Bản đồ, Tạo lịch, Báo off, Nhắc 24h) với toàn quyền điều phối toàn chuỗi.',
-      'Toàn quyền "Cấu hình lương" & "Bảng tính lương dự kiến" toàn hệ thống (Admin -> Chủ thương hiệu -> Quản lý chuỗi -> Quản lý cửa hàng/quán), xem "Lương của tôi", duyệt chốt Cấp 2 + Chi trả đề xuất Ứng lương và can thiệp công nhân sự.',
+      'Mở ứng dụng tại Trang chủ Web HRM 2 cột: Tổng quan ca làm việc, Yêu cầu chờ duyệt kèm số đếm badge điều hướng thẳng hàng chờ, thẻ Tổng lương ngày dự kiến & danh sách ca trực tiếp (hỗ trợ Tìm nhanh Ctrl+K).',
+      'Mở nhóm Khai Trương đứng đầu mục Tác vụ (Lịch, Bản đồ, Tạo lịch, Báo off, Nhắc 24h) cùng "Lịch tổng hợp" hợp nhất Khai Trương – Quầy – OFF toàn hệ thống.',
+      'Toàn quyền Quầy Takeaway: Sao chép lịch tuần, Checklist chuẩn & "Giám sát Checklist" theo quầy/ngày/sự cố, Chuyên cần tháng (Excel/PDF), lọc Cửa hàng & Duyệt hàng loạt theo ô chọn cho Đổi/Nhường ca, Bổ sung công và Ứng lương.',
+      'Toàn quyền "Cấu hình lương" & "Bảng tính lương dự kiến": Chốt kỳ lương tháng chính thức, Mở khóa kỳ lương khi cần điều chỉnh, phát hành Phiếu lương chính thức PDF và giải quyết phiếu báo sai sót; xem "Lương của tôi" cho bản thân và chốt duyệt Cấp 2 + Chi trả Ứng lương.',
       'Cấu hình -> Nhân sự & Mã NV: tạo/sửa/xóa tài khoản, gán vai trò 6 cấp, cấu hình tiền tố/hậu tố/số bắt đầu Mã NV tự tăng và cấp Mã NV hàng loạt.',
       'Gán "Quản lý trực tiếp", chọn nhiều Cửa hàng phụ trách, cấp phân hệ (Khai Trương / Takeaway), bật/tắt "Cho phép xếp lịch khai trương" và "Có thể đi khai trương".',
       'Cấu hình -> Cửa hàng & Đơn vị: quản lý toàn bộ danh mục Cửa hàng, Quán và Bộ phận dùng chung toàn chuỗi.',
       'Cấu hình -> Duyệt Google & Nhật ký: duyệt gắn tài khoản Google vào hồ sơ có sẵn hoặc tạo hồ sơ mới; tra cứu Nhật ký thao tác toàn hệ thống.',
       'Cấu hình -> Hệ thống & Sao lưu: đồng bộ quyền truy cập đội ngũ (UID) và Xuất / Nhập tệp sao lưu JSON toàn dữ liệu.',
+      'Trung tâm Tin nhắn nội bộ (ngay dưới Yêu cầu chờ duyệt): gửi Tin nhắn mới (tab Cá nhân), Tạo nhóm mới, Tạo kênh thông báo một chiều, phát Thông báo toàn hệ thống hoặc theo Chuỗi / Cửa hàng / Quầy / Bộ phận, ghim tin quan trọng và quản lý tắt tiếng / Web Push.',
     ],
     restrictions: [
       'Không tự hạ vai trò hoặc tự khóa chính tài khoản Quản trị viên đang đăng nhập để tránh mất quyền quản trị hệ thống.',
-      'Mọi thao tác phân quyền, duyệt Google, điều chỉnh lương và can thiệp công đều được ghi nhận để phục vụ đối soát.',
+      'Khi kỳ lương tháng đã chốt chính thức, hệ thống khóa dữ liệu chấm công, phụ cấp và ứng lương tháng đó; cần bấm Mở khóa (kèm lý do) nếu muốn điều chỉnh lại.',
+      'Mọi thao tác phân quyền, chốt/mở khóa kỳ lương, duyệt Google, điều chỉnh lương và can thiệp công đều được ghi nhận để phục vụ đối soát.',
     ],
     workflows: [
       SHARED_LOGIN_WORKFLOW,
@@ -566,19 +594,19 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
       {
         id: 'admin-takeaway-ops',
         workspace: 'takeaway',
-        title: '02. Trang chủ Web HRM, Bảng tính lương dự kiến & Duyệt Ứng lương Cấp 2',
-        subtitle: 'Quản trị toàn bộ Cửa hàng/Quầy, xếp ca, chấm công GPS, dự toán lương và ứng lương.',
+        title: '02. Quầy Takeaway, Checklist, Chuyên cần tháng & Chốt kỳ lương chính thức',
+        subtitle: 'Quản trị toàn bộ Cửa hàng/Quầy, lịch tuần, chấm công, chốt kỳ lương tháng và ứng lương.',
         requiresModule: 'takeaway',
         steps: [
           {
-            title: 'Theo dõi Trang chủ 2 cột, Tổng quan Khai Trương & Quầy Takeaway',
+            title: 'Lịch tổng hợp, Giám sát Checklist, Duyệt hàng loạt & Chuyên cần tháng',
             detail:
-              'Trên máy tính, Trang chủ hiển thị Tổng quan Khai Trương riêng biệt đồng bộ theo kỳ lọc ngày, Tổng quan ca làm việc, 8 chỉ số vi phạm/ca, Vận hành Quầy & Lương, thẻ Tổng lương ngày dự kiến và danh sách ca trực tiếp. Vào Tác vụ -> Quầy & Chấm công để đặt GPS, bán kính (10m–5.000m), khung ca mẫu và Lưu ý điểm bán.',
+              'Mở Lịch tổng hợp để theo dõi toàn bộ Khai Trương – Quầy – OFF; dùng Giám sát Checklist lọc theo Quầy, ngày và sự cố; cấu hình GPS, Checklist chuẩn, Sao chép lịch tuần, xem Chuyên cần tháng (Excel/PDF) và lọc Cửa hàng + Duyệt hàng loạt trên các hàng chờ.',
           },
           {
-            title: 'Bảng tính lương dự kiến, Cấu hình lương, Lương của tôi & Duyệt Cấp 2',
+            title: 'Chốt kỳ lương tháng chính thức, Mở khóa, Xử lý sai sót & Duyệt Cấp 2',
             detail:
-              'Mở Tác vụ -> Bảng tính lương dự kiến (hoặc bấm trực tiếp thẻ Tổng lương ngày dự kiến trên Trang chủ) để xem dự toán công + ca + phụ cấp/thưởng/khấu trừ và xuất CSV cho mọi cấp; dùng Cấu hình lương để thiết lập đơn giá, xem mục Lương của tôi chỉ đọc và chốt duyệt Cấp 2 + Chi trả Ứng lương.',
+              'Mở Bảng tính lương dự kiến để Chốt kỳ lương tháng phát hành Phiếu lương chính thức PDF cho nhân viên (tự khóa sửa công, phụ cấp, ứng lương tháng đó), Mở khóa kèm lý do nếu cần điều chỉnh và xử lý phiếu báo sai sót; chốt duyệt Cấp 2 + Chi trả Ứng lương toàn hệ thống.',
           },
         ],
       },
@@ -634,9 +662,9 @@ export const ROLE_USER_GUIDES: Record<UserRole, RoleGuideDefinition> = {
               'Trong Cấu hình -> Hệ thống & Sao lưu, bấm "Đồng bộ quyền truy cập" nếu cần làm mới liên kết UID toàn bộ nhân sự đang hoạt động, hoặc xuất/nhập bản sao lưu JSON trước các đợt bảo trì lớn.',
           },
           {
-            title: 'Tùy chỉnh giao diện tại Cá nhân & Thông báo đẩy tại Thông báo',
+            title: 'Trung tâm Tin nhắn, Kênh thông báo & Hồ sơ tự cập nhật (Cá nhân)',
             detail:
-              'Vào mục Cá nhân để đổi giao diện Sáng/Tối/Thiết bị, chọn phân hệ mặc định, xóa cache PWA và chạy lại Hướng dẫn nhanh; mở Thông báo để cấu hình Web Push 18:00 và pop-up/chuông/rung theo thiết bị.',
+              'Vào mục Cá nhân để tự cập nhật ảnh đại diện (đồng bộ toàn hệ thống), ngày sinh, SĐT, giới thiệu bản thân, đổi giao diện Sáng/Tối/Thiết bị và xóa cache PWA; mở mục Tin nhắn để dùng tab Cá nhân, Tạo nhóm mới (2 bước có ảnh đại diện), Tạo kênh thông báo một chiều, phát thông báo theo chi nhánh/quán/chuỗi và cấu hình Web Push 18:00.',
           },
         ],
       },

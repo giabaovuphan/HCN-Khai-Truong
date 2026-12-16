@@ -25,17 +25,24 @@ export type AuditLogTargetType =
   | 'dayoff'
   | 'kiosk'
   | 'kiosk_shift'
+  | 'kiosk_shift_swap'
+  | 'kiosk_checklist_template'
+  | 'kiosk_checklist_submission'
   | 'attendance'
   | 'attendance_adjustment'
   | 'salary_advance'
   | 'payroll_standard_days'
   | 'payroll_shift_rate'
   | 'payroll_entry'
+  | 'payroll_period'
+  | 'official_payslip'
   | 'feedback'
   | 'user'
   | 'staff_code_config'
   | 'unit'
   | 'google_request'
+  | 'chat_conversation'
+  | 'chat_broadcast'
   | 'system';
 
 export type AuditLogActionType =
@@ -54,6 +61,12 @@ export type AuditLogActionType =
   | 'kiosk_toggle'
   | 'kiosk_shift_create'
   | 'kiosk_shift_delete'
+  | 'kiosk_shift_swap_request'
+  | 'kiosk_shift_swap_respond'
+  | 'kiosk_shift_swap_review'
+  | 'kiosk_shift_swap_cancel'
+  | 'kiosk_checklist_template_save'
+  | 'kiosk_checklist_submit'
   | 'kiosk_checkin'
   | 'kiosk_checkout'
   | 'attendance_manual_create'
@@ -70,12 +83,17 @@ export type AuditLogActionType =
   | 'payroll_shift_rate_save'
   | 'payroll_entry_save'
   | 'payroll_entry_delete'
+  | 'payroll_period_close'
+  | 'payroll_period_reopen'
+  | 'official_payslip_ack'
+  | 'official_payslip_resolve'
   | 'feedback_create'
   | 'feedback_update'
   | 'user_create'
   | 'user_update'
   | 'user_lock_toggle'
   | 'user_delete'
+  | 'profile_self_update'
   | 'staff_code_config'
   | 'staff_code_backfill'
   | 'google_approve'
@@ -84,6 +102,11 @@ export type AuditLogActionType =
   | 'unit_update'
   | 'unit_toggle'
   | 'unit_delete'
+  | 'chat_group_create'
+  | 'chat_group_update'
+  | 'chat_broadcast_create'
+  | 'chat_message_pin'
+  | 'chat_message_delete'
   | 'system_sync'
   | 'system_import';
 
@@ -134,11 +157,17 @@ export type NotificationType =
   | 'confirmation_requested'
   | 'staff_response'
   | 'kiosk_shift_assigned'
+  | 'kiosk_shift_swap_request'
+  | 'kiosk_shift_swap_response'
+  | 'kiosk_shift_swap_result'
   | 'kiosk_feedback'
   | 'attendance_adjustment_request'
   | 'attendance_adjustment_result'
   | 'salary_advance_request'
-  | 'salary_advance_result';
+  | 'salary_advance_result'
+  | 'payroll_period_closed'
+  | 'official_payslip_disputed'
+  | 'official_payslip_resolved';
 
 export interface RespondAssignmentOptions {
   workDates?: string[];
@@ -194,6 +223,9 @@ export interface UserProfile {
   directManagerId?: string;
   directManagerUid?: string;
   phone: string;
+  birthDate?: string; // YYYY-MM-DD
+  bio?: string;
+  avatarDataUrl?: string;
   department: string;
   isActive: boolean;
   createdAt: string;
@@ -390,6 +422,44 @@ export interface KioskShiftPayloadInput {
   notes: string;
 }
 
+export type WeeklyCloneSkippedReason =
+  | 'day_off'
+  | 'duplicate_shift'
+  | 'inactive_user'
+  | 'no_permission'
+  | 'missing_template'
+  | 'inactive_kiosk';
+
+export interface WeeklyCloneShiftsInput {
+  sourceStartYMD: string;
+  targetStartYMD: string;
+  kioskIds: string[];
+  skipDayOffUsers: boolean;
+  copyNotes: boolean;
+}
+
+export interface WeeklyCloneSkippedItem {
+  userId: string;
+  userName: string;
+  kioskId: string;
+  kioskName: string;
+  sourceWorkDate: string;
+  targetWorkDate: string;
+  shiftName: string;
+  reason: WeeklyCloneSkippedReason;
+  detail: string;
+}
+
+export interface WeeklyCloneShiftsResult {
+  sourceCount: number;
+  createdCount: number;
+  skippedCount: number;
+  notifiedUsersCount: number;
+  pushSentCount: number;
+  skippedCounts: Record<WeeklyCloneSkippedReason, number>;
+  skippedItems: WeeklyCloneSkippedItem[];
+}
+
 export type AttendanceCheckStatus =
   | 'early'
   | 'on_time'
@@ -532,6 +602,100 @@ export interface PayrollAdjustmentEntryInput {
   note: string;
 }
 
+export type PayrollPeriodStatus = 'locked' | 'reopened';
+
+export interface PayrollPeriod {
+  id: string; // `${targetMonth}__${storeId || 'unassigned'}`
+  periodKey: string;
+  targetMonth: string; // YYYY-MM
+  storeId: string; // storeId or 'unassigned'
+  storeName: string;
+  status: PayrollPeriodStatus;
+  revision: number;
+  staffCount: number;
+  totalNetPayVnd: number;
+  closingNote: string;
+  closedByUserId: string;
+  closedByUid: string;
+  closedByName: string;
+  closedAt: string | null;
+  reopenReason: string;
+  reopenedByUserId: string;
+  reopenedByUid: string;
+  reopenedByName: string;
+  reopenedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PayslipStaffAckStatus = 'pending' | 'confirmed' | 'disputed';
+export type OfficialPayslipLineKind = 'allowance' | 'bonus' | 'deduction' | 'advance';
+
+export interface OfficialPayslipLineItem {
+  kind: OfficialPayslipLineKind;
+  title: string;
+  amount: number;
+  note?: string;
+}
+
+export interface OfficialPayslipShiftSummary {
+  shiftId: string;
+  workDate: string; // YYYY-MM-DD
+  kioskId: string;
+  kioskName: string;
+  shiftName: string;
+  startTime: string;
+  endTime: string;
+  workedHours: number;
+  unitType: PayrollSalaryUnitType;
+  rateAmount: number;
+  payVnd: number;
+  hasCheckedIn: boolean;
+  hasCheckedOut: boolean;
+  hasTimeAnomaly?: boolean;
+}
+
+export interface OfficialPayslip {
+  id: string; // `${targetMonth}__${storeId || 'unassigned'}__${userId}`
+  payslipKey: string;
+  periodKey: string;
+  targetMonth: string; // YYYY-MM
+  storeId: string; // storeId or 'unassigned'
+  storeName: string;
+  userId: string;
+  userUid: string;
+  userName: string;
+  userCode: string;
+  role: UserRole;
+  revision: number;
+  periodStatus: 'locked' | 'superseded';
+  standardDays: number;
+  scheduledShiftCount: number;
+  workedShiftCount: number;
+  plannedHoursTotal: number;
+  workedHoursTotal: number;
+  workedShiftPayVnd: number;
+  allowancesVnd: number;
+  bonusesVnd: number;
+  deductionsVnd: number;
+  advancesVnd: number;
+  netPayVnd: number;
+  lineItems: OfficialPayslipLineItem[];
+  shiftSummaries: OfficialPayslipShiftSummary[];
+  staffAckStatus: PayslipStaffAckStatus;
+  staffAckNote: string;
+  staffAckAt: string | null;
+  managerResolutionNote: string;
+  resolvedByUserId: string;
+  resolvedByUid: string;
+  resolvedByName: string;
+  resolvedAt: string | null;
+  closedByUserId: string;
+  closedByName: string;
+  closedAt: string;
+  updatedAt: string;
+}
+
 export type AttendanceAdjustmentRequestType = 'scheduled_shift' | 'unscheduled_shift';
 export type AttendanceAdjustmentTarget = 'check_in' | 'check_out' | 'both';
 export type AttendanceAdjustmentStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
@@ -662,6 +826,130 @@ export interface KioskFeedbackPayloadInput {
   description: string;
 }
 
+export type KioskShiftSwapMode = 'give_away' | 'two_way_swap';
+
+export type KioskShiftSwapStatus =
+  | 'pending_peer'
+  | 'pending_manager'
+  | 'approved'
+  | 'rejected'
+  | 'cancelled';
+
+export interface KioskShiftSwapRequest {
+  id: string;
+  swapMode: KioskShiftSwapMode;
+  workDate: string; // YYYY-MM-DD (source shift date)
+  storeId: string;
+  kioskId: string;
+  sourceShiftId: string;
+  sourceShiftName: string;
+  sourceStartTime: string;
+  sourceEndTime: string;
+  targetShiftId: string; // '' if give_away
+  targetWorkDate: string; // '' if give_away
+  targetKioskId: string; // '' if give_away
+  targetShiftName: string;
+  targetStartTime: string;
+  targetEndTime: string;
+  requesterUserId: string;
+  requesterUid: string;
+  requesterName: string;
+  targetUserId: string;
+  targetUid: string;
+  targetName: string;
+  reason: string;
+  status: KioskShiftSwapStatus;
+  peerNote: string;
+  peerRespondedAt: string | null;
+  reviewedByUserId: string;
+  reviewedByUid: string;
+  reviewedByName: string;
+  reviewedAt: string | null;
+  reviewNote: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KioskShiftSwapPayloadInput {
+  swapMode: KioskShiftSwapMode;
+  sourceShiftId: string;
+  targetUserId: string;
+  targetShiftId?: string;
+  reason: string;
+}
+
+export type KioskChecklistPhase = 'opening' | 'closing';
+
+export interface KioskChecklistItemDefinition {
+  id: string;
+  title: string;
+  required: boolean;
+  issueCategory: KioskFeedbackCategory;
+}
+
+export interface KioskChecklistTemplate {
+  id: string; // 'global' or kioskId
+  scopeType: 'global' | 'kiosk';
+  kioskId: string; // '' for global
+  useGlobalDefault: boolean;
+  openingItems: KioskChecklistItemDefinition[];
+  closingItems: KioskChecklistItemDefinition[];
+  updatedByUserId: string;
+  updatedByUid: string;
+  updatedByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KioskChecklistTemplateInput {
+  kioskId?: string;
+  useGlobalDefault?: boolean;
+  openingItems: KioskChecklistItemDefinition[];
+  closingItems: KioskChecklistItemDefinition[];
+}
+
+export type KioskChecklistItemOutcomeStatus = 'completed' | 'issue_reported' | 'skipped';
+
+export interface KioskChecklistSubmissionEntry {
+  itemId: string;
+  title: string;
+  required: boolean;
+  status: KioskChecklistItemOutcomeStatus;
+  issueCategory?: KioskFeedbackCategory;
+  issueNote?: string;
+  feedbackId?: string;
+}
+
+export interface KioskChecklistSubmission {
+  id: string; // `${shiftId}_${phase}`
+  shiftId: string;
+  attendanceId: string;
+  kioskId: string;
+  storeId: string;
+  phase: KioskChecklistPhase;
+  workDate: string; // YYYY-MM-DD
+  userId: string;
+  userUid: string;
+  userName: string;
+  entries: KioskChecklistSubmissionEntry[];
+  totalItems: number;
+  completedCount: number;
+  totalRequired: number;
+  completedRequiredCount: number;
+  issueCount: number;
+  submittedAt: string;
+  updatedAt: string;
+}
+
+export interface KioskChecklistSubmitInputEntry {
+  itemId: string;
+  title: string;
+  required: boolean;
+  status: KioskChecklistItemOutcomeStatus;
+  issueCategory: KioskFeedbackCategory;
+  issueNote?: string;
+}
+
 export interface StaffDayOffPayloadInput {
   userId: string;
   startDate: string;
@@ -760,12 +1048,17 @@ export interface BackupPayload {
   kioskShifts?: KioskShift[];
   kioskAttendances?: KioskAttendance[];
   kioskFeedbacks?: KioskFeedback[];
+  kioskShiftSwaps?: KioskShiftSwapRequest[];
+  kioskChecklistTemplates?: KioskChecklistTemplate[];
+  kioskChecklistSubmissions?: KioskChecklistSubmission[];
   staffCodeConfig?: StaffCodeConfig;
   attendanceAdjustmentRequests?: AttendanceAdjustmentRequest[];
   salaryAdvanceRequests?: SalaryAdvanceRequest[];
   payrollStandardDays?: PayrollStandardDaysConfig[];
   staffPayrollRates?: StaffPayrollRateConfig[];
   payrollAdjustmentEntries?: PayrollAdjustmentEntry[];
+  payrollPeriods?: PayrollPeriod[];
+  officialPayslips?: OfficialPayslip[];
 }
 
 export interface StaffScheduleEntryInput {
@@ -806,3 +1099,132 @@ export interface RealtimeMessage {
   event: 'sync:snapshot' | 'notification:new' | 'connected';
   payload?: unknown;
 }
+
+export type ChatConversationKind = 'direct' | 'group';
+export type ChatChannelMode = 'standard' | 'announcement';
+export type ChatScopeType = 'general' | 'store' | 'kiosk';
+export type ChatMessageType = 'text' | 'image' | 'system';
+export type ChatBroadcastCategory = 'system' | 'unit';
+export type ChatBroadcastScope = 'all' | 'chain' | 'store' | 'kiosk' | 'department';
+export type ChatBroadcastPriority = 'normal' | 'important';
+export type UserChatStateTargetType = 'conversation' | 'broadcast_inbox';
+
+export interface ChatConversation {
+  id: string;
+  kind: ChatConversationKind;
+  channelMode?: ChatChannelMode;
+  avatarDataUrl?: string;
+  directPairKey: string;
+  title: string;
+  scopeType: ChatScopeType;
+  scopeStoreId: string;
+  scopeKioskId: string;
+  memberIds: string[];
+  memberUids: string[];
+  adminUserIds: string[];
+  adminUids: string[];
+  createdByUserId: string;
+  createdByUid: string;
+  lastMessageId: string;
+  lastMessageType: ChatMessageType;
+  lastMessagePreview: string;
+  lastSenderUserId: string;
+  lastSenderName: string;
+  lastMessageAt: string | null;
+  pinnedMessageId: string;
+  pinnedMessagePreview: string;
+  pinnedSenderName: string;
+  pinnedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  conversationId: string;
+  senderUserId: string;
+  senderUid: string;
+  senderName: string;
+  senderRole: UserRole;
+  messageType: ChatMessageType;
+  body: string;
+  imageDataUrl: string;
+  replyToMessageId: string;
+  replyToSenderName: string;
+  replyToPreview: string;
+  isPinned: boolean;
+  pinnedByUserId: string;
+  pinnedByName: string;
+  pinnedAt: string | null;
+  isDeleted: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChatBroadcast {
+  id: string;
+  category: ChatBroadcastCategory;
+  targetScope: ChatBroadcastScope;
+  targetStoreId: string;
+  targetStoreName: string;
+  targetKioskId: string;
+  targetKioskName: string;
+  targetDepartment: string;
+  priority: ChatBroadcastPriority;
+  title: string;
+  body: string;
+  imageDataUrl: string;
+  isPinned: boolean;
+  senderUserId: string;
+  senderUid: string;
+  senderName: string;
+  senderRole: UserRole;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UserChatState {
+  id: string;
+  uid: string;
+  userId: string;
+  targetType: UserChatStateTargetType;
+  targetId: string;
+  lastReadAt: string | null;
+  isMuted: boolean;
+  acknowledgedIds: string[];
+  updatedAt: string;
+}
+
+export interface CreateGroupConversationInput {
+  title: string;
+  channelMode?: ChatChannelMode;
+  avatarDataUrl?: string;
+  scopeType: ChatScopeType;
+  scopeStoreId?: string;
+  scopeKioskId?: string;
+  memberIds: string[];
+  adminUserIds?: string[];
+}
+
+export interface SendChatMessageInput {
+  conversationId: string;
+  body?: string;
+  imageDataUrl?: string;
+  replyToMessageId?: string;
+  replyToSenderName?: string;
+  replyToPreview?: string;
+}
+
+export interface CreateChatBroadcastInput {
+  category: ChatBroadcastCategory;
+  targetScope: ChatBroadcastScope;
+  targetStoreId?: string;
+  targetKioskId?: string;
+  targetDepartment?: string;
+  priority: ChatBroadcastPriority;
+  title: string;
+  body: string;
+  imageDataUrl?: string;
+  isPinned?: boolean;
+}
+

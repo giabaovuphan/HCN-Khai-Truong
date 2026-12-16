@@ -7,19 +7,31 @@ import type {
   AuditLogActionType,
   AuditLogModule,
   AuditLogTargetType,
+  ChatChannelMode,
   ConfirmationStatus,
+  KioskChecklistItemDefinition,
+  KioskChecklistItemOutcomeStatus,
+  KioskChecklistPhase,
+  KioskChecklistSubmitInputEntry,
+  KioskChecklistTemplate,
   KioskFeedbackCategory,
   KioskFeedbackPriority,
   KioskFeedbackStatus,
   KioskShiftStatus,
+  KioskShiftSwapMode,
+  KioskShiftSwapStatus,
   LegacyUserRole,
   NotificationType,
+  OfficialPayslipLineKind,
   OpeningStatus,
   PayrollAdjustmentEntry,
   PayrollEntryKind,
   PayrollEntryRecurrence,
+  PayrollPeriod,
+  PayrollPeriodStatus,
   PayrollSalaryUnitType,
   PayrollShiftRateSlot,
+  PayslipStaffAckStatus,
   SalaryAdvanceStatus,
   SessionCapabilities,
   StaffCodeConfig,
@@ -56,11 +68,31 @@ export const VALID_NOTIFICATION_TYPES: NotificationType[] = [
   'confirmation_requested',
   'staff_response',
   'kiosk_shift_assigned',
+  'kiosk_shift_swap_request',
+  'kiosk_shift_swap_response',
+  'kiosk_shift_swap_result',
   'kiosk_feedback',
   'attendance_adjustment_request',
   'attendance_adjustment_result',
   'salary_advance_request',
   'salary_advance_result',
+  'payroll_period_closed',
+  'official_payslip_disputed',
+  'official_payslip_resolved',
+];
+export const VALID_SHIFT_SWAP_MODES: KioskShiftSwapMode[] = ['give_away', 'two_way_swap'];
+export const VALID_SHIFT_SWAP_STATUSES: KioskShiftSwapStatus[] = [
+  'pending_peer',
+  'pending_manager',
+  'approved',
+  'rejected',
+  'cancelled',
+];
+export const VALID_CHECKLIST_PHASES: KioskChecklistPhase[] = ['opening', 'closing'];
+export const VALID_CHECKLIST_OUTCOME_STATUSES: KioskChecklistItemOutcomeStatus[] = [
+  'completed',
+  'issue_reported',
+  'skipped',
 ];
 export const VALID_KIOSK_SHIFT_STATUSES: KioskShiftStatus[] = ['scheduled', 'cancelled'];
 export const VALID_FEEDBACK_CATEGORIES: KioskFeedbackCategory[] = [
@@ -128,17 +160,24 @@ export const VALID_AUDIT_TARGET_TYPES: AuditLogTargetType[] = [
   'dayoff',
   'kiosk',
   'kiosk_shift',
+  'kiosk_shift_swap',
+  'kiosk_checklist_template',
+  'kiosk_checklist_submission',
   'attendance',
   'attendance_adjustment',
   'salary_advance',
   'payroll_standard_days',
   'payroll_shift_rate',
   'payroll_entry',
+  'payroll_period',
+  'official_payslip',
   'feedback',
   'user',
   'staff_code_config',
   'unit',
   'google_request',
+  'chat_conversation',
+  'chat_broadcast',
   'system',
 ];
 
@@ -158,6 +197,12 @@ export const VALID_AUDIT_ACTION_TYPES: AuditLogActionType[] = [
   'kiosk_toggle',
   'kiosk_shift_create',
   'kiosk_shift_delete',
+  'kiosk_shift_swap_request',
+  'kiosk_shift_swap_respond',
+  'kiosk_shift_swap_review',
+  'kiosk_shift_swap_cancel',
+  'kiosk_checklist_template_save',
+  'kiosk_checklist_submit',
   'kiosk_checkin',
   'kiosk_checkout',
   'attendance_manual_create',
@@ -174,12 +219,17 @@ export const VALID_AUDIT_ACTION_TYPES: AuditLogActionType[] = [
   'payroll_shift_rate_save',
   'payroll_entry_save',
   'payroll_entry_delete',
+  'payroll_period_close',
+  'payroll_period_reopen',
+  'official_payslip_ack',
+  'official_payslip_resolve',
   'feedback_create',
   'feedback_update',
   'user_create',
   'user_update',
   'user_lock_toggle',
   'user_delete',
+  'profile_self_update',
   'staff_code_config',
   'staff_code_backfill',
   'google_approve',
@@ -188,6 +238,11 @@ export const VALID_AUDIT_ACTION_TYPES: AuditLogActionType[] = [
   'unit_update',
   'unit_toggle',
   'unit_delete',
+  'chat_group_create',
+  'chat_group_update',
+  'chat_broadcast_create',
+  'chat_message_pin',
+  'chat_message_delete',
   'system_sync',
   'system_import',
 ];
@@ -206,7 +261,8 @@ export function inferAuditModuleFromAction(actionType: AuditLogActionType): Audi
     actionType.startsWith('attendance_manual_') ||
     actionType.startsWith('attendance_adjust_') ||
     actionType.startsWith('salary_advance_') ||
-    actionType.startsWith('payroll_')
+    actionType.startsWith('payroll_') ||
+    actionType.startsWith('official_payslip_')
   ) {
     return 'takeaway';
   }
@@ -1282,7 +1338,9 @@ export interface ContextualHeaderTitleParams {
     | 'workspace'
     | 'payroll_config'
     | 'payroll_estimate'
-    | 'my_salary';
+    | 'my_salary'
+    | 'unified_schedule'
+    | 'checklist_audit';
   activeWorkspace: 'opening' | 'takeaway' | 'config';
   openingTab: 'schedule' | 'map' | 'notifications';
   takeawayTab:
@@ -1302,6 +1360,8 @@ export function getContextualHeaderTitle(params: ContextualHeaderTitleParams): s
   if (params.hubMode === 'payroll_config') return 'Cấu hình lương';
   if (params.hubMode === 'payroll_estimate') return 'Bảng tính lương dự kiến';
   if (params.hubMode === 'my_salary') return 'Lương của tôi';
+  if (params.hubMode === 'unified_schedule') return 'Lịch tổng hợp';
+  if (params.hubMode === 'checklist_audit') return 'Giám sát Checklist';
 
   if (params.activeWorkspace === 'config') {
     if (params.configTab === 'approvals') return 'Duyệt Google';
@@ -1311,7 +1371,7 @@ export function getContextualHeaderTitle(params: ContextualHeaderTitleParams): s
 
   if (params.activeWorkspace === 'opening') {
     if (params.openingTab === 'map') return 'Bản đồ Khai Trương';
-    if (params.openingTab === 'notifications') return 'Thông báo';
+    if (params.openingTab === 'notifications') return 'Tin nhắn';
     return 'Lịch Khai Trương';
   }
 
@@ -1320,7 +1380,7 @@ export function getContextualHeaderTitle(params: ContextualHeaderTitleParams): s
   if (params.takeawayTab === 'tk_kiosks') return 'Quầy & Phân ca';
   if (params.takeawayTab === 'tk_map') return 'Bản đồ Quầy';
   if (params.takeawayTab === 'tk_feedback') return 'Phản hồi điểm bán';
-  return 'Thông báo';
+  return 'Tin nhắn';
 }
 
 export function buildDefaultRoleSimulationConfig(
@@ -1466,3 +1526,752 @@ export function applySimulatedRoleToUserProfile(
     storeId,
   };
 }
+
+export const DEFAULT_GLOBAL_CHECKLIST_OPENING_ITEMS: KioskChecklistItemDefinition[] = [
+  {
+    id: 'open_cash_drawer',
+    title: 'Kiểm quỹ tiền lẻ đầu ca & đối chiếu bàn giao',
+    required: true,
+    issueCategory: 'customer_sales',
+  },
+  {
+    id: 'open_machine_check',
+    title: 'Khởi động & vệ sinh máy pha cà phê, máy xay, máy ép',
+    required: true,
+    issueCategory: 'equipment',
+  },
+  {
+    id: 'open_ingredients',
+    title: 'Kiểm tra nguyên liệu (cà phê, sữa, đá, ly, nắp, ống hút)',
+    required: true,
+    issueCategory: 'other',
+  },
+  {
+    id: 'open_counter_clean',
+    title: 'Lau dọn mặt quầy, bảng giá & khu vực đứng khách',
+    required: true,
+    issueCategory: 'location',
+  },
+];
+
+export const DEFAULT_GLOBAL_CHECKLIST_CLOSING_ITEMS: KioskChecklistItemDefinition[] = [
+  {
+    id: 'close_machine_clean',
+    title: 'Vệ sinh họng pha, vòi đánh sữa & dụng cụ pha chế',
+    required: true,
+    issueCategory: 'equipment',
+  },
+  {
+    id: 'close_cash_reconcile',
+    title: 'Chốt doanh thu, kiểm tiền mặt & niêm phong quỹ ca',
+    required: true,
+    issueCategory: 'customer_sales',
+  },
+  {
+    id: 'close_power_lock',
+    title: 'Ngắt nguồn thiết bị điện không dùng & khóa tủ, bạt quầy',
+    required: true,
+    issueCategory: 'security_parking',
+  },
+  {
+    id: 'close_trash_clean',
+    title: 'Thu gom rác & lau sạch sàn xung quanh quầy',
+    required: false,
+    issueCategory: 'location',
+  },
+];
+
+export function sanitizeChecklistItems(
+  rawList: unknown,
+  prefix = 'chk'
+): KioskChecklistItemDefinition[] {
+  if (!Array.isArray(rawList)) return [];
+  const out: KioskChecklistItemDefinition[] = [];
+  const seenIds = new Set<string>();
+  for (const item of rawList.slice(0, 30)) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<KioskChecklistItemDefinition>;
+    const title = clampString(obj.title || '', 160);
+    if (!title) continue;
+    let id = sanitizeId(obj.id || `${prefix}_${out.length + 1}`, prefix);
+    while (seenIds.has(id)) {
+      id = sanitizeId(`${id}_${out.length + 1}`, prefix);
+    }
+    seenIds.add(id);
+    const rawCat = String(obj.issueCategory || 'other') as KioskFeedbackCategory;
+    const issueCategory: KioskFeedbackCategory = VALID_FEEDBACK_CATEGORIES.includes(rawCat)
+      ? rawCat
+      : 'other';
+    out.push({
+      id,
+      title,
+      required: obj.required !== false,
+      issueCategory,
+    });
+  }
+  return out;
+}
+
+export function resolveEffectiveChecklistItems(params: {
+  kioskId: string;
+  phase: KioskChecklistPhase;
+  templates: KioskChecklistTemplate[];
+}): {
+  items: KioskChecklistItemDefinition[];
+  source: 'kiosk_custom' | 'global_configured' | 'built_in_default';
+} {
+  const kioskTpl = params.templates.find(
+    (t) => t.id === params.kioskId || (t.scopeType === 'kiosk' && t.kioskId === params.kioskId)
+  );
+  const globalTpl = params.templates.find((t) => t.id === 'global' || t.scopeType === 'global');
+
+  if (kioskTpl && !kioskTpl.useGlobalDefault) {
+    const customItems =
+      params.phase === 'opening' ? kioskTpl.openingItems : kioskTpl.closingItems;
+    return {
+      items: customItems,
+      source: 'kiosk_custom',
+    };
+  }
+
+  if (globalTpl) {
+    const globalItems =
+      params.phase === 'opening' ? globalTpl.openingItems : globalTpl.closingItems;
+    return {
+      items: globalItems,
+      source: 'global_configured',
+    };
+  }
+
+  return {
+    items:
+      params.phase === 'opening'
+        ? DEFAULT_GLOBAL_CHECKLIST_OPENING_ITEMS
+        : DEFAULT_GLOBAL_CHECKLIST_CLOSING_ITEMS,
+    source: 'built_in_default',
+  };
+}
+
+export interface ChecklistCompletionEvaluation {
+  valid: boolean;
+  totalItems: number;
+  totalRequired: number;
+  completedRequiredCount: number;
+  completedCount: number;
+  issueCount: number;
+  missingRequiredTitles: string[];
+  missingIssueNoteTitles: string[];
+  errorMessage: string | null;
+}
+
+export function evaluateChecklistCompletion(
+  definitions: KioskChecklistItemDefinition[],
+  entries: KioskChecklistSubmitInputEntry[]
+): ChecklistCompletionEvaluation {
+  const entryMap = new Map(entries.map((e) => [e.itemId, e]));
+  const missingRequiredTitles: string[] = [];
+  const missingIssueNoteTitles: string[] = [];
+  let completedCount = 0;
+  let completedRequiredCount = 0;
+  let totalRequired = 0;
+  let issueCount = 0;
+
+  for (const def of definitions) {
+    if (def.required) totalRequired += 1;
+    const entry = entryMap.get(def.id);
+    const status = entry?.status || 'skipped';
+    if (status === 'completed') {
+      completedCount += 1;
+      if (def.required) completedRequiredCount += 1;
+    } else if (status === 'issue_reported') {
+      issueCount += 1;
+      completedCount += 1;
+      if (def.required) completedRequiredCount += 1;
+      if (!clampString(entry?.issueNote || '', 300)) {
+        missingIssueNoteTitles.push(def.title);
+      }
+    } else if (def.required) {
+      missingRequiredTitles.push(def.title);
+    }
+  }
+
+  let errorMessage: string | null = null;
+  if (missingRequiredTitles.length > 0) {
+    errorMessage = `Vui lòng hoàn tất hoặc báo sự cố ${missingRequiredTitles.length} mục bắt buộc còn lại.`;
+  } else if (missingIssueNoteTitles.length > 0) {
+    errorMessage = `Vui lòng nhập mô tả ngắn cho mục đang báo sự cố ("${missingIssueNoteTitles[0]}").`;
+  }
+
+  return {
+    valid: missingRequiredTitles.length === 0 && missingIssueNoteTitles.length === 0,
+    totalItems: definitions.length,
+    totalRequired,
+    completedRequiredCount,
+    completedCount,
+    issueCount,
+    missingRequiredTitles,
+    missingIssueNoteTitles,
+    errorMessage,
+  };
+}
+
+export function canUsersSwapInSameScope(params: {
+  sourceKioskId: string;
+  sourceStoreId?: string;
+  requester: Pick<UserProfile, 'id' | 'role' | 'isActive' | 'storeId' | 'assignedStoreIds' | 'assignedKioskIds'>;
+  peer: Pick<UserProfile, 'id' | 'role' | 'isActive' | 'storeId' | 'assignedStoreIds' | 'assignedKioskIds' | 'allowedWorkspaces'>;
+  kiosks: Array<{ id: string; storeId?: string }>;
+}): boolean {
+  if (!params.peer.isActive) return false;
+  if (params.peer.id === params.requester.id) return false;
+  if (normalizeUserRole(params.peer.role) !== 'staff') return false;
+  if (params.peer.allowedWorkspaces && !params.peer.allowedWorkspaces.includes('takeaway')) {
+    return false;
+  }
+
+  const peerStores = resolveEffectiveUserStoreIds({
+    assignedStoreIds: params.peer.assignedStoreIds,
+    storeId: params.peer.storeId,
+  });
+  const peerKiosks = resolveEffectiveAssignedKioskIds({
+    assignedStoreIds: peerStores,
+    assignedKioskIds: params.peer.assignedKioskIds,
+    kiosks: params.kiosks,
+  });
+
+  if (params.sourceKioskId && peerKiosks.includes(params.sourceKioskId)) {
+    return true;
+  }
+  if (params.sourceStoreId && peerStores.includes(params.sourceStoreId)) {
+    return true;
+  }
+
+  const reqStores = resolveEffectiveUserStoreIds({
+    assignedStoreIds: params.requester.assignedStoreIds,
+    storeId: params.requester.storeId,
+  });
+  if (storesIntersect(reqStores, peerStores)) {
+    return true;
+  }
+
+  const reqKiosks = resolveEffectiveAssignedKioskIds({
+    assignedStoreIds: reqStores,
+    assignedKioskIds: params.requester.assignedKioskIds,
+    kiosks: params.kiosks,
+  });
+  return reqKiosks.some((kid) => peerKiosks.includes(kid));
+}
+
+export function canManagerReviewShiftSwap(params: {
+  actorUserId: string;
+  actorUid: string;
+  actorRole: LegacyUserRole;
+  actorStoreId?: string;
+  actorDepartment?: string;
+  actorAssignedStoreIds?: string[];
+  actorAssignedKioskIds?: string[];
+  requester?: DirectSupervisionTarget | null;
+  targetPeer?: DirectSupervisionTarget | null;
+  kioskStoreId?: string;
+  kiosks?: Array<{ id: string; storeId?: string }>;
+}): boolean {
+  const actorRole = normalizeUserRole(params.actorRole);
+  if (actorRole === 'staff') return false;
+  if (actorRole === 'admin' || actorRole === 'owner') return true;
+  if (!canManageAttendanceRecordsRole(actorRole)) return false;
+
+  const canSuperviseRequester = params.requester
+    ? canActorInterveneAttendance({
+        actorUserId: params.actorUserId,
+        actorUid: params.actorUid,
+        actorRole,
+        actorStoreId: params.actorStoreId,
+        actorDepartment: params.actorDepartment,
+        actorAssignedStoreIds: params.actorAssignedStoreIds,
+        actorAssignedKioskIds: params.actorAssignedKioskIds,
+        kioskStoreId: params.kioskStoreId,
+        kiosks: params.kiosks,
+        target: params.requester,
+      })
+    : false;
+  const canSupervisePeer = params.targetPeer
+    ? canActorInterveneAttendance({
+        actorUserId: params.actorUserId,
+        actorUid: params.actorUid,
+        actorRole,
+        actorStoreId: params.actorStoreId,
+        actorDepartment: params.actorDepartment,
+        actorAssignedStoreIds: params.actorAssignedStoreIds,
+        actorAssignedKioskIds: params.actorAssignedKioskIds,
+        kioskStoreId: params.kioskStoreId,
+        kiosks: params.kiosks,
+        target: params.targetPeer,
+      })
+    : false;
+  return canSuperviseRequester || canSupervisePeer;
+}
+
+export function shiftSwapStatusLabel(status: KioskShiftSwapStatus): string {
+  switch (status) {
+    case 'pending_peer':
+      return 'Chờ đồng nghiệp xác nhận';
+    case 'pending_manager':
+      return 'Chờ quản lý duyệt';
+    case 'approved':
+      return 'Đã duyệt đổi ca';
+    case 'rejected':
+      return 'Từ chối';
+    case 'cancelled':
+      return 'Đã hủy';
+    default:
+      return status;
+  }
+}
+
+export function shiftSwapModeLabel(mode: KioskShiftSwapMode): string {
+  return mode === 'two_way_swap' ? 'Đổi ca 2 chiều' : 'Nhường ca (1 chiều)';
+}
+
+export function checklistPhaseLabel(phase: KioskChecklistPhase): string {
+  return phase === 'opening' ? 'Checklist mở quầy' : 'Checklist đóng ca';
+}
+
+export const VALID_PAYROLL_PERIOD_STATUSES: PayrollPeriodStatus[] = ['locked', 'reopened'];
+export const VALID_PAYSLIP_ACK_STATUSES: PayslipStaffAckStatus[] = [
+  'pending',
+  'confirmed',
+  'disputed',
+];
+export const VALID_PAYSLIP_LINE_KINDS: OfficialPayslipLineKind[] = [
+  'allowance',
+  'bonus',
+  'deduction',
+  'advance',
+];
+
+export function normalizePayrollPeriodStoreId(rawStoreId?: string | null): string {
+  const clean = String(rawStoreId || '').trim();
+  if (!clean || clean === '__unassigned__') return 'unassigned';
+  return clean;
+}
+
+export function buildPayrollPeriodKey(targetMonth: string, storeId?: string | null): string {
+  const cleanMonth = String(targetMonth || '').trim();
+  const cleanStore = normalizePayrollPeriodStoreId(storeId);
+  return `${cleanMonth}__${cleanStore}`;
+}
+
+export function buildOfficialPayslipKey(
+  targetMonth: string,
+  storeId: string | null | undefined,
+  userId: string
+): string {
+  const cleanMonth = String(targetMonth || '').trim();
+  const cleanStore = normalizePayrollPeriodStoreId(storeId);
+  const cleanUser = String(userId || '').trim();
+  return `${cleanMonth}__${cleanStore}__${cleanUser}`;
+}
+
+export function canActorClosePayrollPeriod(params: {
+  actorRole: LegacyUserRole;
+  actorAssignedStoreIds?: string[];
+  actorStoreId?: string;
+  storeId?: string | null;
+}): boolean {
+  const role = normalizeUserRole(params.actorRole);
+  if (role === 'admin' || role === 'owner') return true;
+  if (role !== 'chain_manager') return false;
+
+  const actorStores = resolveEffectiveUserStoreIds({
+    assignedStoreIds: params.actorAssignedStoreIds,
+    storeId: params.actorStoreId,
+  });
+  if (actorStores.length === 0) return true;
+
+  const normalizedStore = normalizePayrollPeriodStoreId(params.storeId);
+  if (normalizedStore === 'unassigned') return false;
+  return actorStores.includes(normalizedStore);
+}
+
+export function isPayrollPeriodLockedForMonthAndStore(params: {
+  periods: Array<Pick<PayrollPeriod, 'targetMonth' | 'storeId' | 'status'>>;
+  targetMonth: string;
+  storeId?: string | null;
+}): boolean {
+  const cleanMonth = String(params.targetMonth || '').trim();
+  if (!MONTH_YM_REGEX.test(cleanMonth)) return false;
+  const normalizedStore = normalizePayrollPeriodStoreId(params.storeId);
+  return params.periods.some(
+    (p) =>
+      p.status === 'locked' &&
+      p.targetMonth === cleanMonth &&
+      normalizePayrollPeriodStoreId(p.storeId) === normalizedStore
+  );
+}
+
+export function isDateInLockedPayrollPeriod(params: {
+  periods: Array<Pick<PayrollPeriod, 'targetMonth' | 'storeId' | 'status'>>;
+  workDate: string;
+  storeId?: string | null;
+  kioskId?: string | null;
+  kiosks?: Array<{ id: string; storeId?: string }>;
+}): { locked: boolean; targetMonth: string; storeId: string } {
+  const ymd = String(params.workDate || '').trim();
+  const targetMonth = ymd.length >= 7 ? ymd.slice(0, 7) : '';
+  const kioskStoreId =
+    params.kioskId && params.kiosks
+      ? params.kiosks.find((k) => k.id === params.kioskId)?.storeId || ''
+      : '';
+  const resolvedStoreId = normalizePayrollPeriodStoreId(params.storeId || kioskStoreId);
+  if (!MONTH_YM_REGEX.test(targetMonth)) {
+    return { locked: false, targetMonth: '', storeId: resolvedStoreId };
+  }
+  const locked = isPayrollPeriodLockedForMonthAndStore({
+    periods: params.periods,
+    targetMonth,
+    storeId: resolvedStoreId,
+  });
+  return { locked, targetMonth, storeId: resolvedStoreId };
+}
+
+export function payrollPeriodStatusLabel(status: PayrollPeriodStatus | 'open'): string {
+  switch (status) {
+    case 'locked':
+      return 'Đã chốt kỳ lương';
+    case 'reopened':
+      return 'Đã mở lại điều chỉnh';
+    default:
+      return 'Chưa chốt kỳ lương';
+  }
+}
+
+export function payslipAckStatusLabel(status: PayslipStaffAckStatus): string {
+  switch (status) {
+    case 'confirmed':
+      return 'Đã xác nhận';
+    case 'disputed':
+      return 'Đã báo sai sót';
+    default:
+      return 'Chờ xác nhận';
+  }
+}
+
+export const CHAT_TITLE_MAX_LEN = 120;
+export const CHAT_BODY_MAX_LEN = 2000;
+export const CHAT_BROADCAST_TITLE_MAX_LEN = 160;
+export const CHAT_BROADCAST_BODY_MAX_LEN = 3000;
+export const CHAT_IMAGE_DATA_URL_MAX_LEN = 220_000;
+export const AVATAR_DATA_URL_MAX_LEN = 80_000;
+export const BIO_MAX_LEN = 300;
+export const PHONE_MAX_LEN = 40;
+export const CHAT_MAX_GROUP_MEMBERS = 100;
+
+export const VALID_CHAT_CONVERSATION_KINDS = ['direct', 'group'] as const;
+export const VALID_CHAT_CHANNEL_MODES: ChatChannelMode[] = ['standard', 'announcement'];
+export const VALID_CHAT_SCOPE_TYPES = ['general', 'store', 'kiosk'] as const;
+export const VALID_CHAT_MESSAGE_TYPES = ['text', 'image', 'system'] as const;
+export const VALID_CHAT_BROADCAST_CATEGORIES = ['system', 'unit'] as const;
+export const VALID_CHAT_BROADCAST_SCOPES = [
+  'all',
+  'chain',
+  'store',
+  'kiosk',
+  'department',
+] as const;
+export const VALID_CHAT_BROADCAST_PRIORITIES = ['normal', 'important'] as const;
+export const VALID_USER_CHAT_STATE_TARGET_TYPES = ['conversation', 'broadcast_inbox'] as const;
+
+export const CHAT_IMAGE_DATA_URL_REGEX =
+  /^data:image\/(webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$/;
+
+export function isValidChatImageDataUrl(raw: unknown): boolean {
+  const val = typeof raw === 'string' ? raw.trim() : '';
+  if (!val) return true;
+  if (val.length > CHAT_IMAGE_DATA_URL_MAX_LEN) return false;
+  return CHAT_IMAGE_DATA_URL_REGEX.test(val);
+}
+
+export function isValidAvatarDataUrl(raw: unknown): boolean {
+  const val = typeof raw === 'string' ? raw.trim() : '';
+  if (!val) return true;
+  if (val.length > AVATAR_DATA_URL_MAX_LEN) return false;
+  return CHAT_IMAGE_DATA_URL_REGEX.test(val);
+}
+
+export function isValidBirthDateYMD(raw: unknown): boolean {
+  const val = typeof raw === 'string' ? raw.trim() : '';
+  if (!val) return true;
+  if (!DATE_YMD_REGEX.test(val)) return false;
+  const [yStr, mStr, dStr] = val.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = Number(dStr);
+  if (y < 1930 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const parsed = new Date(Date.UTC(y, m - 1, d));
+  if (
+    parsed.getUTCFullYear() !== y ||
+    parsed.getUTCMonth() !== m - 1 ||
+    parsed.getUTCDate() !== d
+  ) {
+    return false;
+  }
+  const today = new Date();
+  const todayUtc = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+  return parsed.getTime() <= todayUtc;
+}
+
+export function normalizeChatChannelMode(raw: unknown): ChatChannelMode {
+  return String(raw ?? '').trim() === 'announcement' ? 'announcement' : 'standard';
+}
+
+export function canUserSendInConversation(params: {
+  conversation: {
+    kind: 'direct' | 'group';
+    channelMode?: ChatChannelMode;
+    memberIds: string[];
+    memberUids: string[];
+    adminUserIds: string[];
+    adminUids: string[];
+    createdByUserId: string;
+    createdByUid: string;
+  };
+  actorUserId?: string | null;
+  actorUid?: string | null;
+  actorRole?: LegacyUserRole;
+}): boolean {
+  const { conversation, actorUserId, actorUid, actorRole } = params;
+  if (conversation.kind === 'direct') return true;
+  if (normalizeChatChannelMode(conversation.channelMode) !== 'announcement') return true;
+  if (actorRole && normalizeUserRole(actorRole) === 'admin') return true;
+  const cleanUserId = String(actorUserId || '').trim();
+  const cleanUid = String(actorUid || '').trim();
+  if (cleanUserId && conversation.createdByUserId === cleanUserId) return true;
+  if (cleanUid && conversation.createdByUid === cleanUid) return true;
+  if (cleanUserId && conversation.adminUserIds.includes(cleanUserId)) return true;
+  if (cleanUid && conversation.adminUids.includes(cleanUid)) return true;
+  return false;
+}
+
+export function canUserManageGroupAdmins(params: {
+  conversation: {
+    kind: 'direct' | 'group';
+    channelMode?: ChatChannelMode;
+    adminUserIds: string[];
+    adminUids: string[];
+    createdByUserId: string;
+    createdByUid: string;
+  };
+  actorUserId?: string | null;
+  actorUid?: string | null;
+  actorRole?: LegacyUserRole;
+}): boolean {
+  const { conversation, actorUserId, actorUid, actorRole } = params;
+  if (conversation.kind === 'direct') return false;
+  const role = actorRole ? normalizeUserRole(actorRole) : 'staff';
+  if (role === 'admin') return true;
+  const cleanUserId = String(actorUserId || '').trim();
+  const cleanUid = String(actorUid || '').trim();
+  const isCreator =
+    (cleanUserId && conversation.createdByUserId === cleanUserId) ||
+    (cleanUid && conversation.createdByUid === cleanUid);
+  if (normalizeChatChannelMode(conversation.channelMode) === 'announcement') {
+    return Boolean(isCreator);
+  }
+  if (role === 'owner' || isCreator) return true;
+  return Boolean(
+    (cleanUserId && conversation.adminUserIds.includes(cleanUserId)) ||
+      (cleanUid && conversation.adminUids.includes(cleanUid))
+  );
+}
+
+export function buildDirectPairKey(userIdA: string, userIdB: string): string {
+  const a = String(userIdA || '').trim();
+  const b = String(userIdB || '').trim();
+  if (!a || !b || a === b) {
+    throw new Error('Không thể tạo hội thoại cá nhân với chính mình hoặc mã nhân sự rỗng.');
+  }
+  return [a, b].sort().join('__');
+}
+
+export function buildDirectConversationId(userIdA: string, userIdB: string): string {
+  return `dm_${buildDirectPairKey(userIdA, userIdB)}`;
+}
+
+export function buildUserChatStateDocId(
+  uid: string,
+  targetType: 'conversation' | 'broadcast_inbox',
+  targetId: string
+): string {
+  const safeUid = sanitizeId(uid, 'uid');
+  const safeTargetId = sanitizeId(targetId, 'targetId');
+  const shortType = targetType === 'conversation' ? 'conv' : 'bcast';
+  return `${safeUid}__${shortType}__${safeTargetId}`;
+}
+
+export function canActorCreateGroupChat(params: {
+  actorRole: LegacyUserRole;
+  actorAssignedStoreIds?: string[];
+  actorAssignedKioskIds?: string[];
+  scopeType: 'general' | 'store' | 'kiosk';
+  scopeStoreId?: string;
+  scopeKioskId?: string;
+  kiosks?: Array<{ id: string; storeId?: string }>;
+}): boolean {
+  const role = normalizeUserRole(params.actorRole);
+  if (role === 'staff') return false;
+  if (role === 'admin' || role === 'owner') return true;
+  if (params.scopeType === 'general') {
+    return (
+      role === 'chain_manager' ||
+      role === 'store_manager' ||
+      role === 'shop_manager'
+    );
+  }
+  const resolvedKioskStoreId =
+    params.scopeKioskId && params.kiosks
+      ? params.kiosks.find((k) => k.id === params.scopeKioskId)?.storeId || ''
+      : '';
+  return canActorManageUnitScope({
+    actorRole: role,
+    actorAssignedStoreIds: params.actorAssignedStoreIds,
+    actorAssignedKioskIds: params.actorAssignedKioskIds,
+    storeId: params.scopeStoreId || resolvedKioskStoreId,
+    kioskId: params.scopeKioskId,
+    kioskStoreId: resolvedKioskStoreId,
+  });
+}
+
+export function canActorSendChatBroadcast(params: {
+  actorRole: LegacyUserRole;
+  actorAssignedStoreIds?: string[];
+  actorAssignedKioskIds?: string[];
+  actorDepartment?: string;
+  category: 'system' | 'unit';
+  targetScope: 'all' | 'chain' | 'store' | 'kiosk' | 'department';
+  targetStoreId?: string;
+  targetKioskId?: string;
+  targetDepartment?: string;
+  kiosks?: Array<{ id: string; storeId?: string }>;
+}): boolean {
+  const role = normalizeUserRole(params.actorRole);
+  if (role === 'staff') return false;
+  if (role === 'admin' || role === 'owner') return true;
+
+  const actorStores = sanitizeStoreIds(params.actorAssignedStoreIds);
+  const actorKiosks = sanitizeKioskIds(params.actorAssignedKioskIds);
+  const isUnscopedChainManager =
+    role === 'chain_manager' && actorStores.length === 0 && actorKiosks.length === 0;
+
+  if (
+    params.category === 'system' ||
+    params.targetScope === 'all' ||
+    params.targetScope === 'chain'
+  ) {
+    return isUnscopedChainManager;
+  }
+
+  if (params.targetScope === 'store') {
+    const storeId = String(params.targetStoreId || '').trim();
+    if (!storeId) return false;
+    if (role !== 'chain_manager' && role !== 'store_manager') return false;
+    return isUnscopedChainManager || actorStores.includes(storeId);
+  }
+
+  if (params.targetScope === 'kiosk') {
+    const kioskId = String(params.targetKioskId || '').trim();
+    if (!kioskId) return false;
+    const kioskStoreId =
+      params.kiosks?.find((k) => k.id === kioskId)?.storeId || params.targetStoreId || '';
+    return canActorManageUnitScope({
+      actorRole: role,
+      actorAssignedStoreIds: actorStores,
+      actorAssignedKioskIds: actorKiosks,
+      storeId: kioskStoreId,
+      kioskId,
+      kioskStoreId,
+    });
+  }
+
+  if (params.targetScope === 'department') {
+    const dept = String(params.targetDepartment || '').trim().toLowerCase();
+    if (!dept) return false;
+    if (role === 'chain_manager' || role === 'store_manager') return true;
+    if (role === 'shop_manager') {
+      const actorDept = String(params.actorDepartment || '').trim().toLowerCase();
+      return Boolean(actorDept && actorDept === dept);
+    }
+    return false;
+  }
+
+  return false;
+}
+
+export function canActorViewChatBroadcast(params: {
+  actorRole: LegacyUserRole;
+  actorUid?: string;
+  actorAssignedStoreIds?: string[];
+  actorAssignedKioskIds?: string[];
+  actorDepartment?: string;
+  kioskStoreMap?: Map<string, string>;
+  broadcast: {
+    senderUid: string;
+    targetScope: 'all' | 'chain' | 'store' | 'kiosk' | 'department';
+    targetStoreId: string;
+    targetKioskId: string;
+    targetDepartment: string;
+  };
+}): boolean {
+  const role = normalizeUserRole(params.actorRole);
+  const actorStores = sanitizeStoreIds(params.actorAssignedStoreIds);
+  const actorKiosks = sanitizeKioskIds(params.actorAssignedKioskIds);
+  if (role === 'admin' || role === 'owner') return true;
+  if (role === 'chain_manager' && actorStores.length === 0 && actorKiosks.length === 0) {
+    return true;
+  }
+  const { broadcast } = params;
+  if (params.actorUid && broadcast.senderUid === params.actorUid) return true;
+  if (broadcast.targetScope === 'all' || broadcast.targetScope === 'chain') return true;
+  if (broadcast.targetScope === 'store') {
+    return Boolean(broadcast.targetStoreId && actorStores.includes(broadcast.targetStoreId));
+  }
+  if (broadcast.targetScope === 'kiosk') {
+    if (broadcast.targetKioskId && actorKiosks.includes(broadcast.targetKioskId)) {
+      return true;
+    }
+    const resolvedStoreId =
+      broadcast.targetStoreId ||
+      (broadcast.targetKioskId ? params.kioskStoreMap?.get(broadcast.targetKioskId) || '' : '');
+    return Boolean(resolvedStoreId && actorStores.includes(resolvedStoreId));
+  }
+  if (broadcast.targetScope === 'department') {
+    const targetDept = String(broadcast.targetDepartment || '').trim().toLowerCase();
+    const actorDept = String(params.actorDepartment || '').trim().toLowerCase();
+    return Boolean(targetDept && actorDept && targetDept === actorDept);
+  }
+  return false;
+}
+
+export function broadcastScopeLabel(params: {
+  category: 'system' | 'unit';
+  targetScope: 'all' | 'chain' | 'store' | 'kiosk' | 'department';
+  targetStoreName?: string;
+  targetKioskName?: string;
+  targetDepartment?: string;
+}): string {
+  if (params.category === 'system' || params.targetScope === 'all') {
+    return 'Toàn hệ thống';
+  }
+  if (params.targetScope === 'chain') {
+    return 'Toàn chuỗi';
+  }
+  if (params.targetScope === 'store') {
+    return params.targetStoreName ? `Chi nhánh ${params.targetStoreName}` : 'Theo Chi nhánh / Cửa hàng';
+  }
+  if (params.targetScope === 'kiosk') {
+    return params.targetKioskName ? `Quán / Quầy ${params.targetKioskName}` : 'Theo Quán / Quầy';
+  }
+  return params.targetDepartment ? `Bộ phận ${params.targetDepartment}` : 'Theo Bộ phận';
+}
+
+
+

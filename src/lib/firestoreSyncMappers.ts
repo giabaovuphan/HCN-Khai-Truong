@@ -5,12 +5,14 @@ import {
   normalizeStaffCodeConfig,
   normalizeStandardWorkDaysMap,
   normalizeUnitType,
+  normalizeChatChannelMode,
   normalizeUserRole,
   resolveAllowedWorkspaces,
   resolveCanGoOpening,
   resolveCanScheduleOpenings,
   resolveDefaultWorkspace,
   resolveEffectiveUserStoreIds,
+  sanitizeChecklistItems,
   sanitizeKioskIds,
   sanitizePayrollShiftRates,
   sanitizeSafeHttpUrl,
@@ -21,14 +23,28 @@ import {
   VALID_AUDIT_ACTION_TYPES,
   VALID_AUDIT_MODULES,
   VALID_AUDIT_TARGET_TYPES,
+  VALID_CHAT_BROADCAST_CATEGORIES,
+  VALID_CHAT_BROADCAST_PRIORITIES,
+  VALID_CHAT_BROADCAST_SCOPES,
+  VALID_CHAT_CONVERSATION_KINDS,
+  VALID_CHAT_MESSAGE_TYPES,
+  VALID_CHAT_SCOPE_TYPES,
+  VALID_CHECKLIST_OUTCOME_STATUSES,
+  VALID_CHECKLIST_PHASES,
   VALID_FEEDBACK_CATEGORIES,
   VALID_FEEDBACK_PRIORITIES,
   VALID_FEEDBACK_STATUSES,
   VALID_KIOSK_SHIFT_STATUSES,
   VALID_PAYROLL_ENTRY_KINDS,
+  VALID_PAYROLL_PERIOD_STATUSES,
   VALID_PAYROLL_RECURRENCES,
+  VALID_PAYSLIP_ACK_STATUSES,
+  VALID_PAYSLIP_LINE_KINDS,
   VALID_SALARY_ADVANCE_STATUSES,
   VALID_SESSIONS,
+  VALID_SHIFT_SWAP_MODES,
+  VALID_SHIFT_SWAP_STATUSES,
+  VALID_USER_CHAT_STATE_TARGET_TYPES,
   inferAuditModuleFromAction,
 } from './firestoreValidation';
 import type {
@@ -43,22 +59,47 @@ import type {
   AuditLogEntry,
   AuditLogModule,
   AuditLogTargetType,
+  ChatBroadcast,
+  ChatBroadcastCategory,
+  ChatBroadcastPriority,
+  ChatBroadcastScope,
+  ChatConversation,
+  ChatConversationKind,
+  ChatMessage,
+  ChatMessageType,
+  ChatScopeType,
   ConfirmationStatus,
   JoinRequestItem,
   KioskAttendance,
+  KioskChecklistItemOutcomeStatus,
+  KioskChecklistPhase,
+  KioskChecklistSubmission,
+  KioskChecklistSubmissionEntry,
+  KioskChecklistTemplate,
   KioskFeedback,
   KioskFeedbackCategory,
   KioskFeedbackPriority,
   KioskFeedbackStatus,
   KioskShift,
   KioskShiftStatus,
+  KioskShiftSwapMode,
+  KioskShiftSwapRequest,
+  KioskShiftSwapStatus,
   NotificationType,
+  OfficialPayslip,
+  OfficialPayslipLineItem,
+  OfficialPayslipLineKind,
+  OfficialPayslipShiftSummary,
   OpeningEvent,
   OpeningStatus,
   PayrollAdjustmentEntry,
   PayrollEntryKind,
   PayrollEntryRecurrence,
+  PayrollPeriod,
+  PayrollPeriodStatus,
+  PayrollSalaryUnitType,
   PayrollStandardDaysConfig,
+  PayslipStaffAckStatus,
   SalaryAdvanceRequest,
   SalaryAdvanceStatus,
   StaffCodeConfig,
@@ -68,6 +109,8 @@ import type {
   StaffStatusFilter,
   TakeawayKiosk,
   TakeawayStore,
+  UserChatState,
+  UserChatStateTargetType,
   UserProfile,
   UserRole,
   WorkSession,
@@ -89,6 +132,8 @@ export interface RawStaffProfile {
   assignedStoreIds: string[];
   assignedKioskIds: string[];
   department: string;
+  bio: string;
+  avatarDataUrl: string;
   isActive: boolean;
   linkedUid: string;
   createdByUid: string;
@@ -102,6 +147,7 @@ export interface RawPrivateInfo {
   staffId: string;
   phone: string;
   email: string;
+  birthDate?: string;
   linkedUid: string;
 }
 
@@ -213,6 +259,8 @@ export function mapStaffProfileDoc(d: FirestoreDocLike): RawStaffProfile {
     }),
     assignedKioskIds: sanitizeKioskIds(data.assignedKioskIds),
     department: String(data.department || ''),
+    bio: String(data.bio || ''),
+    avatarDataUrl: String(data.avatarDataUrl || ''),
     isActive: Boolean(data.isActive),
     linkedUid: String(data.linkedUid || ''),
     createdByUid: String(data.createdByUid || ''),
@@ -952,6 +1000,371 @@ export function sortPayrollEntriesList(list: PayrollAdjustmentEntry[]): PayrollA
       b.updatedAt.localeCompare(a.updatedAt)
   );
 }
+
+export function mapKioskShiftSwapDoc(d: FirestoreDocLike): KioskShiftSwapRequest {
+  const data = d.data();
+  const rawMode = String(data.swapMode || 'give_away') as KioskShiftSwapMode;
+  const rawStatus = String(data.status || 'pending_peer') as KioskShiftSwapStatus;
+  return {
+    id: d.id,
+    swapMode: VALID_SHIFT_SWAP_MODES.includes(rawMode) ? rawMode : 'give_away',
+    workDate: String(data.workDate || ''),
+    storeId: String(data.storeId || ''),
+    kioskId: String(data.kioskId || ''),
+    sourceShiftId: String(data.sourceShiftId || ''),
+    sourceShiftName: String(data.sourceShiftName || ''),
+    sourceStartTime: String(data.sourceStartTime || ''),
+    sourceEndTime: String(data.sourceEndTime || ''),
+    targetShiftId: String(data.targetShiftId || ''),
+    targetWorkDate: String(data.targetWorkDate || ''),
+    targetKioskId: String(data.targetKioskId || ''),
+    targetShiftName: String(data.targetShiftName || ''),
+    targetStartTime: String(data.targetStartTime || ''),
+    targetEndTime: String(data.targetEndTime || ''),
+    requesterUserId: String(data.requesterUserId || ''),
+    requesterUid: String(data.requesterUid || ''),
+    requesterName: String(data.requesterName || ''),
+    targetUserId: String(data.targetUserId || ''),
+    targetUid: String(data.targetUid || ''),
+    targetName: String(data.targetName || ''),
+    reason: String(data.reason || ''),
+    status: VALID_SHIFT_SWAP_STATUSES.includes(rawStatus) ? rawStatus : 'pending_peer',
+    peerNote: String(data.peerNote || ''),
+    peerRespondedAt: nullableTsToIso(data.peerRespondedAt),
+    reviewedByUserId: String(data.reviewedByUserId || ''),
+    reviewedByUid: String(data.reviewedByUid || ''),
+    reviewedByName: String(data.reviewedByName || ''),
+    reviewedAt: nullableTsToIso(data.reviewedAt),
+    reviewNote: String(data.reviewNote || ''),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
+export function sortKioskShiftSwapsList(list: KioskShiftSwapRequest[]): KioskShiftSwapRequest[] {
+  const weight: Record<KioskShiftSwapStatus, number> = {
+    pending_peer: 0,
+    pending_manager: 1,
+    approved: 2,
+    rejected: 3,
+    cancelled: 4,
+  };
+  return [...list].sort(
+    (a, b) =>
+      weight[a.status] - weight[b.status] ||
+      b.workDate.localeCompare(a.workDate) ||
+      b.createdAt.localeCompare(a.createdAt)
+  );
+}
+
+export function mapKioskChecklistTemplateDoc(d: FirestoreDocLike): KioskChecklistTemplate {
+  const data = d.data();
+  const isGlobal = d.id === 'global' || data.scopeType === 'global';
+  return {
+    id: d.id,
+    scopeType: isGlobal ? 'global' : 'kiosk',
+    kioskId: isGlobal ? '' : String(data.kioskId || d.id),
+    useGlobalDefault: isGlobal ? false : data.useGlobalDefault !== false,
+    openingItems: sanitizeChecklistItems(data.openingItems, 'open'),
+    closingItems: sanitizeChecklistItems(data.closingItems, 'close'),
+    updatedByUserId: String(data.updatedByUserId || ''),
+    updatedByUid: String(data.updatedByUid || ''),
+    updatedByName: String(data.updatedByName || ''),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
+export function mapKioskChecklistSubmissionDoc(d: FirestoreDocLike): KioskChecklistSubmission {
+  const data = d.data();
+  const rawPhase = String(data.phase || 'opening') as KioskChecklistPhase;
+  const rawEntries = Array.isArray(data.entries) ? data.entries : [];
+  const entries: KioskChecklistSubmissionEntry[] = rawEntries
+    .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
+    .map((e) => {
+      const rawStatus = String(e.status || 'skipped') as KioskChecklistItemOutcomeStatus;
+      const rawCat = String(e.issueCategory || 'other') as KioskFeedbackCategory;
+      return {
+        itemId: String(e.itemId || ''),
+        title: String(e.title || ''),
+        required: e.required !== false,
+        status: VALID_CHECKLIST_OUTCOME_STATUSES.includes(rawStatus) ? rawStatus : 'skipped',
+        issueCategory: VALID_FEEDBACK_CATEGORIES.includes(rawCat) ? rawCat : 'other',
+        ...(typeof e.issueNote === 'string' && e.issueNote ? { issueNote: e.issueNote } : {}),
+        ...(typeof e.feedbackId === 'string' && e.feedbackId ? { feedbackId: e.feedbackId } : {}),
+      };
+    });
+
+  return {
+    id: d.id,
+    shiftId: String(data.shiftId || ''),
+    attendanceId: String(data.attendanceId || ''),
+    kioskId: String(data.kioskId || ''),
+    storeId: String(data.storeId || ''),
+    phase: VALID_CHECKLIST_PHASES.includes(rawPhase) ? rawPhase : 'opening',
+    workDate: String(data.workDate || ''),
+    userId: String(data.userId || ''),
+    userUid: String(data.userUid || ''),
+    userName: String(data.userName || ''),
+    entries,
+    totalItems: Math.max(0, Math.round(Number(data.totalItems ?? entries.length) || 0)),
+    completedCount: Math.max(0, Math.round(Number(data.completedCount ?? 0) || 0)),
+    totalRequired: Math.max(0, Math.round(Number(data.totalRequired ?? 0) || 0)),
+    completedRequiredCount: Math.max(0, Math.round(Number(data.completedRequiredCount ?? 0) || 0)),
+    issueCount: Math.max(0, Math.round(Number(data.issueCount ?? 0) || 0)),
+    submittedAt: tsToIso(data.submittedAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
+export function mapPayrollPeriodDoc(d: FirestoreDocLike): PayrollPeriod {
+  const data = d.data();
+  const rawStatus = String(data.status || 'locked') as PayrollPeriodStatus;
+  const revRaw = Number(data.revision);
+  const staffRaw = Number(data.staffCount);
+  const netRaw = Number(data.totalNetPayVnd);
+  return {
+    id: d.id,
+    periodKey: String(data.periodKey || d.id),
+    targetMonth: String(data.targetMonth || ''),
+    storeId: String(data.storeId || 'unassigned'),
+    storeName: String(data.storeName || ''),
+    status: VALID_PAYROLL_PERIOD_STATUSES.includes(rawStatus) ? rawStatus : 'locked',
+    revision: Number.isFinite(revRaw) && revRaw >= 1 ? Math.round(revRaw) : 1,
+    staffCount: Number.isFinite(staffRaw) && staffRaw >= 0 ? Math.round(staffRaw) : 0,
+    totalNetPayVnd: Number.isFinite(netRaw) ? Math.round(netRaw) : 0,
+    closingNote: String(data.closingNote || ''),
+    closedByUserId: String(data.closedByUserId || ''),
+    closedByUid: String(data.closedByUid || ''),
+    closedByName: String(data.closedByName || ''),
+    closedAt: nullableTsToIso(data.closedAt),
+    reopenReason: String(data.reopenReason || ''),
+    reopenedByUserId: String(data.reopenedByUserId || ''),
+    reopenedByUid: String(data.reopenedByUid || ''),
+    reopenedByName: String(data.reopenedByName || ''),
+    reopenedAt: nullableTsToIso(data.reopenedAt),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
+export function sortPayrollPeriodsList(list: PayrollPeriod[]): PayrollPeriod[] {
+  return [...list].sort(
+    (a, b) =>
+      b.targetMonth.localeCompare(a.targetMonth) ||
+      a.storeName.localeCompare(b.storeName, 'vi') ||
+      b.updatedAt.localeCompare(a.updatedAt)
+  );
+}
+
+export function mapOfficialPayslipDoc(d: FirestoreDocLike): OfficialPayslip {
+  const data = d.data();
+  const rawAck = String(data.staffAckStatus || 'pending') as PayslipStaffAckStatus;
+  const rawLineItems = Array.isArray(data.lineItems) ? data.lineItems : [];
+  const lineItems: OfficialPayslipLineItem[] = rawLineItems
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => {
+      const kindRaw = String(item.kind || 'allowance') as OfficialPayslipLineKind;
+      return {
+        kind: VALID_PAYSLIP_LINE_KINDS.includes(kindRaw) ? kindRaw : 'allowance',
+        title: String(item.title || ''),
+        amount: Math.max(0, Math.round(Number(item.amount ?? 0) || 0)),
+        ...(typeof item.note === 'string' && item.note ? { note: item.note } : {}),
+      };
+    });
+
+  const rawShiftSummaries = Array.isArray(data.shiftSummaries) ? data.shiftSummaries : [];
+  const shiftSummaries: OfficialPayslipShiftSummary[] = rawShiftSummaries
+    .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+    .map((s) => {
+      const unitRaw = String(s.unitType || 'per_shift') as PayrollSalaryUnitType;
+      return {
+        shiftId: String(s.shiftId || ''),
+        workDate: String(s.workDate || ''),
+        kioskId: String(s.kioskId || ''),
+        kioskName: String(s.kioskName || ''),
+        shiftName: String(s.shiftName || ''),
+        startTime: String(s.startTime || ''),
+        endTime: String(s.endTime || ''),
+        workedHours: Math.round((Number(s.workedHours ?? 0) || 0) * 100) / 100,
+        unitType: unitRaw === 'per_hour' ? 'per_hour' : 'per_shift',
+        rateAmount: Math.max(0, Math.round(Number(s.rateAmount ?? 0) || 0)),
+        payVnd: Math.max(0, Math.round(Number(s.payVnd ?? 0) || 0)),
+        hasCheckedIn: Boolean(s.hasCheckedIn),
+        hasCheckedOut: Boolean(s.hasCheckedOut),
+        ...(Boolean(s.hasTimeAnomaly) ? { hasTimeAnomaly: true } : {}),
+      };
+    });
+
+  return {
+    id: d.id,
+    payslipKey: String(data.payslipKey || d.id),
+    periodKey: String(data.periodKey || ''),
+    targetMonth: String(data.targetMonth || ''),
+    storeId: String(data.storeId || 'unassigned'),
+    storeName: String(data.storeName || ''),
+    userId: String(data.userId || ''),
+    userUid: String(data.userUid || ''),
+    userName: String(data.userName || ''),
+    userCode: String(data.userCode || ''),
+    role: normalizeUserRole(data.role),
+    revision: Math.max(1, Math.round(Number(data.revision ?? 1) || 1)),
+    periodStatus: data.periodStatus === 'superseded' ? 'superseded' : 'locked',
+    standardDays: Math.max(1, Math.round(Number(data.standardDays ?? 26) || 26)),
+    scheduledShiftCount: Math.max(0, Math.round(Number(data.scheduledShiftCount ?? 0) || 0)),
+    workedShiftCount: Math.max(0, Math.round(Number(data.workedShiftCount ?? 0) || 0)),
+    plannedHoursTotal: Math.round((Number(data.plannedHoursTotal ?? 0) || 0) * 100) / 100,
+    workedHoursTotal: Math.round((Number(data.workedHoursTotal ?? 0) || 0) * 100) / 100,
+    workedShiftPayVnd: Math.max(0, Math.round(Number(data.workedShiftPayVnd ?? 0) || 0)),
+    allowancesVnd: Math.max(0, Math.round(Number(data.allowancesVnd ?? 0) || 0)),
+    bonusesVnd: Math.max(0, Math.round(Number(data.bonusesVnd ?? 0) || 0)),
+    deductionsVnd: Math.max(0, Math.round(Number(data.deductionsVnd ?? 0) || 0)),
+    advancesVnd: Math.max(0, Math.round(Number(data.advancesVnd ?? 0) || 0)),
+    netPayVnd: Math.round(Number(data.netPayVnd ?? 0) || 0),
+    lineItems,
+    shiftSummaries,
+    staffAckStatus: VALID_PAYSLIP_ACK_STATUSES.includes(rawAck) ? rawAck : 'pending',
+    staffAckNote: String(data.staffAckNote || ''),
+    staffAckAt: nullableTsToIso(data.staffAckAt),
+    managerResolutionNote: String(data.managerResolutionNote || ''),
+    resolvedByUserId: String(data.resolvedByUserId || ''),
+    resolvedByUid: String(data.resolvedByUid || ''),
+    resolvedByName: String(data.resolvedByName || ''),
+    resolvedAt: nullableTsToIso(data.resolvedAt),
+    closedByUserId: String(data.closedByUserId || ''),
+    closedByName: String(data.closedByName || ''),
+    closedAt: tsToIso(data.closedAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
+export function sortOfficialPayslipsList(list: OfficialPayslip[]): OfficialPayslip[] {
+  const ackWeight: Record<PayslipStaffAckStatus, number> = {
+    disputed: 0,
+    pending: 1,
+    confirmed: 2,
+  };
+  return [...list].sort(
+    (a, b) =>
+      b.targetMonth.localeCompare(a.targetMonth) ||
+      ackWeight[a.staffAckStatus] - ackWeight[b.staffAckStatus] ||
+      b.netPayVnd - a.netPayVnd ||
+      a.userName.localeCompare(b.userName, 'vi')
+  );
+}
+
+export function mapChatConversationDoc(d: FirestoreDocLike): ChatConversation {
+  const data = d.data();
+  const rawKind = String(data.kind || 'direct') as ChatConversationKind;
+  const rawScope = String(data.scopeType || 'general') as ChatScopeType;
+  const rawMsgType = String(data.lastMessageType || 'text') as ChatMessageType;
+  return {
+    id: d.id,
+    kind: VALID_CHAT_CONVERSATION_KINDS.includes(rawKind) ? rawKind : 'direct',
+    channelMode: normalizeChatChannelMode(data.channelMode),
+    avatarDataUrl: String(data.avatarDataUrl || ''),
+    directPairKey: String(data.directPairKey || ''),
+    title: String(data.title || ''),
+    scopeType: VALID_CHAT_SCOPE_TYPES.includes(rawScope) ? rawScope : 'general',
+    scopeStoreId: String(data.scopeStoreId || ''),
+    scopeKioskId: String(data.scopeKioskId || ''),
+    memberIds: Array.isArray(data.memberIds) ? data.memberIds.map((x) => String(x || '')).filter(Boolean) : [],
+    memberUids: Array.isArray(data.memberUids) ? data.memberUids.map((x) => String(x || '')).filter(Boolean) : [],
+    adminUserIds: Array.isArray(data.adminUserIds) ? data.adminUserIds.map((x) => String(x || '')).filter(Boolean) : [],
+    adminUids: Array.isArray(data.adminUids) ? data.adminUids.map((x) => String(x || '')).filter(Boolean) : [],
+    createdByUserId: String(data.createdByUserId || ''),
+    createdByUid: String(data.createdByUid || ''),
+    lastMessageId: String(data.lastMessageId || ''),
+    lastMessageType: VALID_CHAT_MESSAGE_TYPES.includes(rawMsgType) ? rawMsgType : 'text',
+    lastMessagePreview: String(data.lastMessagePreview || ''),
+    lastSenderUserId: String(data.lastSenderUserId || ''),
+    lastSenderName: String(data.lastSenderName || ''),
+    lastMessageAt: nullableTsToIso(data.lastMessageAt),
+    pinnedMessageId: String(data.pinnedMessageId || ''),
+    pinnedMessagePreview: String(data.pinnedMessagePreview || ''),
+    pinnedSenderName: String(data.pinnedSenderName || ''),
+    pinnedAt: nullableTsToIso(data.pinnedAt),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
+export function mapChatMessageDoc(d: FirestoreDocLike, fallbackConversationId = ''): ChatMessage {
+  const data = d.data();
+  const rawType = String(data.messageType || 'text') as ChatMessageType;
+  return {
+    id: d.id,
+    conversationId: String(data.conversationId || fallbackConversationId || ''),
+    senderUserId: String(data.senderUserId || ''),
+    senderUid: String(data.senderUid || ''),
+    senderName: String(data.senderName || ''),
+    senderRole: normalizeUserRole(data.senderRole),
+    messageType: VALID_CHAT_MESSAGE_TYPES.includes(rawType) ? rawType : 'text',
+    body: String(data.body || ''),
+    imageDataUrl: String(data.imageDataUrl || ''),
+    replyToMessageId: String(data.replyToMessageId || ''),
+    replyToSenderName: String(data.replyToSenderName || ''),
+    replyToPreview: String(data.replyToPreview || ''),
+    isPinned: Boolean(data.isPinned),
+    pinnedByUserId: String(data.pinnedByUserId || ''),
+    pinnedByName: String(data.pinnedByName || ''),
+    pinnedAt: nullableTsToIso(data.pinnedAt),
+    isDeleted: Boolean(data.isDeleted),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
+export function mapChatBroadcastDoc(d: FirestoreDocLike): ChatBroadcast {
+  const data = d.data();
+  const rawCategory = String(data.category || 'unit') as ChatBroadcastCategory;
+  const rawScope = String(data.targetScope || 'all') as ChatBroadcastScope;
+  const rawPriority = String(data.priority || 'normal') as ChatBroadcastPriority;
+  return {
+    id: d.id,
+    category: VALID_CHAT_BROADCAST_CATEGORIES.includes(rawCategory) ? rawCategory : 'unit',
+    targetScope: VALID_CHAT_BROADCAST_SCOPES.includes(rawScope) ? rawScope : 'all',
+    targetStoreId: String(data.targetStoreId || ''),
+    targetStoreName: String(data.targetStoreName || ''),
+    targetKioskId: String(data.targetKioskId || ''),
+    targetKioskName: String(data.targetKioskName || ''),
+    targetDepartment: String(data.targetDepartment || ''),
+    priority: VALID_CHAT_BROADCAST_PRIORITIES.includes(rawPriority) ? rawPriority : 'normal',
+    title: String(data.title || ''),
+    body: String(data.body || ''),
+    imageDataUrl: String(data.imageDataUrl || ''),
+    isPinned: Boolean(data.isPinned),
+    senderUserId: String(data.senderUserId || ''),
+    senderUid: String(data.senderUid || ''),
+    senderName: String(data.senderName || ''),
+    senderRole: normalizeUserRole(data.senderRole),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
+export function mapUserChatStateDoc(d: FirestoreDocLike): UserChatState {
+  const data = d.data();
+  const rawTargetType = String(data.targetType || 'conversation') as UserChatStateTargetType;
+  return {
+    id: d.id,
+    uid: String(data.uid || ''),
+    userId: String(data.userId || ''),
+    targetType: VALID_USER_CHAT_STATE_TARGET_TYPES.includes(rawTargetType)
+      ? rawTargetType
+      : 'conversation',
+    targetId: String(data.targetId || ''),
+    lastReadAt: nullableTsToIso(data.lastReadAt),
+    isMuted: Boolean(data.isMuted),
+    acknowledgedIds: Array.isArray(data.acknowledgedIds)
+      ? data.acknowledgedIds.map((x) => String(x || '')).filter(Boolean)
+      : [],
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
+
+
 
 
 

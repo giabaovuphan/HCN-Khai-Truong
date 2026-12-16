@@ -1,39 +1,22 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  BadgePercent,
-  Bell,
-  Building2,
-  Calculator,
-  CalendarClock,
-  CalendarOff,
-  CalendarRange,
   ChevronRight,
-  ClipboardCheck,
-  ClipboardPlus,
-  ClockAlert,
-  Database,
-  HelpCircle,
-  History,
   Home,
   LayoutGrid,
   LayoutList,
-  Map as MapIcon,
-  MessageSquare,
-  PlusCircle,
   Search,
-  Store,
-  Users,
-  Wallet,
   X,
+  type LucideIcon,
 } from 'lucide-react';
+import { TASK_VISUALS, type TaskActionId } from '../shared/taskVisuals';
 import { ClearableInput } from './ClearableFields';
 import type { ConfigSectionId } from './ConfigWorkspaceView';
 
 export interface TaskDirectoryActionItem {
-  id: string;
+  id: TaskActionId;
   label: string;
   subtitle: string;
-  icon: typeof CalendarRange;
+  icon: LucideIcon;
   toneClass: string;
   badge?: number;
   onSelect: () => void;
@@ -56,15 +39,30 @@ interface TasksDirectoryViewProps {
   canApproveSalaryAdvances: boolean;
   canManagePayrollConfig?: boolean;
   attendancePendingCount: number;
+  shiftSwapPendingCount?: number;
   salaryPendingCount: number;
+  feedbackPendingCount?: number;
+  unconfirmedPayslipCount?: number;
+  disputedPayslipCount?: number;
   unreadNotificationsCount: number;
   joinRequestsCount: number;
   upcoming24hPendingCount?: number;
-  onOpenTakeawayAttendance: (mode?: 'default' | 'supplemental_scheduled' | 'supplemental_unscheduled') => void;
-  onOpenTakeawaySalary: () => void;
+  checklistAlertCount?: number;
+  onOpenUnifiedSchedule?: () => void;
+  onOpenChecklistAudit?: () => void;
+  onOpenTakeawayAttendance: (
+    mode?:
+      | 'default'
+      | 'adjustment_queue'
+      | 'supplemental_scheduled'
+      | 'supplemental_unscheduled'
+      | 'monthly_punctuality'
+      | 'shift_swap'
+  ) => void;
+  onOpenTakeawaySalary: (mode?: 'default' | 'pending_queue' | 'create') => void;
   onOpenTakeawayKiosks: () => void;
   onOpenTakeawayMap: () => void;
-  onOpenTakeawayFeedback: () => void;
+  onOpenTakeawayFeedback: (mode?: 'default' | 'unresolved') => void;
   onOpenOpeningSchedule: () => void;
   onOpenOpeningMap: () => void;
   onOpenCreateOpening?: () => void;
@@ -73,13 +71,32 @@ interface TasksDirectoryViewProps {
   onOpenNotifications: () => void;
   onOpenConfig: (section?: ConfigSectionId) => void;
   onOpenPayrollConfig?: () => void;
-  onOpenPayrollEstimate?: () => void;
-  onOpenMySalary?: () => void;
+  onOpenPayrollEstimate?: (options?: { ackFilter?: 'all' | 'disputed' }) => void;
+  onOpenMySalary?: (options?: { focusOfficial?: boolean }) => void;
   onOpenUserGuide: () => void;
   onBackHome: () => void;
 }
 
 const TASKS_LAYOUT_KEY = 'hcn_tasks_layout_v1';
+
+function buildTaskItem(
+  id: TaskActionId,
+  label: string,
+  subtitle: string,
+  onSelect: () => void,
+  badge?: number
+): TaskDirectoryActionItem {
+  const visual = TASK_VISUALS[id];
+  return {
+    id,
+    label,
+    subtitle,
+    icon: visual.icon,
+    toneClass: visual.toneClass,
+    badge,
+    onSelect,
+  };
+}
 
 export const TasksDirectoryView: React.FC<TasksDirectoryViewProps> = ({
   canAccessOpening,
@@ -92,10 +109,17 @@ export const TasksDirectoryView: React.FC<TasksDirectoryViewProps> = ({
   canApproveSalaryAdvances,
   canManagePayrollConfig = false,
   attendancePendingCount,
+  shiftSwapPendingCount = 0,
   salaryPendingCount,
+  feedbackPendingCount = 0,
+  unconfirmedPayslipCount = 0,
+  disputedPayslipCount = 0,
   unreadNotificationsCount,
   joinRequestsCount,
   upcoming24hPendingCount = 0,
+  checklistAlertCount = 0,
+  onOpenUnifiedSchedule,
+  onOpenChecklistAudit,
   onOpenTakeawayAttendance,
   onOpenTakeawaySalary,
   onOpenTakeawayKiosks,
@@ -138,53 +162,49 @@ export const TasksDirectoryView: React.FC<TasksDirectoryViewProps> = ({
 
     if (canAccessOpening) {
       const openingItems: TaskDirectoryActionItem[] = [
-        {
-          id: 'op_schedule',
-          label: 'Lịch Khai Trương',
-          subtitle: 'Điều phối lịch chạy khai trương',
-          icon: CalendarRange,
-          toneClass: 'bg-orange-50 dark:bg-orange-500/15 text-[#c2410c] dark:text-orange-400',
-          onSelect: onOpenOpeningSchedule,
-        },
-        {
-          id: 'op_map',
-          label: 'Bản đồ Khai Trương',
-          subtitle: 'Tọa độ các điểm khai trương',
-          icon: MapIcon,
-          toneClass: 'bg-teal-50 dark:bg-teal-500/15 text-teal-700 dark:text-teal-400',
-          onSelect: onOpenOpeningMap,
-        },
+        buildTaskItem(
+          'op_schedule',
+          'Lịch Khai Trương',
+          'Điều phối lịch chạy khai trương',
+          onOpenOpeningSchedule
+        ),
+        buildTaskItem(
+          'op_map',
+          'Bản đồ Khai Trương',
+          'Tọa độ các điểm khai trương',
+          onOpenOpeningMap
+        ),
       ];
       if (canScheduleOpenings && onOpenCreateOpening) {
-        openingItems.push({
-          id: 'op_create',
-          label: 'Tạo lịch khai trương',
-          subtitle: 'Thêm sự kiện và phân công nhân sự chạy khai trương',
-          icon: PlusCircle,
-          toneClass: 'bg-orange-50 dark:bg-orange-500/15 text-[#c2410c] dark:text-orange-400',
-          onSelect: onOpenCreateOpening,
-        });
+        openingItems.push(
+          buildTaskItem(
+            'op_create',
+            'Tạo lịch khai trương',
+            'Thêm sự kiện và phân công nhân sự chạy khai trương',
+            onOpenCreateOpening
+          )
+        );
       }
       if (onOpenDayOff) {
-        openingItems.push({
-          id: 'op_day_off',
-          label: 'Báo lịch off',
-          subtitle: 'Đăng ký ngày nghỉ cá nhân hoặc theo dõi lịch nghỉ',
-          icon: CalendarOff,
-          toneClass: 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-400',
-          onSelect: onOpenDayOff,
-        });
+        openingItems.push(
+          buildTaskItem(
+            'op_day_off',
+            'Báo lịch off',
+            'Đăng ký ngày nghỉ cá nhân hoặc theo dõi lịch nghỉ',
+            onOpenDayOff
+          )
+        );
       }
       if (canScheduleOpenings && onOpenRemind24h) {
-        openingItems.push({
-          id: 'op_remind_24h',
-          label: 'Nhắc xác nhận 24h',
-          subtitle: 'Gửi nhắc nhanh nhân sự chưa xác nhận lịch sắp tới',
-          icon: ClockAlert,
-          toneClass: 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-400',
-          badge: upcoming24hPendingCount > 0 ? upcoming24hPendingCount : undefined,
-          onSelect: onOpenRemind24h,
-        });
+        openingItems.push(
+          buildTaskItem(
+            'op_remind_24h',
+            'Nhắc xác nhận 24h',
+            'Gửi nhắc nhanh nhân sự chưa xác nhận lịch sắp tới',
+            onOpenRemind24h,
+            upcoming24hPendingCount > 0 ? upcoming24hPendingCount : undefined
+          )
+        );
       }
       result.push({
         id: 'opening',
@@ -193,47 +213,61 @@ export const TasksDirectoryView: React.FC<TasksDirectoryViewProps> = ({
       });
     }
 
-    if (canAccessTakeaway) {
-      const scheduleItems: TaskDirectoryActionItem[] = [
-        {
-          id: 'tk_checkin',
-          label: 'Chấm công GPS',
-          subtitle: 'Check-in / Check-out ca Quầy Takeaway',
-          icon: ClipboardCheck,
-          toneClass: 'bg-orange-50 dark:bg-orange-500/15 text-[#c2410c] dark:text-orange-400',
-          badge: attendancePendingCount > 0 ? attendancePendingCount : undefined,
-          onSelect: () => onOpenTakeawayAttendance('default'),
-        },
-        {
-          id: 'tk_adjust_req',
-          label: 'Đề xuất bổ sung công',
-          subtitle: 'Quên chấm công hoặc ca làm phát sinh',
-          icon: ClipboardPlus,
-          toneClass: 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-400',
-          onSelect: () => onOpenTakeawayAttendance('supplemental_scheduled'),
-        },
-        {
-          id: 'tk_kiosks',
-          label: 'Quầy & Phân ca',
-          subtitle: 'Lịch trực quầy và điểm bán Takeaway',
-          icon: Store,
-          toneClass: 'bg-stone-100 dark:bg-zinc-700/60 text-stone-700 dark:text-zinc-200',
-          onSelect: onOpenTakeawayKiosks,
-        },
-        {
-          id: 'tk_map',
-          label: 'Bản đồ Quầy',
-          subtitle: 'Vị trí GPS & bán kính các quầy',
-          icon: MapIcon,
-          toneClass: 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-400',
-          onSelect: onOpenTakeawayMap,
-        },
-      ];
-      result.push({
-        id: 'schedule',
-        title: 'Chấm công & Lịch làm việc',
-        items: scheduleItems,
-      });
+    if (canAccessOpening || canAccessTakeaway) {
+      const scheduleItems: TaskDirectoryActionItem[] = [];
+      if (onOpenUnifiedSchedule) {
+        scheduleItems.push(
+          buildTaskItem(
+            'unified_schedule',
+            'Lịch tổng hợp',
+            'Gộp Khai Trương, ca Quầy Takeaway & Lịch OFF',
+            onOpenUnifiedSchedule
+          )
+        );
+      }
+      if (canAccessTakeaway) {
+        scheduleItems.push(
+          buildTaskItem(
+            'tk_checkin',
+            'Chấm công GPS',
+            'Check-in / Check-out ca Quầy Takeaway',
+            () => onOpenTakeawayAttendance('default'),
+            attendancePendingCount > 0 ? attendancePendingCount : undefined
+          ),
+          buildTaskItem(
+            'tk_adjust_req',
+            'Đề xuất bổ sung công',
+            'Quên chấm công hoặc ca làm phát sinh',
+            () => onOpenTakeawayAttendance('supplemental_scheduled')
+          ),
+          buildTaskItem(
+            'tk_shift_swap',
+            'Đổi / Nhường ca',
+            'Nhường ca hoặc đổi ca 2 chiều cùng quầy/cửa hàng',
+            () => onOpenTakeawayAttendance('shift_swap'),
+            shiftSwapPendingCount > 0 ? shiftSwapPendingCount : undefined
+          ),
+          buildTaskItem(
+            'tk_kiosks',
+            'Quầy & Phân ca',
+            'Lịch trực quầy và điểm bán Takeaway',
+            onOpenTakeawayKiosks
+          ),
+          buildTaskItem(
+            'tk_map',
+            'Bản đồ Quầy',
+            'Vị trí GPS & bán kính các quầy',
+            onOpenTakeawayMap
+          )
+        );
+      }
+      if (scheduleItems.length > 0) {
+        result.push({
+          id: 'schedule',
+          title: 'Chấm công & Lịch làm việc',
+          items: scheduleItems,
+        });
+      }
     }
 
     if (
@@ -243,67 +277,76 @@ export const TasksDirectoryView: React.FC<TasksDirectoryViewProps> = ({
     ) {
       const financeItems: TaskDirectoryActionItem[] = [];
       if (onOpenMySalary) {
-        financeItems.push({
-          id: 'my_salary',
-          label: 'Lương của tôi',
-          subtitle: 'Mức lương ca, ngày công chuẩn, phụ cấp & thưởng cá nhân',
-          icon: Wallet,
-          toneClass: 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400',
-          onSelect: onOpenMySalary,
-        });
+        financeItems.push(
+          buildTaskItem(
+            'my_salary',
+            'Lương của tôi',
+            unconfirmedPayslipCount > 0
+              ? `${unconfirmedPayslipCount} phiếu lương chính thức chờ xác nhận`
+              : 'Mức lương ca, ngày công chuẩn, phụ cấp & thưởng cá nhân',
+            () => onOpenMySalary({ focusOfficial: unconfirmedPayslipCount > 0 }),
+            unconfirmedPayslipCount > 0 ? unconfirmedPayslipCount : undefined
+          )
+        );
       }
       if (canManagePayrollConfig && onOpenPayrollEstimate) {
-        financeItems.push({
-          id: 'payroll_estimate',
-          label: 'Bảng tính lương dự kiến',
-          subtitle: 'Tổng hợp lương ca, phụ cấp, thưởng, khấu trừ & dự kiến tháng',
-          icon: Calculator,
-          toneClass: 'bg-orange-50 dark:bg-orange-500/15 text-[#c2410c] dark:text-orange-400',
-          onSelect: onOpenPayrollEstimate,
-        });
+        financeItems.push(
+          buildTaskItem(
+            'payroll_estimate',
+            'Bảng tính lương dự kiến',
+            disputedPayslipCount > 0
+              ? `${disputedPayslipCount} phiếu lương đang báo sai sót cần xử lý`
+              : 'Tổng hợp lương ca, phụ cấp, thưởng, khấu trừ & dự kiến tháng',
+            () =>
+              onOpenPayrollEstimate({
+                ackFilter: disputedPayslipCount > 0 ? 'disputed' : 'all',
+              }),
+            disputedPayslipCount > 0 ? disputedPayslipCount : undefined
+          )
+        );
       }
       if (canAccessTakeaway) {
-        financeItems.push({
-          id: 'tk_salary',
-          label: 'Đề xuất ứng lương',
-          subtitle: 'Gửi yêu cầu ứng lương & theo dõi giải ngân',
-          icon: Wallet,
-          toneClass: 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400',
-          badge: salaryPendingCount > 0 ? salaryPendingCount : undefined,
-          onSelect: onOpenTakeawaySalary,
-        });
+        financeItems.push(
+          buildTaskItem(
+            'tk_salary',
+            'Đề xuất ứng lương',
+            'Gửi yêu cầu ứng lương & theo dõi giải ngân',
+            () => onOpenTakeawaySalary('default'),
+            salaryPendingCount > 0 ? salaryPendingCount : undefined
+          )
+        );
         if (canApproveAdjustments) {
-          financeItems.push({
-            id: 'mgr_adj_queue',
-            label: 'Duyệt bổ sung công',
-            subtitle: 'Xem xét các ca quên chấm công / phát sinh',
-            icon: CalendarClock,
-            toneClass: 'bg-orange-50 dark:bg-orange-500/15 text-[#c2410c] dark:text-orange-400',
-            badge: attendancePendingCount > 0 ? attendancePendingCount : undefined,
-            onSelect: () => onOpenTakeawayAttendance('default'),
-          });
+          financeItems.push(
+            buildTaskItem(
+              'mgr_adj_queue',
+              'Duyệt bổ sung công',
+              'Xem xét các ca quên chấm công / phát sinh',
+              () => onOpenTakeawayAttendance('adjustment_queue'),
+              attendancePendingCount > 0 ? attendancePendingCount : undefined
+            )
+          );
         }
         if (canApproveSalaryAdvances) {
-          financeItems.push({
-            id: 'mgr_sal_queue',
-            label: 'Duyệt ứng lương',
-            subtitle: 'Phê duyệt Cấp 1 (QL) & Chốt duyệt Cấp 2',
-            icon: Wallet,
-            toneClass: 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-400',
-            badge: salaryPendingCount > 0 ? salaryPendingCount : undefined,
-            onSelect: onOpenTakeawaySalary,
-          });
+          financeItems.push(
+            buildTaskItem(
+              'mgr_sal_queue',
+              'Duyệt ứng lương',
+              'Phê duyệt Cấp 1 (QL) & Chốt duyệt Cấp 2',
+              () => onOpenTakeawaySalary('pending_queue'),
+              salaryPendingCount > 0 ? salaryPendingCount : undefined
+            )
+          );
         }
       }
       if (canManagePayrollConfig && onOpenPayrollConfig) {
-        financeItems.push({
-          id: 'payroll_config',
-          label: 'Cấu hình lương',
-          subtitle: 'Ngày công chuẩn, lương 3 ca, phụ cấp, thưởng & khấu trừ',
-          icon: BadgePercent,
-          toneClass: 'bg-orange-50 dark:bg-orange-500/15 text-[#c2410c] dark:text-orange-400',
-          onSelect: onOpenPayrollConfig,
-        });
+        financeItems.push(
+          buildTaskItem(
+            'payroll_config',
+            'Cấu hình lương',
+            'Ngày công chuẩn, lương 3 ca, phụ cấp, thưởng & khấu trừ',
+            onOpenPayrollConfig
+          )
+        );
       }
       if (financeItems.length > 0) {
         result.push({
@@ -315,33 +358,49 @@ export const TasksDirectoryView: React.FC<TasksDirectoryViewProps> = ({
     }
 
     const commsItems: TaskDirectoryActionItem[] = [];
-    if (canAccessTakeaway) {
-      commsItems.push({
-        id: 'tk_feedback',
-        label: 'Phản hồi điểm bán',
-        subtitle: 'Báo sự cố thiết bị, vật tư tại quầy',
-        icon: MessageSquare,
-        toneClass: 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-400',
-        onSelect: onOpenTakeawayFeedback,
-      });
+    if (canAccessTakeaway && onOpenChecklistAudit) {
+      commsItems.push(
+        buildTaskItem(
+          'tk_checklists',
+          'Giám sát Checklist',
+          checklistAlertCount > 0
+            ? `${checklistAlertCount} ca thiếu checklist hoặc có báo sự cố`
+            : 'Theo dõi checklist mở/đóng quầy theo ngày & sự cố',
+          onOpenChecklistAudit,
+          checklistAlertCount > 0 ? checklistAlertCount : undefined
+        )
+      );
     }
-    commsItems.push({
-      id: 'notifications',
-      label: 'Thông báo & Xác nhận',
-      subtitle: 'Tin nội bộ, nhắc ca và cảnh báo đẩy',
-      icon: Bell,
-      toneClass: 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-400',
-      badge: unreadNotificationsCount > 0 ? unreadNotificationsCount : undefined,
-      onSelect: onOpenNotifications,
-    });
-    commsItems.push({
-      id: 'help_guide',
-      label: 'Cẩm nang sử dụng',
-      subtitle: 'Hướng dẫn thao tác theo từng vai trò',
-      icon: HelpCircle,
-      toneClass: 'bg-orange-50 dark:bg-orange-500/15 text-[#c2410c] dark:text-orange-400',
-      onSelect: onOpenUserGuide,
-    });
+    if (canAccessTakeaway) {
+      commsItems.push(
+        buildTaskItem(
+          'tk_feedback',
+          'Phản hồi điểm bán',
+          feedbackPendingCount > 0
+            ? `${feedbackPendingCount} sự cố điểm bán đang chờ xử lý`
+            : 'Báo sự cố thiết bị, vật tư tại quầy',
+          () => onOpenTakeawayFeedback(feedbackPendingCount > 0 ? 'unresolved' : 'default'),
+          feedbackPendingCount > 0 ? feedbackPendingCount : undefined
+        )
+      );
+    }
+    commsItems.push(
+      buildTaskItem(
+        'notifications',
+        'Tin nhắn & Thông báo',
+        'Tin nhắn cá nhân, nhóm, kênh thông báo & vận hành',
+        onOpenNotifications,
+        unreadNotificationsCount > 0 ? unreadNotificationsCount : undefined
+      )
+    );
+    commsItems.push(
+      buildTaskItem(
+        'help_guide',
+        'Cẩm nang sử dụng',
+        'Hướng dẫn thao tác theo từng vai trò',
+        onOpenUserGuide
+      )
+    );
     result.push({
       id: 'comms',
       title: 'Vận hành & Truyền thông',
@@ -350,43 +409,41 @@ export const TasksDirectoryView: React.FC<TasksDirectoryViewProps> = ({
 
     if (canAccessConfigTab) {
       const adminItems: TaskDirectoryActionItem[] = [
-        {
-          id: 'cfg_users',
-          label: 'Nhân sự & Mã NV',
-          subtitle: 'Quản lý nhân sự, phân quyền & mã tự tăng',
-          icon: Users,
-          toneClass: 'bg-zinc-100 dark:bg-zinc-700/60 text-zinc-800 dark:text-zinc-200',
-          onSelect: () => onOpenConfig('users'),
-        },
+        buildTaskItem(
+          'cfg_users',
+          'Nhân sự & Mã NV',
+          'Quản lý nhân sự, phân quyền & mã tự tăng',
+          () => onOpenConfig('users')
+        ),
       ];
       if (canConfigureUnits) {
-        adminItems.push({
-          id: 'cfg_units',
-          label: 'Cửa hàng & Đơn vị',
-          subtitle: 'Thiết lập danh mục chi nhánh / kho',
-          icon: Building2,
-          toneClass: 'bg-stone-100 dark:bg-zinc-700/60 text-stone-700 dark:text-zinc-200',
-          onSelect: () => onOpenConfig('units'),
-        });
+        adminItems.push(
+          buildTaskItem(
+            'cfg_units',
+            'Cửa hàng & Đơn vị',
+            'Thiết lập danh mục chi nhánh / kho',
+            () => onOpenConfig('units')
+          )
+        );
       }
-      adminItems.push({
-        id: 'cfg_approvals',
-        label: 'Duyệt Google & Nhật ký',
-        subtitle: 'Duyệt liên kết Google và tra cứu nhật ký hệ thống',
-        icon: History,
-        toneClass: 'bg-zinc-100 dark:bg-zinc-700/60 text-zinc-700 dark:text-zinc-200',
-        badge: joinRequestsCount > 0 ? joinRequestsCount : undefined,
-        onSelect: () => onOpenConfig('approvals'),
-      });
+      adminItems.push(
+        buildTaskItem(
+          'cfg_approvals',
+          'Duyệt Google & Nhật ký',
+          'Duyệt liên kết Google và tra cứu nhật ký hệ thống',
+          () => onOpenConfig('approvals'),
+          joinRequestsCount > 0 ? joinRequestsCount : undefined
+        )
+      );
       if (canAccessSystemConfig) {
-        adminItems.push({
-          id: 'cfg_system',
-          label: 'Hệ thống & Sao lưu',
-          subtitle: 'Đồng bộ quyền truy cập và sao lưu JSON',
-          icon: Database,
-          toneClass: 'bg-orange-50 dark:bg-orange-500/15 text-[#c2410c] dark:text-orange-400',
-          onSelect: () => onOpenConfig('system'),
-        });
+        adminItems.push(
+          buildTaskItem(
+            'cfg_system',
+            'Hệ thống & Sao lưu',
+            'Đồng bộ quyền truy cập và sao lưu JSON',
+            () => onOpenConfig('system')
+          )
+        );
       }
       result.push({
         id: 'admin',
@@ -407,10 +464,17 @@ export const TasksDirectoryView: React.FC<TasksDirectoryViewProps> = ({
     canApproveSalaryAdvances,
     canManagePayrollConfig,
     attendancePendingCount,
+    shiftSwapPendingCount,
     salaryPendingCount,
+    feedbackPendingCount,
+    unconfirmedPayslipCount,
+    disputedPayslipCount,
     unreadNotificationsCount,
     joinRequestsCount,
     upcoming24hPendingCount,
+    checklistAlertCount,
+    onOpenUnifiedSchedule,
+    onOpenChecklistAudit,
     onOpenTakeawayAttendance,
     onOpenTakeawaySalary,
     onOpenTakeawayKiosks,
@@ -576,10 +640,10 @@ export const TasksDirectoryView: React.FC<TasksDirectoryViewProps> = ({
                         type="button"
                         data-tour={`task-item-${item.id}`}
                         onClick={item.onSelect}
-                        className="relative p-2.5 rounded-2xl hover:bg-[#f6f1e8] dark:hover:bg-zinc-800/70 transition-colors flex flex-col items-center text-center gap-2 cursor-pointer touch-manipulation min-h-[96px]"
+                        className="group relative p-2.5 rounded-2xl hover:bg-[#f6f1e8] dark:hover:bg-zinc-800/70 transition-colors flex flex-col items-center text-center gap-2 cursor-pointer touch-manipulation min-h-[96px]"
                       >
                         <div
-                          className={`relative w-12 h-12 rounded-2xl flex items-center justify-center ${item.toneClass}`}
+                          className={`relative w-12 h-12 rounded-2xl flex items-center justify-center transition-transform duration-150 group-hover:scale-[1.03] ${item.toneClass}`}
                         >
                           <Icon className="w-5 h-5" />
                           {item.badge !== undefined && item.badge > 0 && (

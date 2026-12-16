@@ -1,7 +1,13 @@
 import type {
+  Assignment,
   KioskAttendance,
   KioskShift,
+  OfficialPayslipLineItem,
+  OfficialPayslipShiftSummary,
+  OpeningAttendance,
+  OpeningEvent,
   PayrollAdjustmentEntry,
+  PayrollPeriod,
   PayrollSalaryUnitType,
   PayrollShiftRateSlot,
   PayrollStandardDaysConfig,
@@ -13,12 +19,17 @@ import type {
   UserRole,
 } from '../shared/types';
 import {
+  buildOfficialPayslipKey,
+  buildPayrollPeriodKey,
   canActorViewStaffPayroll,
   computeDefaultStandardWorkDaysForMonth,
   doesPayrollEntryApplyToMonth,
+  getOpeningSessionTimes,
+  normalizePayrollPeriodStoreId,
   resolveEffectiveUserStoreIds,
   sanitizePayrollShiftRates,
 } from '../lib/firestoreValidation';
+import { sessionLabel } from './scheduleUtils';
 import { parseTimeToMinutes, timeMinutesOnDateMs } from './takeawayUtils';
 
 export interface ShiftPayResolution {
@@ -33,6 +44,7 @@ export interface ShiftPayResolution {
   workedHours: number;
   hasCheckedIn: boolean;
   hasCheckedOut: boolean;
+  hasTimeAnomaly?: boolean;
   unitType: PayrollSalaryUnitType;
   rateAmount: number;
   matchedSlotName: string;
@@ -78,6 +90,9 @@ export interface EstimatedPayrollRow {
   activeBonuses: PayrollAdjustmentEntry[];
   activeDeductions: PayrollAdjustmentEntry[];
   approvedAdvances: SalaryAdvanceRequest[];
+  anomalyShiftCount?: number;
+  isCrossStoreCover?: boolean;
+  isMultiStoreSharedAdjustments?: boolean;
 }
 
 export interface EstimatedPayrollSummary {
@@ -244,6 +259,7 @@ export function calculateShiftEstimatedPay(params: {
 
   let workedHours = 0;
   let accruedToNowPayVnd = 0;
+  let hasTimeAnomaly = false;
 
   if (hasCheckedIn && attendance?.checkInAt) {
     const startMs = timeMinutesOnDateMs(shift.workDate, shift.startTime);
@@ -257,14 +273,17 @@ export function calculateShiftEstimatedPay(params: {
       const checkOutMs = new Date(attendance.checkOutAt).getTime();
       if (Number.isFinite(checkInMs) && Number.isFinite(checkOutMs) && checkOutMs >= checkInMs) {
         workedHours = Math.round(((checkOutMs - checkInMs) / 3_600_000) * 100) / 100;
+        if (matched.isConfigured) {
+          accruedToNowPayVnd =
+            matched.unitType === 'per_hour'
+              ? Math.round(workedHours * matched.amount)
+              : Math.round(matched.amount);
+        }
       } else {
-        workedHours = plannedHours;
-      }
-      if (matched.isConfigured) {
-        accruedToNowPayVnd =
-          matched.unitType === 'per_hour'
-            ? Math.round(workedHours * matched.amount)
-            : Math.round(matched.amount);
+        // Corrupted or inverted timestamps (check-out earlier than check-in): hold pay at 0 for manager review
+        workedHours = 0;
+        accruedToNowPayVnd = 0;
+        hasTimeAnomaly = true;
       }
     } else {
       // Currently checked in and not checked out yet
@@ -305,6 +324,7 @@ export function calculateShiftEstimatedPay(params: {
     workedHours,
     hasCheckedIn,
     hasCheckedOut,
+    hasTimeAnomaly,
     unitType: matched.unitType,
     rateAmount: matched.amount,
     matchedSlotName: matched.slot.shiftName || `Ca ${matched.slot.slotIndex}`,
@@ -312,6 +332,187 @@ export function calculateShiftEstimatedPay(params: {
     projectedPayVnd,
     accruedToNowPayVnd,
   };
+}
+
+function toOpeningKioskAttendance(
+  oa: OpeningAttendance,
+  kioskId: string,
+  shiftId: string,
+  fallbackShiftName: string,
+  fallbackStart: string,
+  fallbackEnd: string
+): KioskAttendance {
+  return {
+    id: oa.id,
+    kioskId,
+    shiftId,
+    userId: oa.userId,
+    userUid: oa.userUid,
+    workDate: oa.workDate,
+    shiftName: oa.shiftName || fallbackShiftName,
+    expectedStartTime: oa.expectedStartTime || fallbackStart,
+    expectedEndTime: oa.expectedEndTime || fallbackEnd,
+    checkInAt: oa.checkInAt,
+    checkInLat: oa.checkInLat,
+    checkInLng: oa.checkInLng,
+    checkInDistanceMeters: oa.checkInDistanceMeters,
+    checkInGpsWarning: oa.checkInGpsWarning,
+    checkInStatus: oa.checkInStatus,
+    checkInNote: oa.checkInNote,
+    checkOutAt: oa.checkOutAt,
+    checkOutLat: oa.checkOutLat,
+    checkOutLng: oa.checkOutLng,
+    checkOutDistanceMeters: oa.checkOutDistanceMeters,
+    checkOutGpsWarning: oa.checkOutGpsWarning,
+    checkOutStatus: oa.checkOutStatus,
+    checkOutNote: oa.checkOutNote,
+    sourceType:
+      oa.sourceType === 'supplemental_request'
+        ? 'supplemental_request'
+        : oa.sourceType === 'manual_manager'
+        ? 'manual_manager'
+        : 'kiosk_gps',
+    adjustmentRequestId: oa.adjustmentRequestId,
+    editedByUserId: oa.editedByUserId,
+    editedByUid: oa.editedByUid,
+    editedByName: oa.editedByName,
+    manualEditNote: oa.manualEditNote,
+    createdAt: oa.createdAt,
+    updatedAt: oa.updatedAt,
+  };
+}
+
+export function buildOpeningPayrollEntities(params: {
+  openings?: OpeningEvent[];
+  assignments?: Assignment[];
+  openingAttendances?: OpeningAttendance[];
+  users: UserProfile[];
+}): {
+  openingShifts: KioskShift[];
+  openingAttendancesAsKiosk: KioskAttendance[];
+  openingShiftStoreMap: Map<string, string>;
+  openingNameMap: Map<string, string>;
+} {
+  const openings = params.openings || [];
+  const assignments = params.assignments || [];
+  const openingAttendances = params.openingAttendances || [];
+  const userMap = new Map(params.users.map((u) => [u.id, u]));
+  const openingMap = new Map(openings.map((o) => [o.id, o]));
+  const oaByAssignmentId = new Map(openingAttendances.map((a) => [a.assignmentId, a]));
+
+  const openingNameMap = new Map<string, string>();
+  for (const op of openings) {
+    const label = op.locationName || op.customerName || op.id;
+    openingNameMap.set(`opening_${op.id}`, `Khai trương · ${label}`);
+  }
+
+  const openingShifts: KioskShift[] = [];
+  const openingAttendancesAsKiosk: KioskAttendance[] = [];
+  const openingShiftStoreMap = new Map<string, string>();
+  const addedShiftIds = new Set<string>();
+
+  for (const asg of assignments) {
+    if (asg.confirmationStatus === 'busy') continue;
+    const op = openingMap.get(asg.openingId);
+    if (!op || op.status !== 'active') continue;
+    const oa = oaByAssignmentId.get(asg.id);
+    const staff = userMap.get(asg.userId);
+    const resolvedStoreId =
+      oa?.storeId ||
+      (staff
+        ? resolveEffectiveUserStoreIds({
+            assignedStoreIds: staff.assignedStoreIds,
+            storeId: staff.storeId,
+          })[0] || ''
+        : '');
+
+    const shiftId = `oa_shift_${asg.id}`;
+    const kioskId = `opening_${op.id}`;
+    const times = getOpeningSessionTimes(asg.session);
+    const shiftName = oa?.shiftName || `Khai trương · ${sessionLabel(asg.session)}`;
+
+    addedShiftIds.add(shiftId);
+    openingShiftStoreMap.set(shiftId, resolvedStoreId);
+    openingShifts.push({
+      id: shiftId,
+      kioskId,
+      storeId: resolvedStoreId,
+      userId: asg.userId,
+      assigneeUid: staff?.linkedUid || oa?.userUid || '',
+      workDate: asg.workDate,
+      shiftTemplateId: `opening_${asg.session}`,
+      shiftName,
+      startTime: times.startTime,
+      endTime: times.endTime,
+      earlyCheckInMinutes: 30,
+      lateGraceMinutes: 10,
+      status: 'scheduled',
+      notes: '',
+      createdByUserId: op.createdBy || '',
+      createdByUid: op.createdByUid || '',
+      createdAt: asg.createdAt || op.createdAt,
+      updatedAt: asg.updatedAt || op.updatedAt,
+    });
+
+    if (oa) {
+      openingAttendancesAsKiosk.push(
+        toOpeningKioskAttendance(oa, kioskId, shiftId, shiftName, times.startTime, times.endTime)
+      );
+    }
+  }
+
+  for (const oa of openingAttendances) {
+    const shiftId = `oa_shift_${oa.assignmentId}`;
+    if (addedShiftIds.has(shiftId)) continue;
+    const op = openingMap.get(oa.openingId);
+    if (op && op.status === 'cancelled') continue;
+    const staff = userMap.get(oa.userId);
+    const resolvedStoreId =
+      oa.storeId ||
+      (staff
+        ? resolveEffectiveUserStoreIds({
+            assignedStoreIds: staff.assignedStoreIds,
+            storeId: staff.storeId,
+          })[0] || ''
+        : '');
+    const kioskId = `opening_${oa.openingId}`;
+    if (!openingNameMap.has(kioskId)) {
+      const label = op ? op.locationName || op.customerName || op.id : oa.openingId;
+      openingNameMap.set(kioskId, `Khai trương · ${label}`);
+    }
+    const times = getOpeningSessionTimes(oa.session);
+    const shiftName = oa.shiftName || `Khai trương · ${sessionLabel(oa.session)}`;
+    const startTime = oa.expectedStartTime || times.startTime;
+    const endTime = oa.expectedEndTime || times.endTime;
+
+    addedShiftIds.add(shiftId);
+    openingShiftStoreMap.set(shiftId, resolvedStoreId);
+    openingShifts.push({
+      id: shiftId,
+      kioskId,
+      storeId: resolvedStoreId,
+      userId: oa.userId,
+      assigneeUid: oa.userUid || staff?.linkedUid || '',
+      workDate: oa.workDate,
+      shiftTemplateId: `opening_${oa.session}`,
+      shiftName,
+      startTime,
+      endTime,
+      earlyCheckInMinutes: 30,
+      lateGraceMinutes: 10,
+      status: 'scheduled',
+      notes: '',
+      createdByUserId: '',
+      createdByUid: '',
+      createdAt: oa.createdAt,
+      updatedAt: oa.updatedAt,
+    });
+    openingAttendancesAsKiosk.push(
+      toOpeningKioskAttendance(oa, kioskId, shiftId, shiftName, startTime, endTime)
+    );
+  }
+
+  return { openingShifts, openingAttendancesAsKiosk, openingShiftStoreMap, openingNameMap };
 }
 
 export function computeDailyPayrollSummary(params: {
@@ -327,30 +528,43 @@ export function computeDailyPayrollSummary(params: {
   kiosks: TakeawayKiosk[];
   shifts: KioskShift[];
   attendances: KioskAttendance[];
+  openings?: OpeningEvent[];
+  assignments?: Assignment[];
+  openingAttendances?: OpeningAttendance[];
   staffPayrollRates: StaffPayrollRateConfig[];
   storeFilter?: string;
   nowMs?: number;
 }): DailyPayrollSummary {
   const userMap = new Map(params.users.map((u) => [u.id, u]));
   const kioskMap = new Map(params.kiosks.map((k) => [k.id, k]));
-  const attendanceByShift = new Map(params.attendances.map((a) => [a.shiftId, a]));
+  const { openingShifts, openingAttendancesAsKiosk, openingShiftStoreMap } =
+    buildOpeningPayrollEntities({
+      openings: params.openings,
+      assignments: params.assignments,
+      openingAttendances: params.openingAttendances,
+      users: params.users,
+    });
+  const allShifts = [...params.shifts, ...openingShifts];
+  const allAttendances = [...params.attendances, ...openingAttendancesAsKiosk];
+  const attendanceByShift = new Map(allAttendances.map((a) => [a.shiftId, a]));
   const rateByUser = new Map(params.staffPayrollRates.map((r) => [r.userId, r]));
 
-  const dayShifts = params.shifts
+  const dayShifts = allShifts
     .filter((s) => {
       if (s.status !== 'scheduled' || s.workDate !== params.workDate) return false;
       const kiosk = kioskMap.get(s.kioskId);
+      const shiftStoreId = openingShiftStoreMap.get(s.id) ?? kiosk?.storeId ?? '';
       if (
         params.storeFilter &&
         params.storeFilter !== 'all' &&
-        kiosk?.storeId !== params.storeFilter
+        shiftStoreId !== params.storeFilter
       ) {
         return false;
       }
       const targetUser = userMap.get(s.userId) || {
         id: s.userId,
         role: 'staff' as UserRole,
-        storeId: kiosk?.storeId || '',
+        storeId: shiftStoreId,
         assignedKioskIds: [s.kioskId],
       };
       return canActorViewStaffPayroll({
@@ -362,7 +576,7 @@ export function computeDailyPayrollSummary(params: {
         actorAssignedStoreIds: params.actorAssignedStoreIds,
         actorAssignedKioskIds: params.actorAssignedKioskIds,
         kiosks: params.kiosks,
-        kioskStoreId: kiosk?.storeId,
+        kioskStoreId: shiftStoreId || undefined,
         target: targetUser,
       });
     })
@@ -376,6 +590,11 @@ export function computeDailyPayrollSummary(params: {
   const staffSet = new Set<string>();
   const shiftItems: ShiftPayResolution[] = [];
 
+  const nowDt = new Date(params.nowMs ?? Date.now());
+  const realTodayYMD = `${nowDt.getFullYear()}-${String(nowDt.getMonth() + 1).padStart(2, '0')}-${String(
+    nowDt.getDate()
+  ).padStart(2, '0')}`;
+
   for (const shift of dayShifts) {
     const idx = userDayIndexMap.get(shift.userId) || 0;
     userDayIndexMap.set(shift.userId, idx + 1);
@@ -386,7 +605,7 @@ export function computeDailyPayrollSummary(params: {
       rateConfig: rateByUser.get(shift.userId),
       dayShiftIndex: idx,
       nowMs: params.nowMs,
-      todayYMD: params.workDate,
+      todayYMD: realTodayYMD,
     });
 
     shiftItems.push(res);
@@ -423,6 +642,9 @@ export function computeMonthlyEstimatedPayroll(params: {
   kiosks: TakeawayKiosk[];
   shifts: KioskShift[];
   attendances: KioskAttendance[];
+  openings?: OpeningEvent[];
+  assignments?: Assignment[];
+  openingAttendances?: OpeningAttendance[];
   standardDaysConfigs: PayrollStandardDaysConfig[];
   staffPayrollRates: StaffPayrollRateConfig[];
   payrollEntries: PayrollAdjustmentEntry[];
@@ -435,11 +657,42 @@ export function computeMonthlyEstimatedPayroll(params: {
   const storeNameMap = new Map(params.stores.map((s) => [s.id, s.name]));
   const kioskMap = new Map(params.kiosks.map((k) => [k.id, k]));
   const rateByUser = new Map(params.staffPayrollRates.map((r) => [r.userId, r]));
-  const attendanceByShift = new Map(params.attendances.map((a) => [a.shiftId, a]));
+  const { openingShifts, openingAttendancesAsKiosk, openingShiftStoreMap } =
+    buildOpeningPayrollEntities({
+      openings: params.openings,
+      assignments: params.assignments,
+      openingAttendances: params.openingAttendances,
+      users: params.users,
+    });
+  const allShifts = [...params.shifts, ...openingShifts];
+  const allAttendances = [...params.attendances, ...openingAttendancesAsKiosk];
+  const attendanceByShift = new Map(allAttendances.map((a) => [a.shiftId, a]));
+
+  const hasUnassignedStoreFilter = params.storeFilter === '__unassigned__';
+  const hasSpecificStoreFilter = Boolean(
+    params.storeFilter && params.storeFilter !== 'all' && !hasUnassignedStoreFilter
+  );
+
+  // Track staff who worked at least one scheduled shift in the filtered store (or unassigned kiosk) during targetMonth
+  const usersWithShiftInFilteredStore = new Set<string>();
+  if (hasSpecificStoreFilter || hasUnassignedStoreFilter) {
+    const monthPrefix = `${params.targetMonth}-`;
+    for (const s of allShifts) {
+      if (s.status !== 'scheduled' || !s.workDate.startsWith(monthPrefix)) continue;
+      const kiosk = kioskMap.get(s.kioskId);
+      const kioskStoreId = openingShiftStoreMap.get(s.id) ?? kiosk?.storeId ?? '';
+      if (hasUnassignedStoreFilter && !kioskStoreId) {
+        usersWithShiftInFilteredStore.add(s.userId);
+      } else if (hasSpecificStoreFilter && kioskStoreId === params.storeFilter) {
+        usersWithShiftInFilteredStore.add(s.userId);
+      }
+    }
+  }
 
   const q = String(params.searchQuery || '').trim().toLowerCase();
   const visibleUsers = params.users.filter((u) => {
     if (!u.isActive) return false;
+    const workedInFilteredStore = usersWithShiftInFilteredStore.has(u.id);
     if (
       !canActorViewStaffPayroll({
         actorUserId: params.actorUserId,
@@ -450,6 +703,8 @@ export function computeMonthlyEstimatedPayroll(params: {
         actorAssignedStoreIds: params.actorAssignedStoreIds,
         actorAssignedKioskIds: params.actorAssignedKioskIds,
         kiosks: params.kiosks,
+        kioskStoreId:
+          hasSpecificStoreFilter && workedInFilteredStore ? params.storeFilter : undefined,
         target: u,
       })
     ) {
@@ -458,12 +713,20 @@ export function computeMonthlyEstimatedPayroll(params: {
     if (params.roleFilter && params.roleFilter !== 'all' && u.role !== params.roleFilter) {
       return false;
     }
-    if (params.storeFilter && params.storeFilter !== 'all') {
+    if (hasUnassignedStoreFilter) {
       const userStores = resolveEffectiveUserStoreIds({
         assignedStoreIds: u.assignedStoreIds,
         storeId: u.storeId,
       });
-      if (!userStores.includes(params.storeFilter)) {
+      if (userStores.length > 0 && !workedInFilteredStore) {
+        return false;
+      }
+    } else if (hasSpecificStoreFilter) {
+      const userStores = resolveEffectiveUserStoreIds({
+        assignedStoreIds: u.assignedStoreIds,
+        storeId: u.storeId,
+      });
+      if (!userStores.includes(params.storeFilter!) && !workedInFilteredStore) {
         return false;
       }
     }
@@ -514,13 +777,15 @@ export function computeMonthlyEstimatedPayroll(params: {
     if (hasRateConfigured) configuredStaffCount += 1;
     else unconfiguredStaffCount += 1;
 
-    const userMonthShifts = params.shifts
+    const userMonthShifts = allShifts
       .filter((s) => {
         if (s.status !== 'scheduled' || s.userId !== user.id) return false;
         if (!s.workDate.startsWith(`${params.targetMonth}-`)) return false;
-        if (params.storeFilter && params.storeFilter !== 'all') {
-          const kiosk = kioskMap.get(s.kioskId);
-          if (kiosk?.storeId && kiosk.storeId !== params.storeFilter) return false;
+        const shiftStoreId = openingShiftStoreMap.get(s.id) ?? kioskMap.get(s.kioskId)?.storeId ?? '';
+        if (hasUnassignedStoreFilter) {
+          if (shiftStoreId) return false;
+        } else if (hasSpecificStoreFilter) {
+          if (!shiftStoreId || shiftStoreId !== params.storeFilter) return false;
         }
         return true;
       })
@@ -533,6 +798,8 @@ export function computeMonthlyEstimatedPayroll(params: {
     let workedHoursTotal = 0;
     let workedShiftPayVnd = 0;
     let projectedShiftPayVnd = 0;
+
+    let anomalyShiftCount = 0;
 
     for (const shift of userMonthShifts) {
       const dayIdx = dateIndexCounter.get(shift.workDate) || 0;
@@ -550,9 +817,15 @@ export function computeMonthlyEstimatedPayroll(params: {
       plannedHoursTotal += res.plannedHours;
       workedHoursTotal += res.workedHours;
       if (res.hasCheckedIn) workedShiftCount += 1;
+      if (res.hasTimeAnomaly) anomalyShiftCount += 1;
       workedShiftPayVnd += res.accruedToNowPayVnd;
       projectedShiftPayVnd += res.projectedPayVnd;
     }
+
+    const isCrossStoreCover =
+      hasSpecificStoreFilter &&
+      !storeIds.includes(params.storeFilter!) &&
+      userMonthShifts.length > 0;
 
     const activeAllowances: PayrollAdjustmentEntry[] = [];
     const activeBonuses: PayrollAdjustmentEntry[] = [];
@@ -561,28 +834,38 @@ export function computeMonthlyEstimatedPayroll(params: {
     let bonusesVnd = 0;
     let deductionsVnd = 0;
 
-    for (const entry of params.payrollEntries) {
-      if (entry.userId !== user.id) continue;
-      if (!doesPayrollEntryApplyToMonth(entry, params.targetMonth)) continue;
-      if (entry.kind === 'allowance') {
-        activeAllowances.push(entry);
-        allowancesVnd += entry.amount;
-      } else if (entry.kind === 'bonus') {
-        activeBonuses.push(entry);
-        bonusesVnd += entry.amount;
-      } else if (entry.kind === 'deduction') {
-        activeDeductions.push(entry);
-        deductionsVnd += entry.amount;
+    // Do not attach a visiting cover staff member's home-store monthly adjustments to the guest store report
+    if (!isCrossStoreCover) {
+      for (const entry of params.payrollEntries) {
+        if (entry.userId !== user.id) continue;
+        if (!doesPayrollEntryApplyToMonth(entry, params.targetMonth)) continue;
+        if (entry.kind === 'allowance') {
+          activeAllowances.push(entry);
+          allowancesVnd += entry.amount;
+        } else if (entry.kind === 'bonus') {
+          activeBonuses.push(entry);
+          bonusesVnd += entry.amount;
+        } else if (entry.kind === 'deduction') {
+          activeDeductions.push(entry);
+          deductionsVnd += entry.amount;
+        }
       }
     }
 
-    const approvedAdvances = params.salaryAdvanceRequests.filter(
-      (req) =>
-        req.userId === user.id &&
-        req.targetMonth === params.targetMonth &&
-        (req.status === 'approved' || req.status === 'disbursed')
-    );
+    const approvedAdvances = isCrossStoreCover
+      ? []
+      : params.salaryAdvanceRequests.filter(
+          (req) =>
+            req.userId === user.id &&
+            req.targetMonth === params.targetMonth &&
+            (req.status === 'approved' || req.status === 'disbursed')
+        );
     const advancesVnd = approvedAdvances.reduce((sum, req) => sum + req.amount, 0);
+    const isMultiStoreSharedAdjustments =
+      hasSpecificStoreFilter &&
+      !isCrossStoreCover &&
+      storeIds.length > 1 &&
+      (allowancesVnd > 0 || bonusesVnd > 0 || deductionsVnd > 0 || advancesVnd > 0);
 
     const estimatedNetToDateVnd =
       workedShiftPayVnd + allowancesVnd + bonusesVnd - deductionsVnd - advancesVnd;
@@ -615,6 +898,9 @@ export function computeMonthlyEstimatedPayroll(params: {
       activeBonuses,
       activeDeductions,
       approvedAdvances,
+      anomalyShiftCount,
+      isCrossStoreCover,
+      isMultiStoreSharedAdjustments,
     });
 
     totalWorkedShiftPayVnd += workedShiftPayVnd;
@@ -649,3 +935,240 @@ export function computeMonthlyEstimatedPayroll(params: {
     rows,
   };
 }
+
+export interface PayrollClosingDiagnostics {
+  targetMonth: string;
+  storeId: string;
+  storeName: string;
+  periodKey: string;
+  nextRevision: number;
+  staffCount: number;
+  totalNetPayVnd: number;
+  unconfiguredStaffCount: number;
+  unconfiguredStaffNames: string[];
+  missingCheckOutShiftCount: number;
+  anomalyShiftCount: number;
+  summary: EstimatedPayrollSummary;
+}
+
+export interface OfficialPayslipSnapshotDraft {
+  id: string;
+  payslipKey: string;
+  periodKey: string;
+  targetMonth: string;
+  storeId: string;
+  storeName: string;
+  userId: string;
+  userUid: string;
+  userName: string;
+  userCode: string;
+  role: UserRole;
+  revision: number;
+  standardDays: number;
+  scheduledShiftCount: number;
+  workedShiftCount: number;
+  plannedHoursTotal: number;
+  workedHoursTotal: number;
+  workedShiftPayVnd: number;
+  allowancesVnd: number;
+  bonusesVnd: number;
+  deductionsVnd: number;
+  advancesVnd: number;
+  netPayVnd: number;
+  lineItems: OfficialPayslipLineItem[];
+  shiftSummaries: OfficialPayslipShiftSummary[];
+}
+
+export function computePayrollClosingPreview(params: {
+  targetMonth: string;
+  storeId: string;
+  actorUserId: string;
+  actorUid?: string;
+  actorRole: UserRole;
+  actorStoreId?: string;
+  actorDepartment?: string;
+  actorAssignedStoreIds?: string[];
+  actorAssignedKioskIds?: string[];
+  users: UserProfile[];
+  stores: TakeawayStore[];
+  kiosks: TakeawayKiosk[];
+  shifts: KioskShift[];
+  attendances: KioskAttendance[];
+  openings?: OpeningEvent[];
+  assignments?: Assignment[];
+  openingAttendances?: OpeningAttendance[];
+  standardDaysConfigs: PayrollStandardDaysConfig[];
+  staffPayrollRates: StaffPayrollRateConfig[];
+  payrollEntries: PayrollAdjustmentEntry[];
+  salaryAdvanceRequests: SalaryAdvanceRequest[];
+  payrollPeriods: PayrollPeriod[];
+  nowMs?: number;
+}): PayrollClosingDiagnostics {
+  const normalizedStoreId = normalizePayrollPeriodStoreId(params.storeId);
+  const storeObj = params.stores.find((s) => s.id === normalizedStoreId);
+  const storeName =
+    normalizedStoreId === 'unassigned'
+      ? 'Nhân sự chưa gán đơn vị'
+      : storeObj?.name || normalizedStoreId;
+  const storeFilterParam =
+    normalizedStoreId === 'unassigned' ? '__unassigned__' : normalizedStoreId;
+
+  const summary = computeMonthlyEstimatedPayroll({
+    targetMonth: params.targetMonth,
+    actorUserId: params.actorUserId,
+    actorUid: params.actorUid,
+    actorRole: params.actorRole,
+    actorStoreId: params.actorStoreId,
+    actorDepartment: params.actorDepartment,
+    actorAssignedStoreIds: params.actorAssignedStoreIds,
+    actorAssignedKioskIds: params.actorAssignedKioskIds,
+    users: params.users,
+    stores: params.stores,
+    kiosks: params.kiosks,
+    shifts: params.shifts,
+    attendances: params.attendances,
+    openings: params.openings,
+    assignments: params.assignments,
+    openingAttendances: params.openingAttendances,
+    standardDaysConfigs: params.standardDaysConfigs,
+    staffPayrollRates: params.staffPayrollRates,
+    payrollEntries: params.payrollEntries,
+    salaryAdvanceRequests: params.salaryAdvanceRequests,
+    storeFilter: storeFilterParam,
+    nowMs: params.nowMs,
+  });
+
+  const periodKey = buildPayrollPeriodKey(params.targetMonth, normalizedStoreId);
+  const existingPeriod = params.payrollPeriods.find(
+    (p) => p.id === periodKey || (p.targetMonth === params.targetMonth && normalizePayrollPeriodStoreId(p.storeId) === normalizedStoreId)
+  );
+  const nextRevision = existingPeriod ? Math.max(1, existingPeriod.revision + 1) : 1;
+
+  const unconfiguredStaffNames: string[] = [];
+  let missingCheckOutShiftCount = 0;
+  let anomalyShiftCount = 0;
+
+  for (const row of summary.rows) {
+    if (!row.hasRateConfigured && (row.scheduledShiftCount > 0 || row.workedShiftCount > 0)) {
+      unconfiguredStaffNames.push(row.user.internalName);
+    }
+    for (const s of row.shiftDetails) {
+      if (s.hasCheckedIn && !s.hasCheckedOut) {
+        missingCheckOutShiftCount += 1;
+      }
+      if (s.hasTimeAnomaly) {
+        anomalyShiftCount += 1;
+      }
+    }
+  }
+
+  return {
+    targetMonth: params.targetMonth,
+    storeId: normalizedStoreId,
+    storeName,
+    periodKey,
+    nextRevision,
+    staffCount: summary.staffCount,
+    totalNetPayVnd: summary.totalEstimatedNetToDateVnd,
+    unconfiguredStaffCount: unconfiguredStaffNames.length,
+    unconfiguredStaffNames,
+    missingCheckOutShiftCount,
+    anomalyShiftCount,
+    summary,
+  };
+}
+
+export function buildOfficialPayslipSnapshots(params: {
+  preview: PayrollClosingDiagnostics;
+  kiosks: TakeawayKiosk[];
+  openings?: OpeningEvent[];
+}): OfficialPayslipSnapshotDraft[] {
+  const { preview, kiosks, openings = [] } = params;
+  const kioskNameMap = new Map(kiosks.map((k) => [k.id, k.name]));
+  const openingNameMap = new Map(
+    openings.map((o) => [`opening_${o.id}`, `Khai trương · ${o.locationName || o.customerName || o.id}`])
+  );
+
+  return preview.summary.rows.map((row) => {
+    const lineItems: OfficialPayslipLineItem[] = [
+      ...row.activeAllowances.map((e) => ({
+        kind: 'allowance' as const,
+        title: String(e.title || 'Phụ cấp').slice(0, 120),
+        amount: Math.max(0, Math.round(e.amount)),
+        ...(e.note ? { note: String(e.note).slice(0, 200) } : {}),
+      })),
+      ...row.activeBonuses.map((e) => ({
+        kind: 'bonus' as const,
+        title: String(e.title || 'Thưởng').slice(0, 120),
+        amount: Math.max(0, Math.round(e.amount)),
+        ...(e.note ? { note: String(e.note).slice(0, 200) } : {}),
+      })),
+      ...row.activeDeductions.map((e) => ({
+        kind: 'deduction' as const,
+        title: String(e.title || 'Khấu trừ').slice(0, 120),
+        amount: Math.max(0, Math.round(e.amount)),
+        ...(e.note ? { note: String(e.note).slice(0, 200) } : {}),
+      })),
+      ...row.approvedAdvances.map((a) => ({
+        kind: 'advance' as const,
+        title: `Tạm ứng lương (${a.neededDate || a.targetMonth})`.slice(0, 120),
+        amount: Math.max(0, Math.round(a.amount)),
+        ...(a.reason ? { note: String(a.reason).slice(0, 200) } : {}),
+      })),
+    ].slice(0, 60);
+
+    const shiftSummaries: OfficialPayslipShiftSummary[] = row.shiftDetails
+      .slice(0, 90)
+      .map((s) => ({
+        shiftId: s.shiftId,
+        workDate: s.workDate,
+        kioskId: s.kioskId,
+        kioskName: (kioskNameMap.get(s.kioskId) || openingNameMap.get(s.kioskId) || s.kioskId).slice(0, 120),
+        shiftName: String(s.shiftName || '').slice(0, 100),
+        startTime: s.startTime,
+        endTime: s.endTime,
+        workedHours: s.workedHours,
+        unitType: s.unitType,
+        rateAmount: Math.max(0, Math.round(s.rateAmount)),
+        payVnd: Math.max(0, Math.round(s.accruedToNowPayVnd)),
+        hasCheckedIn: s.hasCheckedIn,
+        hasCheckedOut: s.hasCheckedOut,
+        ...(s.hasTimeAnomaly ? { hasTimeAnomaly: true } : {}),
+      }));
+
+    const payslipKey = buildOfficialPayslipKey(
+      preview.targetMonth,
+      preview.storeId,
+      row.user.id
+    );
+
+    return {
+      id: payslipKey,
+      payslipKey,
+      periodKey: preview.periodKey,
+      targetMonth: preview.targetMonth,
+      storeId: preview.storeId,
+      storeName: preview.storeName,
+      userId: row.user.id,
+      userUid: String(row.user.linkedUid || ''),
+      userName: String(row.user.internalName || row.user.username || row.user.id).slice(0, 120),
+      userCode: String(row.user.staffCode || '').trim().toUpperCase(),
+      role: row.role,
+      revision: preview.nextRevision,
+      standardDays: row.standardDays,
+      scheduledShiftCount: row.scheduledShiftCount,
+      workedShiftCount: row.workedShiftCount,
+      plannedHoursTotal: row.plannedHoursTotal,
+      workedHoursTotal: row.workedHoursTotal,
+      workedShiftPayVnd: Math.max(0, Math.round(row.workedShiftPayVnd)),
+      allowancesVnd: Math.max(0, Math.round(row.allowancesVnd)),
+      bonusesVnd: Math.max(0, Math.round(row.bonusesVnd)),
+      deductionsVnd: Math.max(0, Math.round(row.deductionsVnd)),
+      advancesVnd: Math.max(0, Math.round(row.advancesVnd)),
+      netPayVnd: Math.round(row.estimatedNetToDateVnd),
+      lineItems,
+      shiftSummaries,
+    };
+  });
+}
+

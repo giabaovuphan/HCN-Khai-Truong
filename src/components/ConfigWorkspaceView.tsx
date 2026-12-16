@@ -1,14 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Building2,
   CalendarClock,
-  Database,
   History,
   RefreshCw,
   Search,
   ShieldCheck,
-  Users,
+  type LucideIcon,
 } from 'lucide-react';
+import { TASK_VISUALS } from '../shared/taskVisuals';
 import type {
   AppModuleId,
   Assignment,
@@ -197,25 +196,25 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
     const items: Array<{
       id: ConfigSectionId;
       label: string;
-      icon: typeof Users;
+      icon: LucideIcon;
       badge?: number;
     }> = [];
     if (canCreateStaff) {
-      items.push({ id: 'users', label: 'Người dùng', icon: Users });
+      items.push({ id: 'users', label: 'Người dùng', icon: TASK_VISUALS.cfg_users.icon });
     }
     if (canConfigureUnits) {
-      items.push({ id: 'units', label: 'Đơn vị', icon: Building2 });
+      items.push({ id: 'units', label: 'Đơn vị', icon: TASK_VISUALS.cfg_units.icon });
     }
     if (canCreateStaff) {
       items.push({
         id: 'approvals',
         label: 'Duyệt Google & Nhật ký',
-        icon: History,
+        icon: TASK_VISUALS.cfg_approvals.icon,
         badge: isAdmin && joinRequests.length > 0 ? joinRequests.length : undefined,
       });
     }
     if (isAdmin) {
-      items.push({ id: 'system', label: 'Hệ thống & Sao lưu', icon: Database });
+      items.push({ id: 'system', label: 'Hệ thống & Sao lưu', icon: TASK_VISUALS.cfg_system.icon });
     }
     return items;
   }, [canCreateStaff, canConfigureUnits, isAdmin, joinRequests.length]);

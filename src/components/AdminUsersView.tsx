@@ -77,6 +77,7 @@ import {
 import { filterAndSortUsers } from '../lib/firestoreSyncMappers';
 import { ClearableInput } from './ClearableFields';
 import { StoreConfigModal } from './StoreConfigModal';
+import { UserAvatar } from './UserAvatar';
 
 function renderRoleOptions() {
   return (
@@ -945,7 +946,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    const datePart = new Date().toISOString().slice(0, 10);
+    const datePart = formatYMD(new Date());
     a.href = url;
     a.download = `hcn-khai-truong-backup-${datePart}.json`;
     document.body.appendChild(a);
@@ -2308,21 +2309,28 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                       !u.isActive ? 'bg-zinc-50/60 dark:bg-zinc-950/40 opacity-85' : ''
                     }`}
                   >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                        {u.staffCode && (
-                          <span className="font-mono text-xs font-semibold tabular-nums text-orange-700 dark:text-orange-400">
-                            {u.staffCode}
-                          </span>
-                        )}
-                        <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-                          {u.internalName}{' '}
-                          {isSelf && (
-                            <span className="text-xs font-normal text-orange-600 dark:text-orange-400">
-                              (Bạn)
+                    <div className="flex items-start gap-3 min-w-0">
+                      <UserAvatar
+                        name={u.internalName}
+                        avatarDataUrl={u.avatarDataUrl}
+                        size="md"
+                        className="mt-0.5"
+                      />
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          {u.staffCode && (
+                            <span className="font-mono text-xs font-semibold tabular-nums text-orange-700 dark:text-orange-400">
+                              {u.staffCode}
                             </span>
                           )}
-                        </span>
+                          <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                            {u.internalName}{' '}
+                            {isSelf && (
+                              <span className="text-xs font-normal text-orange-600 dark:text-orange-400">
+                                (Bạn)
+                              </span>
+                            )}
+                          </span>
                         <span
                           className={`text-xs font-semibold ${
                             u.isActive
@@ -2409,6 +2417,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                         )}
                       </div>
                     </div>
+                    </div>
 
                     <button
                       type="button"
@@ -2451,45 +2460,54 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({
                         }`}
                       >
                         <td className="py-3 px-4">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            {u.staffCode ? (
-                              <span className="font-mono text-xs font-semibold tabular-nums text-orange-700 dark:text-orange-400">
-                                {u.staffCode}
-                              </span>
-                            ) : (
-                              <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500">
-                                Chưa có mã
-                              </span>
-                            )}
-                            <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-                              {u.internalName}{' '}
-                              {isSelf && (
-                                <span className="text-xs font-normal text-orange-600 dark:text-orange-400">
-                                  (Bạn)
+                          <div className="flex items-center gap-3 min-w-0">
+                            <UserAvatar
+                              name={u.internalName}
+                              avatarDataUrl={u.avatarDataUrl}
+                              size="md"
+                            />
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                {u.staffCode ? (
+                                  <span className="font-mono text-xs font-semibold tabular-nums text-orange-700 dark:text-orange-400">
+                                    {u.staffCode}
+                                  </span>
+                                ) : (
+                                  <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500">
+                                    Chưa có mã
+                                  </span>
+                                )}
+                                <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                                  {u.internalName}{' '}
+                                  {isSelf && (
+                                    <span className="text-xs font-normal text-orange-600 dark:text-orange-400">
+                                      (Bạn)
+                                    </span>
+                                  )}
                                 </span>
-                              )}
-                            </span>
-                          </div>
-                          <div className="mt-0.5 text-[11px] font-medium flex flex-wrap items-center gap-x-1.5">
-                            <span
-                              className={
-                                u.isActive
-                                  ? 'text-emerald-700 dark:text-emerald-400'
-                                  : 'text-red-700 dark:text-red-400'
-                              }
-                            >
-                              {u.isActive ? 'Hoạt động' : 'Đã khóa'}
-                            </span>
-                            {!canOpening && (
-                              <>
-                                <span aria-hidden="true" className="text-zinc-400">
-                                  ·
+                              </div>
+                              <div className="mt-0.5 text-[11px] font-medium flex flex-wrap items-center gap-x-1.5">
+                                <span
+                                  className={
+                                    u.isActive
+                                      ? 'text-emerald-700 dark:text-emerald-400'
+                                      : 'text-red-700 dark:text-red-400'
+                                  }
+                                >
+                                  {u.isActive ? 'Hoạt động' : 'Đã khóa'}
                                 </span>
-                                <span className="text-amber-700 dark:text-amber-400">
-                                  Không đi khai trương
-                                </span>
-                              </>
-                            )}
+                                {!canOpening && (
+                                  <>
+                                    <span aria-hidden="true" className="text-zinc-400">
+                                      ·
+                                    </span>
+                                    <span className="text-amber-700 dark:text-amber-400">
+                                      Không đi khai trương
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
                           </div>
                         </td>
                         <td className="py-3 px-4">

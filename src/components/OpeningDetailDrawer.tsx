@@ -10,6 +10,10 @@ import {
   Edit3,
   ExternalLink,
   History,
+  Loader2,
+  LocateFixed,
+  LogIn,
+  LogOut,
   MapPin,
   Navigation,
   RefreshCw,
@@ -23,6 +27,7 @@ import type {
   Assignment,
   AuditLogEntry,
   ConfirmationStatus,
+  OpeningAttendance,
   OpeningEvent,
   RespondAssignmentOptions,
   ScheduleConflict,
@@ -37,6 +42,7 @@ import {
   formatDateRunsSummary,
   formatDisplayDate,
   formatSessionsList,
+  formatYMD,
   getGoogleMapsDirectionsUrl,
   getGoogleMapsOpenUrl,
   getOpeningEffectiveDates,
@@ -46,6 +52,12 @@ import {
   roleLabel,
   sessionLabel,
 } from '../utils/scheduleUtils';
+import {
+  DEFAULT_OPENING_RADIUS_METERS,
+  getOpeningSessionTimes,
+  isSelfAttendanceRole,
+} from '../lib/firestoreValidation';
+import { evaluateGpsRadius, formatActionError } from '../utils/takeawayUtils';
 import {
   compareUsersByRoleAndVietnameseName,
   sortAuditLogsList,
@@ -62,11 +74,24 @@ interface OpeningDetailDrawerProps {
   users: UserProfile[];
   allOpenings?: OpeningEvent[];
   assignments: Assignment[];
+  openingAttendances?: OpeningAttendance[];
   dayOffs?: StaffDayOff[];
   conflicts: ScheduleConflict[];
   auditLogs?: AuditLogEntry[];
   onLoadOpeningHistory?: (openingId: string) => Promise<AuditLogEntry[]>;
   onUpdatePic?: (openingId: string, picUserId: string) => Promise<void>;
+  onCheckInOpeningAssignment?: (params: {
+    assignmentId: string;
+    lat: number | null;
+    lng: number | null;
+    note?: string;
+  }) => Promise<void>;
+  onCheckOutOpeningAssignment?: (params: {
+    attendanceId: string;
+    lat: number | null;
+    lng: number | null;
+    note?: string;
+  }) => Promise<void>;
   onClose: () => void;
   onEdit: (opening: OpeningEvent) => void;
   onCancelOpening: (openingId: string) => Promise<void>;
@@ -81,6 +106,13 @@ interface OpeningDetailDrawerProps {
   onRemind: (openingId: string) => Promise<void>;
 }
 
+function formatAttClock(iso: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
 export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
   opening,
   currentUser,
@@ -90,11 +122,14 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
   users,
   allOpenings,
   assignments,
+  openingAttendances = [],
   dayOffs = [],
   conflicts,
   auditLogs = [],
   onLoadOpeningHistory,
   onUpdatePic,
+  onCheckInOpeningAssignment,
+  onCheckOutOpeningAssignment,
   onClose,
   onEdit,
   onCancelOpening,
@@ -116,6 +151,9 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [fetchedHistoryLogs, setFetchedHistoryLogs] = useState<AuditLogEntry[]>([]);
+  const [attNoteInput, setAttNoteInput] = useState('');
+  const [attBusyKey, setAttBusyKey] = useState<string | null>(null);
+  const [attError, setAttError] = useState<string | null>(null);
 
   useEffect(() => {
     setBusyNoteInput('');
@@ -129,6 +167,9 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
     setConfirmDeleteStep(false);
     setHistoryExpanded(false);
     setFetchedHistoryLogs([]);
+    setAttNoteInput('');
+    setAttBusyKey(null);
+    setAttError(null);
   }, [opening?.id]);
 
   useEffect(() => {
@@ -216,6 +257,31 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
     return assignments.filter((a) => a.openingId === opening.id);
   }, [opening, assignments]);
 
+  const openingAttByAssignmentId = useMemo(
+    () => new Map(openingAttendances.map((a) => [a.assignmentId, a])),
+    [openingAttendances]
+  );
+
+  const todayYMD = useMemo(() => formatYMD(new Date()), []);
+
+  const myTodayAttendanceAssignments = useMemo(() => {
+    if (!opening || opening.status !== 'active' || !isSelfAttendanceRole(currentUser.role)) {
+      return [];
+    }
+    return openingAssignments
+      .filter(
+        (a) =>
+          a.userId === currentUser.id &&
+          a.workDate === todayYMD &&
+          a.confirmationStatus !== 'busy'
+      )
+      .sort((a, b) =>
+        getOpeningSessionTimes(a.session).startTime.localeCompare(
+          getOpeningSessionTimes(b.session).startTime
+        )
+      );
+  }, [opening, currentUser.role, currentUser.id, openingAssignments, todayYMD]);
+
   const effectiveDates = useMemo(
     () => (opening ? getOpeningEffectiveDates(opening, openingAssignments) : []),
     [opening, openingAssignments]
@@ -272,11 +338,21 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
           ? 'confirmed'
           : 'pending';
         const dayBusyNote = items.find((s) => s.busyNote)?.busyNote || '';
+        const attTexts = items
+          .map((item) => {
+            const oa = openingAttByAssignmentId.get(item.id);
+            if (!oa?.checkInAt) return '';
+            return oa.checkOutAt
+              ? `${formatAttClock(oa.checkInAt)}–${formatAttClock(oa.checkOutAt)}`
+              : `Vào ${formatAttClock(oa.checkInAt)}`;
+          })
+          .filter(Boolean);
         return {
           workDate,
           sessionsLabel: formatSessionsList(items.map((s) => s.session)),
           status: dayStatus,
           busyNote: dayBusyNote,
+          attSummary: attTexts.join(', '),
         };
       });
 
@@ -321,7 +397,7 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
         { role: b.user?.role || 'staff', internalName: b.user?.internalName || b.userId }
       )
     );
-  }, [openingAssignments, userMap, conflicts, opening]);
+  }, [openingAssignments, openingAttByAssignmentId, userMap, conflicts, opening]);
 
   if (!opening) return null;
 
@@ -785,6 +861,179 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
             </div>
           )}
 
+          {/* Today's Self Check-in / Check-out Card for Assigned Staff */}
+          {opening.status === 'active' &&
+            myTodayAttendanceAssignments.length > 0 &&
+            (onCheckInOpeningAssignment || onCheckOutOpeningAssignment) && (
+              <div className="border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/60 rounded-xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
+                      <LocateFixed className="w-3.5 h-3.5 text-orange-600" />
+                      <span>Chấm công tại điểm khai trương (Hôm nay)</span>
+                    </h3>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      {opening.lat !== null && opening.lng !== null
+                        ? `Điểm đã gắn tọa độ — hệ thống kiểm tra GPS trong bán kính ${DEFAULT_OPENING_RADIUS_METERS}m.`
+                        : 'Điểm chưa gắn tọa độ — cho phép chấm công trực tiếp và ghi nhận giờ làm.'}
+                    </p>
+                  </div>
+                </div>
+
+                {attError && (
+                  <div className="p-2.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/40 rounded-lg text-xs text-red-700 dark:text-red-300">
+                    {attError}
+                  </div>
+                )}
+
+                <ClearableInput
+                  type="text"
+                  value={attNoteInput}
+                  onChange={(e) => setAttNoteInput(e.target.value)}
+                  onClear={() => setAttNoteInput('')}
+                  clearButtonLabel="Xóa ghi chú chấm công"
+                  placeholder="Ghi chú chấm công khai trương (tùy chọn)..."
+                  className="w-full h-9 px-3 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                />
+
+                <div className="space-y-2">
+                  {myTodayAttendanceAssignments.map((asg) => {
+                    const oa = openingAttByAssignmentId.get(asg.id) || null;
+                    const times = getOpeningSessionTimes(asg.session);
+                    const canIn = !oa?.checkInAt;
+                    const canOut = Boolean(oa?.checkInAt && !oa?.checkOutAt);
+                    const done = Boolean(oa?.checkInAt && oa?.checkOutAt);
+                    const busy = attBusyKey === asg.id;
+
+                    const captureGpsThenRun = async (
+                      runner: (coords: { lat: number | null; lng: number | null }) => Promise<void>
+                    ) => {
+                      setAttError(null);
+                      setAttBusyKey(asg.id);
+                      try {
+                        const coords = await new Promise<{ lat: number | null; lng: number | null }>(
+                          (resolve) => {
+                            if (
+                              opening.lat === null ||
+                              opening.lng === null ||
+                              typeof navigator === 'undefined' ||
+                              !navigator.geolocation
+                            ) {
+                              resolve({ lat: null, lng: null });
+                              return;
+                            }
+                            navigator.geolocation.getCurrentPosition(
+                              (pos) =>
+                                resolve({
+                                  lat: Number(pos.coords.latitude.toFixed(6)),
+                                  lng: Number(pos.coords.longitude.toFixed(6)),
+                                }),
+                              () => resolve({ lat: null, lng: null }),
+                              { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
+                            );
+                          }
+                        );
+                        if (opening.lat !== null && opening.lng !== null && coords.lat !== null && coords.lng !== null) {
+                          const gpsCheck = evaluateGpsRadius({
+                            kioskLat: opening.lat,
+                            kioskLng: opening.lng,
+                            radiusMeters: DEFAULT_OPENING_RADIUS_METERS,
+                            userLat: coords.lat,
+                            userLng: coords.lng,
+                            targetLabel: 'điểm khai trương',
+                          });
+                          if (gpsCheck.status === 'outside_radius' && gpsCheck.warningMessage) {
+                            setAttError(
+                              `${gpsCheck.warningMessage}. Nếu đang hỗ trợ từ xa, vui lòng ghi chú rõ hoặc gửi đề xuất bổ sung công.`
+                            );
+                          }
+                        }
+                        await runner(coords);
+                        setAttNoteInput('');
+                      } catch (err) {
+                        setAttError(formatActionError(err, 'Không thể ghi nhận chấm công khai trương.'));
+                      } finally {
+                        setAttBusyKey(null);
+                      }
+                    };
+
+                    return (
+                      <div
+                        key={`drawer_att_${asg.id}`}
+                        className="p-3 rounded-lg bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                      >
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 font-mono tabular-nums">
+                            {sessionLabel(asg.session)} ({times.startTime} – {times.endTime})
+                          </div>
+                          {oa ? (
+                            <div className="text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
+                              Vào: <strong className="text-zinc-800 dark:text-zinc-200">{formatAttClock(oa.checkInAt)}</strong>
+                              {oa.checkOutAt && (
+                                <> · Ra: <strong className="text-zinc-800 dark:text-zinc-200">{formatAttClock(oa.checkOutAt)}</strong></>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                              Chưa ghi nhận chấm công hôm nay
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {canIn && onCheckInOpeningAssignment && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                void captureGpsThenRun((coords) =>
+                                  onCheckInOpeningAssignment({
+                                    assignmentId: asg.id,
+                                    lat: coords.lat,
+                                    lng: coords.lng,
+                                    note: attNoteInput.trim(),
+                                  })
+                                )
+                              }
+                              className="min-h-[38px] px-3.5 rounded-lg bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <LogIn className="w-3.5 h-3.5" />}
+                              <span>Check-in</span>
+                            </button>
+                          )}
+                          {canOut && oa && onCheckOutOpeningAssignment && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                void captureGpsThenRun((coords) =>
+                                  onCheckOutOpeningAssignment({
+                                    attendanceId: oa.id,
+                                    lat: coords.lat,
+                                    lng: coords.lng,
+                                    note: attNoteInput.trim(),
+                                  })
+                                )
+                              }
+                              className="min-h-[38px] px-3.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 disabled:opacity-50 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <LogOut className="w-3.5 h-3.5" />}
+                              <span>Check-out</span>
+                            </button>
+                          )}
+                          {done && (
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Đủ công</span>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
           {/* Assigned Personnel List */}
           <div>
             <div className="flex items-center justify-between mb-2.5">
@@ -870,6 +1119,11 @@ export const OpeningDetailDrawer: React.FC<OpeningDetailDrawerProps> = ({
                         <span>
                           {formatDisplayDate(entry.workDate)} · {entry.sessionsLabel}
                         </span>
+                        {entry.attSummary && (
+                          <span className="font-mono text-[10px] text-orange-700 dark:text-orange-300">
+                            · {entry.attSummary}
+                          </span>
+                        )}
                         {group.dateEntries.length > 1 && (
                           <span className="font-sans text-[10px] opacity-85">
                             ({entry.status === 'confirmed' ? 'XN' : entry.status === 'busy' ? 'Bận' : 'Chờ'})

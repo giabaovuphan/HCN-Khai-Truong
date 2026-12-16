@@ -26,6 +26,10 @@ interface SwExtendableEvent extends Event {
   waitUntil(f: Promise<unknown>): void;
 }
 
+interface SwExtendableMessageEvent extends MessageEvent {
+  waitUntil?: (f: Promise<unknown>) => void;
+}
+
 interface SwPushEvent extends SwExtendableEvent {
   data: {
     json: () => {
@@ -33,6 +37,9 @@ interface SwPushEvent extends SwExtendableEvent {
       body?: string;
       url?: string;
       openingId?: string;
+      convId?: string;
+      channel?: string;
+      broadcastId?: string;
       tag?: string;
       requiresConfirmation?: boolean;
     };
@@ -41,7 +48,15 @@ interface SwPushEvent extends SwExtendableEvent {
 }
 
 interface SwNotificationClickEvent extends SwExtendableEvent {
-  notification: Notification & { data?: { url?: string; openingId?: string | null } };
+  notification: Notification & {
+    data?: {
+      url?: string;
+      openingId?: string | null;
+      convId?: string | null;
+      channel?: string | null;
+      broadcastId?: string | null;
+    };
+  };
   close?: () => void;
 }
 
@@ -61,13 +76,24 @@ interface SwScope {
   };
   skipWaiting: () => Promise<void>;
   addEventListener: ((type: 'install' | 'activate', listener: (ev: SwExtendableEvent) => void) => void) &
-    ((type: 'message', listener: (ev: MessageEvent) => void) => void) &
+    ((type: 'message', listener: (ev: SwExtendableMessageEvent) => void) => void) &
     ((type: 'push', listener: (ev: SwPushEvent) => void) => void) &
     ((type: 'notificationclick', listener: (ev: SwNotificationClickEvent) => void) => void) &
     ((type: 'pushsubscriptionchange', listener: (ev: SwPushSubscriptionChangeEvent) => void) => void);
 }
 
 const sw = self as unknown as SwScope;
+
+function resolveSameOriginUrl(candidate: string | undefined, fallback: string): string {
+  if (!candidate) return fallback;
+  try {
+    const parsed = new URL(candidate, sw.location.origin);
+    if (parsed.origin === sw.location.origin) return parsed.href;
+  } catch {
+    // Reject malformed URLs and fall back safely
+  }
+  return fallback;
+}
 
 const navigationStrategy = new NetworkFirst({
   cacheName: 'app-shell-nav',
@@ -141,9 +167,34 @@ sw.addEventListener('activate', (event) => {
 sw.addEventListener('message', (event) => {
   const payload = event.data as { type?: string } | undefined;
   if (payload?.type === 'SKIP_WAITING') {
-    void sw.skipWaiting();
+    const activation = sw.skipWaiting();
+    if (typeof event.waitUntil === 'function') {
+      event.waitUntil(activation);
+    } else {
+      void activation;
+    }
   }
 });
+
+// Cache local Vietnamese PDF font files on first export so offline PDF exports preserve diacritics
+registerRoute(
+  ({ url }) =>
+    url.origin === sw.location.origin &&
+    url.pathname.startsWith('/fonts/') &&
+    /\.(ttf|otf|woff2?)$/i.test(url.pathname),
+  new CacheFirst({
+    cacheName: 'pdf-fonts-cache',
+    plugins: [
+      new ExpirationPlugin({
+        maxEntries: 8,
+        maxAgeSeconds: 60 * 60 * 24 * 365,
+      }),
+      new CacheableResponsePlugin({
+        statuses: [0, 200],
+      }),
+    ],
+  })
+);
 
 registerRoute(
   /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -203,6 +254,9 @@ sw.addEventListener('push', (event) => {
     body?: string;
     url?: string;
     openingId?: string;
+    convId?: string;
+    channel?: string;
+    broadcastId?: string;
     tag?: string;
     icon?: string;
     badge?: string;
@@ -224,24 +278,17 @@ sw.addEventListener('push', (event) => {
     }
   }
 
-  const resolveSameOriginAsset = (candidate: string | undefined, fallback: string): string => {
-    if (!candidate) return fallback;
-    try {
-      const parsed = new URL(candidate, sw.location.origin);
-      if (parsed.origin === sw.location.origin) return parsed.href;
-    } catch {
-      // Fall back to precached brand icon
-    }
-    return fallback;
-  };
-
   const title = payload.title || 'HCN Staff';
   const body = payload.body || 'Bạn có cập nhật mới từ HCN Staff.';
-  const iconUrl = resolveSameOriginAsset(payload.icon, defaultIconUrl);
-  const badgeUrl = resolveSameOriginAsset(payload.badge, defaultBadgeUrl);
+  const iconUrl = resolveSameOriginUrl(payload.icon, defaultIconUrl);
+  const badgeUrl = resolveSameOriginUrl(payload.badge, defaultBadgeUrl);
   const tag =
     payload.tag ||
-    (payload.openingId
+    (payload.convId
+      ? `hcn-chat-${payload.convId}`
+      : payload.broadcastId
+      ? `hcn-bcast-${payload.broadcastId}`
+      : payload.openingId
       ? `hcn-${payload.openingId}-${Date.now().toString(36)}`
       : `hcn-general-${Date.now().toString(36)}`);
   const requiresConfirmation = Boolean(payload.requiresConfirmation);
@@ -249,6 +296,9 @@ sw.addEventListener('push', (event) => {
   const dataPayload = {
     url: payload.url || '/',
     openingId: payload.openingId || null,
+    convId: payload.convId || null,
+    channel: payload.channel || null,
+    broadcastId: payload.broadcastId || null,
     requiresConfirmation,
   };
 
@@ -287,6 +337,10 @@ sw.addEventListener('push', (event) => {
             title,
             body,
             openingId: payload.openingId || null,
+            convId: payload.convId || null,
+            channel: payload.channel || null,
+            broadcastId: payload.broadcastId || null,
+            url: payload.url || '/',
             requiresConfirmation,
             tag,
           });
@@ -298,13 +352,25 @@ sw.addEventListener('push', (event) => {
   event.waitUntil(Promise.all([showSafely, notifyClients]));
 });
 
-// Notification click handler: focus open window or open the app to the linked opening
+// Notification click handler: focus open window or open the app to the linked opening/chat
 sw.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const data = event.notification.data || {};
   const openingId = data.openingId || null;
-  const targetPath = openingId ? `/?openingId=${encodeURIComponent(openingId)}` : data.url || '/';
-  const targetUrl = new URL(targetPath, sw.location.origin).href;
+  const convId = data.convId || null;
+  const channel = data.channel || null;
+  const broadcastId = data.broadcastId || null;
+  const fallbackHomeUrl = new URL('/', sw.location.origin).href;
+  const targetPath = convId
+    ? `/?tab=messages&convId=${encodeURIComponent(convId)}`
+    : channel === 'broadcast' || broadcastId
+    ? `/?tab=messages&channel=broadcast${
+        broadcastId ? `&broadcastId=${encodeURIComponent(broadcastId)}` : ''
+      }`
+    : openingId
+    ? `/?openingId=${encodeURIComponent(openingId)}`
+    : data.url || '/';
+  const targetUrl = resolveSameOriginUrl(targetPath, fallbackHomeUrl);
 
   event.waitUntil(
     sw.clients
@@ -312,7 +378,14 @@ sw.addEventListener('notificationclick', (event) => {
       .then((clientList) => {
         for (const client of clientList) {
           if (client.url.startsWith(sw.location.origin)) {
-            client.postMessage({ type: 'HCN_OPEN_FROM_PUSH', openingId });
+            client.postMessage({
+              type: 'HCN_OPEN_FROM_PUSH',
+              openingId,
+              convId,
+              channel,
+              broadcastId,
+              url: targetPath,
+            });
             return client.focus().catch(() => sw.clients.openWindow(targetUrl));
           }
         }

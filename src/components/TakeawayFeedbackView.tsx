@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Loader2,
@@ -24,12 +24,14 @@ import {
   feedbackStatusLabel,
 } from '../utils/takeawayUtils';
 import { ClearableInput, ClearableTextarea } from './ClearableFields';
+import type { FeedbackViewTrigger } from '../utils/taskNavigation';
 
 interface TakeawayFeedbackViewProps {
   sessionCapabilities: SessionCapabilities;
   kiosks: TakeawayKiosk[];
   feedbacks: KioskFeedback[];
   users: UserProfile[];
+  initialTrigger?: FeedbackViewTrigger | null;
   onCreateFeedback: (payload: KioskFeedbackPayloadInput) => Promise<void>;
   onUpdateFeedbackStatus: (params: {
     feedbackId: string;
@@ -53,6 +55,7 @@ export const TakeawayFeedbackView: React.FC<TakeawayFeedbackViewProps> = ({
   kiosks,
   feedbacks,
   users,
+  initialTrigger = null,
   onCreateFeedback,
   onUpdateFeedbackStatus,
 }) => {
@@ -75,8 +78,32 @@ export const TakeawayFeedbackView: React.FC<TakeawayFeedbackViewProps> = ({
   const [formError, setFormError] = useState<string | null>(null);
 
   // Filter state
-  const [statusFilter, setStatusFilter] = useState<'all' | KioskFeedbackStatus>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'unresolved' | KioskFeedbackStatus>('all');
   const [kioskFilter, setKioskFilter] = useState<string>('all');
+
+  useEffect(() => {
+    if (!initialTrigger) return;
+    if (initialTrigger.kind === 'unresolved') {
+      setStatusFilter('unresolved');
+      setKioskFilter(
+        initialTrigger.kioskId && kiosks.some((k) => k.id === initialTrigger.kioskId)
+          ? initialTrigger.kioskId
+          : 'all'
+      );
+      if (sessionCapabilities.canManageAssignedKiosks) {
+        setFormExpanded(false);
+      }
+      window.setTimeout(() => {
+        document
+          .getElementById('feedback-list-section')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 80);
+    } else {
+      setStatusFilter('all');
+      setKioskFilter('all');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialTrigger?.nonce]);
 
   // Resolution state keyed by feedbackId
   const [resolutionDrafts, setResolutionDrafts] = useState<
@@ -86,7 +113,11 @@ export const TakeawayFeedbackView: React.FC<TakeawayFeedbackViewProps> = ({
 
   const filteredFeedbacks = useMemo(() => {
     return feedbacks.filter((fb) => {
-      if (statusFilter !== 'all' && fb.status !== statusFilter) return false;
+      if (statusFilter === 'unresolved') {
+        if (fb.status !== 'open' && fb.status !== 'in_progress') return false;
+      } else if (statusFilter !== 'all' && fb.status !== statusFilter) {
+        return false;
+      }
       if (kioskFilter !== 'all' && fb.kioskId !== kioskFilter) return false;
       return true;
     });
@@ -287,7 +318,10 @@ export const TakeawayFeedbackView: React.FC<TakeawayFeedbackViewProps> = ({
       </section>
 
       {/* Feedback Feed & Scoped Management */}
-      <section className="lg:col-span-7 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
+      <section
+        id="feedback-list-section"
+        className="lg:col-span-7 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden scroll-mt-16"
+      >
         <div className="px-4 py-3.5 border-b border-zinc-200 dark:border-zinc-800 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -320,6 +354,7 @@ export const TakeawayFeedbackView: React.FC<TakeawayFeedbackViewProps> = ({
             {(
               [
                 { id: 'all', label: 'Tất cả' },
+                { id: 'unresolved', label: 'Chưa xong' },
                 { id: 'open', label: 'Mới tiếp nhận' },
                 { id: 'in_progress', label: 'Đang xử lý' },
                 { id: 'resolved', label: 'Đã khắc phục' },
@@ -329,7 +364,7 @@ export const TakeawayFeedbackView: React.FC<TakeawayFeedbackViewProps> = ({
                 key={opt.id}
                 type="button"
                 onClick={() => setStatusFilter(opt.id)}
-                className={`h-8 px-3 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                className={`min-h-[40px] sm:min-h-0 sm:h-8 px-3 rounded-lg text-xs font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 touch-manipulation ${
                   statusFilter === opt.id
                     ? 'bg-orange-600 text-white'
                     : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700'

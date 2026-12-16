@@ -137,6 +137,15 @@
           "type": "string",
           "maxLength": 120
         },
+        "avatarDataUrl": {
+          "type": "string",
+          "maxLength": 80000,
+          "pattern": "^(|data:image/(webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+)$"
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 300
+        },
         "isActive": {
           "type": "boolean"
         },
@@ -195,6 +204,10 @@
         "phone": {
           "type": "string",
           "maxLength": 40
+        },
+        "birthDate": {
+          "type": "string",
+          "maxLength": 10
         },
         "email": {
           "type": "string",
@@ -545,11 +558,17 @@
             "confirmation_requested",
             "staff_response",
             "kiosk_shift_assigned",
+            "kiosk_shift_swap_request",
+            "kiosk_shift_swap_response",
+            "kiosk_shift_swap_result",
             "kiosk_feedback",
             "attendance_adjustment_request",
             "attendance_adjustment_result",
             "salary_advance_request",
-            "salary_advance_result"
+            "salary_advance_result",
+            "payroll_period_closed",
+            "official_payslip_disputed",
+            "official_payslip_resolved"
           ]
         },
         "title": {
@@ -1525,6 +1544,12 @@
             "kiosk_toggle",
             "kiosk_shift_create",
             "kiosk_shift_delete",
+            "kiosk_shift_swap_request",
+            "kiosk_shift_swap_respond",
+            "kiosk_shift_swap_review",
+            "kiosk_shift_swap_cancel",
+            "kiosk_checklist_template_save",
+            "kiosk_checklist_submit",
             "kiosk_checkin",
             "kiosk_checkout",
             "attendance_manual_create",
@@ -1541,12 +1566,17 @@
             "payroll_shift_rate_save",
             "payroll_entry_save",
             "payroll_entry_delete",
+            "payroll_period_close",
+            "payroll_period_reopen",
+            "official_payslip_ack",
+            "official_payslip_resolve",
             "feedback_create",
             "feedback_update",
             "user_create",
             "user_update",
             "user_lock_toggle",
             "user_delete",
+            "profile_self_update",
             "staff_code_config",
             "staff_code_backfill",
             "google_approve",
@@ -1555,6 +1585,11 @@
             "unit_update",
             "unit_toggle",
             "unit_delete",
+            "chat_group_create",
+            "chat_group_update",
+            "chat_broadcast_create",
+            "chat_message_pin",
+            "chat_message_delete",
             "system_sync",
             "system_import"
           ]
@@ -1567,17 +1602,24 @@
             "dayoff",
             "kiosk",
             "kiosk_shift",
+            "kiosk_shift_swap",
+            "kiosk_checklist_template",
+            "kiosk_checklist_submission",
             "attendance",
             "attendance_adjustment",
             "salary_advance",
             "payroll_standard_days",
             "payroll_shift_rate",
             "payroll_entry",
+            "payroll_period",
+            "official_payslip",
             "feedback",
             "user",
             "staff_code_config",
             "unit",
             "google_request",
+            "chat_conversation",
+            "chat_broadcast",
             "system"
           ]
         },
@@ -1801,6 +1843,325 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "kind", "userId", "userName", "userCode", "storeId", "title", "amount", "recurrence", "targetMonth", "isActive", "note", "managerUids", "createdByUserId", "createdByUid", "createdByName", "createdAt", "updatedAt"]
+    },
+    "KioskShiftSwapRequest": {
+      "title": "KioskShiftSwapRequest",
+      "description": "Peer-confirmed and manager-approved shift giveaway or two-way swap request for takeaway kiosks.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "swapMode": { "type": "string", "enum": ["give_away", "two_way_swap"] },
+        "workDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "kioskId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceShiftId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceShiftName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "sourceStartTime": { "type": "string", "minLength": 5, "maxLength": 5, "pattern": "^([01]\\d|2[0-3]):([0-5]\\d)$" },
+        "sourceEndTime": { "type": "string", "minLength": 5, "maxLength": 5, "pattern": "^([01]\\d|2[0-3]):([0-5]\\d)$" },
+        "targetShiftId": { "type": "string", "maxLength": 128 },
+        "targetWorkDate": { "type": "string", "maxLength": 10 },
+        "targetKioskId": { "type": "string", "maxLength": 128 },
+        "targetShiftName": { "type": "string", "maxLength": 80 },
+        "targetStartTime": { "type": "string", "maxLength": 5 },
+        "targetEndTime": { "type": "string", "maxLength": 5 },
+        "requesterUserId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requesterName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "targetUserId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending_peer", "pending_manager", "approved", "rejected", "cancelled"] },
+        "peerNote": { "type": "string", "maxLength": 500 },
+        "peerRespondedAt": { "type": "string", "format": "date-time" },
+        "reviewedByUserId": { "type": "string", "maxLength": 128 },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "participantUids": { "type": "array" },
+        "managerUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "swapMode", "workDate", "storeId", "kioskId",
+        "sourceShiftId", "sourceShiftName", "sourceStartTime", "sourceEndTime",
+        "targetShiftId", "targetWorkDate", "targetKioskId", "targetShiftName", "targetStartTime", "targetEndTime",
+        "requesterUserId", "requesterUid", "requesterName",
+        "targetUserId", "targetUid", "targetName",
+        "reason", "status", "peerNote", "peerRespondedAt",
+        "reviewedByUserId", "reviewedByUid", "reviewedByName", "reviewedAt", "reviewNote",
+        "participantUids", "managerUids", "createdAt", "updatedAt"
+      ]
+    },
+    "KioskChecklistTemplate": {
+      "title": "KioskChecklistTemplate",
+      "description": "Global or per-kiosk opening and closing checklist template configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scopeType": { "type": "string", "enum": ["global", "kiosk"] },
+        "kioskId": { "type": "string", "maxLength": 128 },
+        "useGlobalDefault": { "type": "boolean" },
+        "openingItems": { "type": "array" },
+        "closingItems": { "type": "array" },
+        "updatedByUserId": { "type": "string", "maxLength": 128 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "scopeType", "kioskId", "useGlobalDefault",
+        "openingItems", "closingItems",
+        "updatedByUserId", "updatedByUid", "updatedByName",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "KioskChecklistSubmission": {
+      "title": "KioskChecklistSubmission",
+      "description": "Submitted opening or closing shift checklist linked to a shift and attendance record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shiftId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "attendanceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kioskId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "phase": { "type": "string", "enum": ["opening", "closing"] },
+        "workDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "entries": { "type": "array" },
+        "totalItems": { "type": "integer" },
+        "completedCount": { "type": "integer" },
+        "totalRequired": { "type": "integer" },
+        "completedRequiredCount": { "type": "integer" },
+        "issueCount": { "type": "integer" },
+        "managerUids": { "type": "array" },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "shiftId", "attendanceId", "kioskId", "storeId",
+        "phase", "workDate", "userId", "userUid", "userName",
+        "entries", "totalItems", "completedCount", "totalRequired",
+        "completedRequiredCount", "issueCount", "managerUids",
+        "submittedAt", "updatedAt"
+      ]
+    },
+    "PayrollPeriod": {
+      "title": "PayrollPeriod",
+      "description": "Monthly payroll period lock state per store/unit controlling input freezes and official payslip revisions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "periodKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetMonth": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^\\d{4}-(0[1-9]|1[0-2])$" },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "storeName": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["locked", "reopened"] },
+        "revision": { "type": "integer" },
+        "staffCount": { "type": "integer" },
+        "totalNetPayVnd": { "type": "integer" },
+        "closingNote": { "type": "string", "maxLength": 500 },
+        "closedByUserId": { "type": "string", "maxLength": 128 },
+        "closedByUid": { "type": "string", "maxLength": 128 },
+        "closedByName": { "type": "string", "maxLength": 120 },
+        "closedAt": { "type": "string", "format": "date-time" },
+        "reopenReason": { "type": "string", "maxLength": 500 },
+        "reopenedByUserId": { "type": "string", "maxLength": 128 },
+        "reopenedByUid": { "type": "string", "maxLength": 128 },
+        "reopenedByName": { "type": "string", "maxLength": 120 },
+        "reopenedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "periodKey", "targetMonth", "storeId", "storeName",
+        "status", "revision", "staffCount", "totalNetPayVnd", "closingNote",
+        "closedByUserId", "closedByUid", "closedByName", "closedAt",
+        "reopenReason", "reopenedByUserId", "reopenedByUid", "reopenedByName", "reopenedAt",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "OfficialPayslip": {
+      "title": "OfficialPayslip",
+      "description": "Immutable monthly payslip snapshot issued on payroll period lock with staff acknowledgement and dispute resolution.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "payslipKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "periodKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetMonth": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^\\d{4}-(0[1-9]|1[0-2])$" },
+        "storeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "storeName": { "type": "string", "maxLength": 160 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userUid": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "userCode": { "type": "string", "maxLength": 32 },
+        "role": { "type": "string", "enum": ["admin", "owner", "chain_manager", "manager", "store_manager", "shop_manager", "staff"] },
+        "revision": { "type": "integer" },
+        "periodStatus": { "type": "string", "enum": ["locked", "superseded"] },
+        "standardDays": { "type": "integer" },
+        "scheduledShiftCount": { "type": "integer" },
+        "workedShiftCount": { "type": "integer" },
+        "plannedHoursTotal": { "type": "number" },
+        "workedHoursTotal": { "type": "number" },
+        "workedShiftPayVnd": { "type": "integer" },
+        "allowancesVnd": { "type": "integer" },
+        "bonusesVnd": { "type": "integer" },
+        "deductionsVnd": { "type": "integer" },
+        "advancesVnd": { "type": "integer" },
+        "netPayVnd": { "type": "integer" },
+        "lineItems": { "type": "array" },
+        "shiftSummaries": { "type": "array" },
+        "staffAckStatus": { "type": "string", "enum": ["pending", "confirmed", "disputed"] },
+        "staffAckNote": { "type": "string", "maxLength": 500 },
+        "staffAckAt": { "type": "string", "format": "date-time" },
+        "managerResolutionNote": { "type": "string", "maxLength": 500 },
+        "resolvedByUserId": { "type": "string", "maxLength": 128 },
+        "resolvedByUid": { "type": "string", "maxLength": 128 },
+        "resolvedByName": { "type": "string", "maxLength": 120 },
+        "resolvedAt": { "type": "string", "format": "date-time" },
+        "closedByUserId": { "type": "string", "maxLength": 128 },
+        "closedByName": { "type": "string", "maxLength": 120 },
+        "closedAt": { "type": "string", "format": "date-time" },
+        "managerUids": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "payslipKey", "periodKey", "targetMonth", "storeId", "storeName",
+        "userId", "userUid", "userName", "userCode", "role",
+        "revision", "periodStatus", "standardDays", "scheduledShiftCount", "workedShiftCount",
+        "plannedHoursTotal", "workedHoursTotal", "workedShiftPayVnd",
+        "allowancesVnd", "bonusesVnd", "deductionsVnd", "advancesVnd", "netPayVnd",
+        "lineItems", "shiftSummaries",
+        "staffAckStatus", "staffAckNote", "staffAckAt",
+        "managerResolutionNote", "resolvedByUserId", "resolvedByUid", "resolvedByName", "resolvedAt",
+        "closedByUserId", "closedByName", "closedAt", "managerUids", "updatedAt"
+      ]
+    },
+    "ChatConversation": {
+      "title": "ChatConversation",
+      "description": "Internal 1-1 direct chat or manager-created group chat thread with pinned message summary and latest activity metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["direct", "group"] },
+        "channelMode": { "type": "string", "enum": ["standard", "announcement"] },
+        "avatarDataUrl": { "type": "string", "maxLength": 80000, "pattern": "^(|data:image/(webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+)$" },
+        "directPairKey": { "type": "string", "maxLength": 160 },
+        "title": { "type": "string", "maxLength": 120 },
+        "scopeType": { "type": "string", "enum": ["general", "store", "kiosk"] },
+        "scopeStoreId": { "type": "string", "maxLength": 128 },
+        "scopeKioskId": { "type": "string", "maxLength": 128 },
+        "memberIds": { "type": "array" },
+        "memberUids": { "type": "array" },
+        "adminUserIds": { "type": "array" },
+        "adminUids": { "type": "array" },
+        "createdByUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lastMessageId": { "type": "string", "maxLength": 128 },
+        "lastMessageType": { "type": "string", "enum": ["text", "image", "system"] },
+        "lastMessagePreview": { "type": "string", "maxLength": 300 },
+        "lastSenderUserId": { "type": "string", "maxLength": 128 },
+        "lastSenderName": { "type": "string", "maxLength": 120 },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "pinnedMessageId": { "type": "string", "maxLength": 128 },
+        "pinnedMessagePreview": { "type": "string", "maxLength": 300 },
+        "pinnedSenderName": { "type": "string", "maxLength": 120 },
+        "pinnedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "kind", "directPairKey", "title", "scopeType", "scopeStoreId", "scopeKioskId",
+        "memberIds", "memberUids", "adminUserIds", "adminUids", "createdByUserId", "createdByUid",
+        "lastMessageId", "lastMessageType", "lastMessagePreview", "lastSenderUserId", "lastSenderName", "lastMessageAt",
+        "pinnedMessageId", "pinnedMessagePreview", "pinnedSenderName", "pinnedAt", "createdAt", "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual message inside a direct or group conversation supporting text, compressed inline photo Data URL, reply quote, pin, and soft-delete recall.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "senderRole": { "type": "string", "enum": ["admin", "owner", "chain_manager", "manager", "store_manager", "shop_manager", "staff"] },
+        "messageType": { "type": "string", "enum": ["text", "image", "system"] },
+        "body": { "type": "string", "maxLength": 2000 },
+        "imageDataUrl": { "type": "string", "maxLength": 220000, "pattern": "^(|data:image/(webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+)$" },
+        "replyToMessageId": { "type": "string", "maxLength": 128 },
+        "replyToSenderName": { "type": "string", "maxLength": 120 },
+        "replyToPreview": { "type": "string", "maxLength": 240 },
+        "isPinned": { "type": "boolean" },
+        "pinnedByUserId": { "type": "string", "maxLength": 128 },
+        "pinnedByName": { "type": "string", "maxLength": 120 },
+        "pinnedAt": { "type": "string", "format": "date-time" },
+        "isDeleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "conversationId", "senderUserId", "senderUid", "senderName", "senderRole",
+        "messageType", "body", "imageDataUrl", "replyToMessageId", "replyToSenderName", "replyToPreview",
+        "isPinned", "pinnedByUserId", "pinnedByName", "pinnedAt", "isDeleted", "createdAt", "updatedAt"
+      ]
+    },
+    "ChatBroadcast": {
+      "title": "ChatBroadcast",
+      "description": "System-wide or chain/store/kiosk/department scoped broadcast announcement authored by managers or above.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["system", "unit"] },
+        "targetScope": { "type": "string", "enum": ["all", "chain", "store", "kiosk", "department"] },
+        "targetStoreId": { "type": "string", "maxLength": 128 },
+        "targetStoreName": { "type": "string", "maxLength": 160 },
+        "targetKioskId": { "type": "string", "maxLength": 128 },
+        "targetKioskName": { "type": "string", "maxLength": 160 },
+        "targetDepartment": { "type": "string", "maxLength": 120 },
+        "priority": { "type": "string", "enum": ["normal", "important"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "imageDataUrl": { "type": "string", "maxLength": 220000, "pattern": "^(|data:image/(webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+)$" },
+        "isPinned": { "type": "boolean" },
+        "senderUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "senderRole": { "type": "string", "enum": ["admin", "owner", "chain_manager", "manager", "store_manager", "shop_manager", "staff"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "category", "targetScope", "targetStoreId", "targetStoreName", "targetKioskId", "targetKioskName",
+        "targetDepartment", "priority", "title", "body", "imageDataUrl", "isPinned",
+        "senderUserId", "senderUid", "senderName", "senderRole", "createdAt", "updatedAt"
+      ]
+    },
+    "UserChatState": {
+      "title": "UserChatState",
+      "description": "Per-user per-conversation or broadcast-inbox read cursor, mute toggle, and acknowledged broadcast list.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetType": { "type": "string", "enum": ["conversation", "broadcast_inbox"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lastReadAt": { "type": "string", "format": "date-time" },
+        "isMuted": { "type": "boolean" },
+        "acknowledgedIds": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "userId", "targetType", "targetId", "lastReadAt", "isMuted", "acknowledgedIds", "updatedAt"]
     }
   },
   "firestore": {
@@ -1965,6 +2326,60 @@
         "$ref": "#/entities/PayrollAdjustmentEntry"
       },
       "description": "Payroll allowances, bonuses, and deductions configured per staff (monthly fixed or ad-hoc month)."
+    },
+    "/kioskShiftSwaps/{swapId}": {
+      "schema": {
+        "$ref": "#/entities/KioskShiftSwapRequest"
+      },
+      "description": "Shift swap and handover requests requiring peer confirmation and scoped manager approval."
+    },
+    "/kioskChecklistTemplates/{templateId}": {
+      "schema": {
+        "$ref": "#/entities/KioskChecklistTemplate"
+      },
+      "description": "Standardized global default ('global') and per-kiosk ('{kioskId}') opening/closing checklists."
+    },
+    "/kioskChecklistSubmissions/{submissionId}": {
+      "schema": {
+        "$ref": "#/entities/KioskChecklistSubmission"
+      },
+      "description": "Completed shift opening and closing checklists tied to GPS check-in and check-out records."
+    },
+    "/payrollPeriods/{periodId}": {
+      "schema": {
+        "$ref": "#/entities/PayrollPeriod"
+      },
+      "description": "Monthly payroll closing periods per store/unit enforcing data lock on attendance, entries, and advances."
+    },
+    "/officialPayslips/{payslipId}": {
+      "schema": {
+        "$ref": "#/entities/OfficialPayslip"
+      },
+      "description": "Frozen official monthly payslip snapshots with staff confirmation or dispute workflows."
+    },
+    "/conversations/{convId}": {
+      "schema": {
+        "$ref": "#/entities/ChatConversation"
+      },
+      "description": "Internal 1-1 and group chat threads with member access lists and pinned/last message metadata."
+    },
+    "/conversations/{convId}/messages/{msgId}": {
+      "schema": {
+        "$ref": "#/entities/ChatMessage"
+      },
+      "description": "Messages belonging to a direct or group conversation guarded by parent membership."
+    },
+    "/chatBroadcasts/{broadcastId}": {
+      "schema": {
+        "$ref": "#/entities/ChatBroadcast"
+      },
+      "description": "System-wide and chain/store/kiosk/department scoped broadcast announcements."
+    },
+    "/userChatStates/{stateId}": {
+      "schema": {
+        "$ref": "#/entities/UserChatState"
+      },
+      "description": "Per-user read cursors, mute toggles, and broadcast acknowledgements."
     }
   }
 }

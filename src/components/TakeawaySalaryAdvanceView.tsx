@@ -1,10 +1,11 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Banknote,
   CalendarClock,
   Check,
   CheckCircle2,
   Loader2,
+  Lock,
   Plus,
   RotateCcw,
   Wallet,
@@ -12,6 +13,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type {
+  PayrollPeriod,
   SalaryAdvancePayloadInput,
   SalaryAdvanceRequest,
   SalaryAdvanceStatus,
@@ -24,12 +26,19 @@ import {
   canActorReviewSalaryAdvanceStep,
   canApproveSalaryAdvanceRole,
   canManagerReviewScopedRequest,
+  isPayrollPeriodLockedForMonthAndStore,
   MAX_SALARY_ADVANCE_VND,
   MIN_SALARY_ADVANCE_VND,
 } from '../lib/firestoreValidation';
 import { formatFullDisplayDate, formatYMD } from '../utils/scheduleUtils';
 import { formatCurrencyVND, salaryAdvanceStatusLabel } from '../utils/takeawayUtils';
 import { ClearableInput } from './ClearableFields';
+import type { SalaryAdvanceTrigger } from '../utils/taskNavigation';
+import {
+  filterQueueByStore,
+  resolveBatchSelectableIds,
+  summarizeBatchResult,
+} from '../utils/unifiedOpsUtils';
 
 interface TakeawaySalaryAdvanceViewProps {
   currentUser: UserProfile;
@@ -39,6 +48,7 @@ interface TakeawaySalaryAdvanceViewProps {
   stores: TakeawayStore[];
   kiosks: TakeawayKiosk[];
   requests: SalaryAdvanceRequest[];
+  payrollPeriods?: PayrollPeriod[];
   canApprove: boolean;
   attendancePendingCount?: number;
   isLoading?: boolean;
@@ -51,6 +61,7 @@ interface TakeawaySalaryAdvanceViewProps {
   ) => Promise<void>;
   onMarkDisbursed: (reqId: string, note?: string) => Promise<void>;
   onCancelAdvance: (reqId: string) => Promise<void>;
+  initialTrigger?: SalaryAdvanceTrigger | null;
 }
 
 const AMOUNT_PRESETS = [500_000, 1_000_000, 2_000_000, 3_000_000] as const;
@@ -63,6 +74,7 @@ export const TakeawaySalaryAdvanceView: React.FC<TakeawaySalaryAdvanceViewProps>
   stores,
   kiosks,
   requests,
+  payrollPeriods = [],
   canApprove,
   attendancePendingCount = 0,
   isLoading = false,
@@ -71,6 +83,7 @@ export const TakeawaySalaryAdvanceView: React.FC<TakeawaySalaryAdvanceViewProps>
   onReviewAdvance,
   onMarkDisbursed,
   onCancelAdvance,
+  initialTrigger = null,
 }) => {
   const todayYMD = useMemo(() => formatYMD(new Date()), []);
   const currentMonthYM = useMemo(() => todayYMD.slice(0, 7), [todayYMD]);
@@ -82,12 +95,22 @@ export const TakeawaySalaryAdvanceView: React.FC<TakeawaySalaryAdvanceViewProps>
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | SalaryAdvanceStatus>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'actionable' | SalaryAdvanceStatus>('all');
   const [storeFilter, setStoreFilter] = useState<string>('all');
   const [monthFilter, setMonthFilter] = useState<string>('');
 
-  // Action busy / modal state
+  // Action busy / modal / batch state
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [batchBusy, setBatchBusy] = useState<'approved' | 'rejected' | null>(null);
+  const [batchRejectOpen, setBatchRejectOpen] = useState(false);
+  const [batchRejectNote, setBatchRejectNote] = useState('');
+  const [batchRejectError, setBatchRejectError] = useState<string | null>(null);
+  const [batchBanner, setBatchBanner] = useState<{
+    title: string;
+    message: string;
+    tone: 'success' | 'warning' | 'error';
+  } | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [formStoreId, setFormStoreId] = useState('');
   const [formKioskId, setFormKioskId] = useState('');
@@ -192,15 +215,69 @@ export const TakeawaySalaryAdvanceView: React.FC<TakeawaySalaryAdvanceViewProps>
     assignedKioskIds,
   ]);
 
-  const pendingApprovalsForMe = useMemo(
-    () => scopedRequests.filter((r) => getReviewStep(r) !== null),
-    [scopedRequests, getReviewStep]
+  const isAdvanceLocked = useCallback(
+    (req: Pick<SalaryAdvanceRequest, 'targetMonth' | 'storeId'>): boolean =>
+      isPayrollPeriodLockedForMonthAndStore({
+        periods: payrollPeriods,
+        targetMonth: req.targetMonth,
+        storeId: req.storeId,
+      }),
+    [payrollPeriods]
   );
+
+  const isCreateMonthLocked = useMemo(
+    () =>
+      Boolean(formStoreId && formTargetMonth) &&
+      isPayrollPeriodLockedForMonthAndStore({
+        periods: payrollPeriods,
+        targetMonth: formTargetMonth,
+        storeId: formStoreId,
+      }),
+    [payrollPeriods, formTargetMonth, formStoreId]
+  );
+
+  const pendingApprovalsForMe = useMemo(
+    () => scopedRequests.filter((r) => getReviewStep(r) !== null && !isAdvanceLocked(r)),
+    [scopedRequests, getReviewStep, isAdvanceLocked]
+  );
+
+  const filteredPendingApprovalsForMe = useMemo(
+    () =>
+      filterQueueByStore({
+        items: pendingApprovalsForMe,
+        storeFilter,
+        getStoreId: (r) =>
+          r.storeId || (r.kioskId ? kioskMap.get(r.kioskId)?.storeId || '' : ''),
+      }),
+    [pendingApprovalsForMe, storeFilter, kioskMap]
+  );
+
+  const selectablePendingIds = useMemo(
+    () =>
+      resolveBatchSelectableIds({
+        items: filteredPendingApprovalsForMe,
+        getId: (r) => r.id,
+        canSelect: (r) => getReviewStep(r) !== null && !isAdvanceLocked(r),
+      }),
+    [filteredPendingApprovalsForMe, getReviewStep, isAdvanceLocked]
+  );
+
+  useEffect(() => {
+    const valid = new Set(selectablePendingIds);
+    setSelectedIds((prev) => {
+      const next = prev.filter((id) => valid.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [selectablePendingIds]);
 
   const filteredRequests = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return scopedRequests.filter((req) => {
-      if (statusFilter !== 'all' && req.status !== statusFilter) return false;
+      if (statusFilter === 'actionable') {
+        if (getReviewStep(req) === null || isAdvanceLocked(req)) return false;
+      } else if (statusFilter !== 'all' && req.status !== statusFilter) {
+        return false;
+      }
       if (storeFilter !== 'all' && req.storeId !== storeFilter) return false;
       if (monthFilter && req.targetMonth !== monthFilter) return false;
       if (q) {
@@ -220,7 +297,7 @@ export const TakeawaySalaryAdvanceView: React.FC<TakeawaySalaryAdvanceViewProps>
       }
       return true;
     });
-  }, [scopedRequests, statusFilter, storeFilter, monthFilter, searchQuery, storeMap, kioskMap]);
+  }, [scopedRequests, statusFilter, storeFilter, monthFilter, searchQuery, storeMap, kioskMap, getReviewStep, isAdvanceLocked]);
 
   const hasActiveFilters = Boolean(
     searchQuery.trim() || statusFilter !== 'all' || storeFilter !== 'all' || monthFilter
@@ -288,6 +365,31 @@ export const TakeawaySalaryAdvanceView: React.FC<TakeawaySalaryAdvanceViewProps>
     setFormError(null);
     setCreateOpen(true);
   }
+
+  const lastHandledTriggerNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!initialTrigger) return;
+    if (lastHandledTriggerNonceRef.current === initialTrigger.nonce) return;
+    lastHandledTriggerNonceRef.current = initialTrigger.nonce;
+
+    if (initialTrigger.kind === 'pending_queue') {
+      setStatusFilter(canApprove ? 'actionable' : 'pending');
+      setSearchQuery('');
+      setStoreFilter('all');
+      setMonthFilter('');
+      setCreateOpen(false);
+      window.setTimeout(() => {
+        const el =
+          document.getElementById('salary-advance-pending-queue') ||
+          document.getElementById('salary-advance-list-section');
+        el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+    } else if (initialTrigger.kind === 'create') {
+      openCreateModal();
+    } else {
+      setStatusFilter('all');
+    }
+  }, [initialTrigger, canApprove]);
 
   async function handleCreateSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -374,6 +476,54 @@ export const TakeawaySalaryAdvanceView: React.FC<TakeawaySalaryAdvanceViewProps>
     } finally {
       setBusyId(null);
     }
+  }
+
+  async function runBatchAdvanceDecision(
+    decision: 'approved' | 'rejected',
+    reasonNote = ''
+  ) {
+    if (selectedIds.length === 0) return;
+    setBatchBusy(decision);
+    setBatchBanner(null);
+    const idSet = new Set(selectedIds);
+    const targets = pendingApprovalsForMe.filter((r) => idSet.has(r.id));
+    let succeededCount = 0;
+    const failedItems: Array<{ label: string; reason: string }> = [];
+
+    for (const req of targets) {
+      try {
+        await onReviewAdvance(req.id, decision, decision === 'rejected' ? reasonNote : undefined);
+        succeededCount += 1;
+      } catch (err) {
+        failedItems.push({
+          label: `${req.userName} (${formatCurrencyVND(req.amount)})`,
+          reason: err instanceof Error ? err.message : 'Lỗi xử lý',
+        });
+      }
+    }
+
+    setBatchBusy(null);
+    setSelectedIds([]);
+    setBatchBanner(
+      summarizeBatchResult({
+        actionLabel: decision === 'approved' ? 'duyệt ứng lương' : 'từ chối ứng lương',
+        succeededCount,
+        failedItems,
+      })
+    );
+  }
+
+  async function handleConfirmBatchReject(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = batchRejectNote.trim();
+    if (clean.length < 3) {
+      setBatchRejectError('Vui lòng nhập lý do từ chối chung (tối thiểu 3 ký tự).');
+      return;
+    }
+    setBatchRejectError(null);
+    await runBatchAdvanceDecision('rejected', clean);
+    setBatchRejectOpen(false);
+    setBatchRejectNote('');
   }
 
   const parsedPreviewAmount = Number(String(formAmount).replace(/[^\d]/g, '')) || 0;
@@ -487,31 +637,165 @@ export const TakeawaySalaryAdvanceView: React.FC<TakeawaySalaryAdvanceViewProps>
 
       {/* Pending Approvals Queue for Authorized Managers / Owners / Admin */}
       {canApprove && pendingApprovalsForMe.length > 0 && (
-        <section className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
-          <div className="px-4 py-3 bg-orange-50/70 dark:bg-orange-950/20 border-b border-orange-200/80 dark:border-orange-900/50 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Banknote className="w-4 h-4 text-orange-600 shrink-0" />
-              <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                Đề xuất ứng lương cần duyệt ({pendingApprovalsForMe.length})
-              </h2>
+        <section
+          id="salary-advance-pending-queue"
+          className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden scroll-mt-16"
+        >
+          <div className="px-4 py-3 bg-orange-50/70 dark:bg-orange-950/20 border-b border-orange-200/80 dark:border-orange-900/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div>
+              <div className="flex items-center gap-2">
+                <Banknote className="w-4 h-4 text-orange-600 shrink-0" />
+                <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  Đề xuất ứng lương cần duyệt ({filteredPendingApprovalsForMe.length}
+                  {storeFilter !== 'all' ? `/${pendingApprovalsForMe.length}` : ''})
+                </h2>
+              </div>
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                Hệ thống chặn tự duyệt đề xuất của chính mình
+              </p>
             </div>
-            <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
-              Hệ thống chặn tự duyệt đề xuất của chính mình
-            </span>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {stores.length > 0 && (
+                <select
+                  value={storeFilter}
+                  onChange={(e) => setStoreFilter(e.target.value)}
+                  aria-label="Lọc nhanh hàng đợi ứng lương theo cửa hàng"
+                  className="min-h-[38px] px-2.5 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-800 dark:text-zinc-100"
+                >
+                  <option value="all">Tất cả cửa hàng</option>
+                  {stores.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.code ? `${s.code} · ` : ''}
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {selectablePendingIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedIds((prev) =>
+                      prev.length === selectablePendingIds.length ? [] : selectablePendingIds
+                    )
+                  }
+                  className="min-h-[38px] px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  {selectedIds.length === selectablePendingIds.length
+                    ? 'Bỏ chọn tất cả'
+                    : `Chọn tất cả hợp lệ (${selectablePendingIds.length})`}
+                </button>
+              )}
+            </div>
           </div>
 
+          {selectedIds.length > 0 && (
+            <div className="px-4 py-2.5 bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold font-mono tabular-nums">
+                Đã chọn {selectedIds.length} đề xuất ứng lương
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={batchBusy !== null}
+                  onClick={() => void runBatchAdvanceDecision('approved')}
+                  className="min-h-[38px] px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {batchBusy === 'approved' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Check className="w-3.5 h-3.5" />
+                  )}
+                  <span>Duyệt hàng loạt ({selectedIds.length})</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={batchBusy !== null}
+                  onClick={() => {
+                    setBatchRejectNote('');
+                    setBatchRejectError(null);
+                    setBatchRejectOpen(true);
+                  }}
+                  className="min-h-[38px] px-3.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <XCircle className="w-3.5 h-3.5" />
+                  <span>Từ chối hàng loạt</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={batchBusy !== null}
+                  onClick={() => setSelectedIds([])}
+                  className="min-h-[38px] px-2.5 rounded-lg border border-white/25 dark:border-zinc-400 text-xs font-medium hover:bg-white/10 dark:hover:bg-zinc-200 cursor-pointer"
+                >
+                  Bỏ chọn
+                </button>
+              </div>
+            </div>
+          )}
+
+          {batchBanner && (
+            <div
+              className={`px-4 py-2.5 text-xs flex items-center justify-between gap-2 border-b ${
+                batchBanner.tone === 'success'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900/50 text-emerald-800 dark:text-emerald-200'
+                  : batchBanner.tone === 'warning'
+                  ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/50 text-amber-800 dark:text-amber-200'
+                  : 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-900/50 text-red-800 dark:text-red-200'
+              }`}
+            >
+              <div>
+                <strong className="font-semibold">{batchBanner.title}</strong> ·{' '}
+                <span>{batchBanner.message}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBatchBanner(null)}
+                aria-label="Đóng thông báo hàng loạt"
+                className="p-1 rounded hover:bg-black/5"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
-            {pendingApprovalsForMe.map((req) => {
+            {filteredPendingApprovalsForMe.length === 0 ? (
+              <div className="p-5 text-center text-xs text-zinc-500 dark:text-zinc-400">
+                Không có đề xuất ứng lương nào đang chờ duyệt tại cửa hàng đã chọn.
+              </div>
+            ) : (
+              filteredPendingApprovalsForMe.map((req) => {
               const store = storeMap.get(req.storeId);
               const kiosk = req.kioskId ? kioskMap.get(req.kioskId) : undefined;
-              const busy = busyId === req.id;
+              const busy = busyId === req.id || batchBusy !== null;
               const reviewStep = getReviewStep(req);
+              const isChecked = selectedIds.includes(req.id);
 
               return (
                 <div
                   key={`pending_adv_${req.id}`}
                   className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
                 >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <label
+                      className="min-w-[44px] min-h-[44px] -ml-2 -mt-1 flex items-center justify-center rounded-xl shrink-0 cursor-pointer hover:bg-orange-100/70 dark:hover:bg-orange-900/20"
+                      title="Chọn để xử lý hàng loạt"
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={batchBusy !== null}
+                        checked={isChecked}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setSelectedIds((prev) =>
+                            checked ? [...prev, req.id] : prev.filter((id) => id !== req.id)
+                          );
+                        }}
+                        aria-label={`Chọn đề xuất ứng lương của ${req.userName}`}
+                        className="w-4 h-4 accent-orange-600 rounded"
+                      />
+                    </label>
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
                       <span
@@ -577,6 +861,7 @@ export const TakeawaySalaryAdvanceView: React.FC<TakeawaySalaryAdvanceViewProps>
                       </p>
                     )}
                   </div>
+                  </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
@@ -610,13 +895,16 @@ export const TakeawaySalaryAdvanceView: React.FC<TakeawaySalaryAdvanceViewProps>
                   </div>
                 </div>
               );
-            })}
+            }))}
           </div>
         </section>
       )}
 
       {/* Main Salary Advance Directory & Filters */}
-      <section className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
+      <section
+        id="salary-advance-list-section"
+        className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden scroll-mt-16"
+      >
         <div className="px-4 py-3.5 border-b border-zinc-200 dark:border-zinc-800 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -656,11 +944,18 @@ export const TakeawaySalaryAdvanceView: React.FC<TakeawaySalaryAdvanceViewProps>
             />
             <select
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as 'all' | SalaryAdvanceStatus)}
+              onChange={(e) =>
+                setStatusFilter(e.target.value as 'all' | 'actionable' | SalaryAdvanceStatus)
+              }
               aria-label="Lọc theo trạng thái ứng lương"
               className="h-9 px-2.5 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-800 dark:text-zinc-100"
             >
               <option value="all">Tất cả trạng thái</option>
+              {canApprove && (
+                <option value="actionable">
+                  Chờ tôi duyệt ({pendingApprovalsForMe.length})
+                </option>
+              )}
               <option value="pending">Chờ duyệt</option>
               <option value="manager_approved">QL đã duyệt · Chờ Owner/Admin</option>
               <option value="approved">Đã duyệt (Chờ chi)</option>
@@ -751,6 +1046,7 @@ export const TakeawaySalaryAdvanceView: React.FC<TakeawaySalaryAdvanceViewProps>
                   const isMine = req.userId === currentUser.id;
                   const reviewStep = getReviewStep(req);
                   const canDisburseThis = canDisburseScoped(req);
+                  const locked = isAdvanceLocked(req);
                   const busy = busyId === req.id;
 
                   const statusClass =
@@ -819,6 +1115,12 @@ export const TakeawaySalaryAdvanceView: React.FC<TakeawaySalaryAdvanceViewProps>
 
                       <td className="py-3 px-3.5 align-top whitespace-nowrap">
                         <span className={statusClass}>{salaryAdvanceStatusLabel(req.status)}</span>
+                        {locked && (
+                          <div className="text-[11px] text-amber-700 dark:text-amber-400 inline-flex items-center gap-1 mt-0.5">
+                            <Lock className="w-3 h-3" />
+                            <span>Đã chốt kỳ {req.targetMonth}</span>
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-3 px-3.5 align-top text-right whitespace-nowrap">
@@ -827,21 +1129,23 @@ export const TakeawaySalaryAdvanceView: React.FC<TakeawaySalaryAdvanceViewProps>
                             <>
                               <button
                                 type="button"
-                                disabled={busy}
+                                disabled={busy || locked}
+                                title={locked ? `Kỳ lương ${req.targetMonth} đã chốt` : undefined}
                                 onClick={() => void handleApprove(req)}
-                                className="min-h-[36px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-semibold cursor-pointer"
+                                className="min-h-[36px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-[11px] font-semibold cursor-pointer"
                               >
                                 {reviewStep === 'stage1' ? 'Duyệt C1' : 'Chốt duyệt'}
                               </button>
                               <button
                                 type="button"
-                                disabled={busy}
+                                disabled={busy || locked}
+                                title={locked ? `Kỳ lương ${req.targetMonth} đã chốt` : undefined}
                                 onClick={() => {
                                   setActionModal({ kind: 'reject', req });
                                   setActionNote('');
                                   setActionError(null);
                                 }}
-                                className="min-h-[36px] px-2.5 rounded-lg border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30 text-[11px] font-semibold cursor-pointer"
+                                className="min-h-[36px] px-2.5 rounded-lg border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-45 disabled:cursor-not-allowed text-[11px] font-semibold cursor-pointer"
                               >
                                 Từ chối
                               </button>
@@ -850,13 +1154,14 @@ export const TakeawaySalaryAdvanceView: React.FC<TakeawaySalaryAdvanceViewProps>
                           {canDisburseThis && (
                             <button
                               type="button"
-                              disabled={busy}
+                              disabled={busy || locked}
+                              title={locked ? `Kỳ lương ${req.targetMonth} đã chốt` : undefined}
                               onClick={() => {
                                 setActionModal({ kind: 'disburse', req });
                                 setActionNote('');
                                 setActionError(null);
                               }}
-                              className="min-h-[36px] px-2.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              className="min-h-[36px] px-2.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 disabled:opacity-45 disabled:cursor-not-allowed text-white dark:text-zinc-900 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" />
                               <span>Đánh dấu đã chi</span>
@@ -865,9 +1170,10 @@ export const TakeawaySalaryAdvanceView: React.FC<TakeawaySalaryAdvanceViewProps>
                           {isMine && req.status === 'pending' && (
                             <button
                               type="button"
-                              disabled={busy}
+                              disabled={busy || locked}
+                              title={locked ? `Kỳ lương ${req.targetMonth} đã chốt` : undefined}
                               onClick={() => void handleCancel(req)}
-                              className="min-h-[36px] px-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-[11px] font-medium cursor-pointer"
+                              className="min-h-[36px] px-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-45 disabled:cursor-not-allowed text-[11px] font-medium cursor-pointer"
                             >
                               Hủy
                             </button>
@@ -1050,6 +1356,14 @@ export const TakeawaySalaryAdvanceView: React.FC<TakeawaySalaryAdvanceViewProps>
                   className="w-full px-3 py-2 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
                 />
               </div>
+              {isCreateMonthLocked && (
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/70 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
+                  <Lock className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    Kỳ lương tháng <strong>{formTargetMonth}</strong> của đơn vị này đã chốt chính thức. Vui lòng chọn kỳ lương chưa chốt để gửi đề xuất ứng lương.
+                  </span>
+                </div>
+              )}
             </div>
 
             <div className="px-5 py-3.5 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 flex items-center justify-end gap-2">
@@ -1062,8 +1376,8 @@ export const TakeawaySalaryAdvanceView: React.FC<TakeawaySalaryAdvanceViewProps>
               </button>
               <button
                 type="submit"
-                disabled={formSubmitting}
-                className="min-h-[44px] px-5 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                disabled={formSubmitting || isCreateMonthLocked}
+                className="min-h-[44px] px-5 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 {formSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
                 <span>{formSubmitting ? 'Đang gửi...' : 'Gửi đề xuất duyệt'}</span>
@@ -1151,6 +1465,71 @@ export const TakeawaySalaryAdvanceView: React.FC<TakeawaySalaryAdvanceViewProps>
                 }`}
               >
                 {actionModal.kind === 'reject' ? 'Xác nhận từ chối' : 'Xác nhận đã chi'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {/* Batch Reject Modal for Salary Advances */}
+      {batchRejectOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="batch-adv-reject-title"
+          className="fixed inset-0 z-50 bg-zinc-950/65 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4"
+        >
+          <form
+            onSubmit={(e) => void handleConfirmBatchReject(e)}
+            className="w-full max-w-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
+              <h3 id="batch-adv-reject-title" className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                Từ chối hàng loạt ({selectedIds.length} đề xuất ứng lương)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setBatchRejectOpen(false)}
+                aria-label="Đóng"
+                className="min-w-[40px] min-h-[40px] rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              {batchRejectError && (
+                <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/40 text-xs text-red-700 dark:text-red-300">
+                  {batchRejectError}
+                </div>
+              )}
+              <div>
+                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                  Lý do từ chối chung *
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={batchRejectNote}
+                  onChange={(e) => setBatchRejectNote(e.target.value)}
+                  placeholder="Nhập lý do áp dụng cho các đề xuất đã chọn..."
+                  className="w-full px-3 py-2 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                />
+              </div>
+            </div>
+            <div className="px-5 py-3 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setBatchRejectOpen(false)}
+                className="min-h-[40px] px-4 rounded-xl border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={batchBusy !== null}
+                className="min-h-[40px] px-4 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
+              >
+                {batchBusy === 'rejected' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Xác nhận từ chối ({selectedIds.length})</span>
               </button>
             </div>
           </form>

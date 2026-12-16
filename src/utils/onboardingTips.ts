@@ -11,6 +11,8 @@ export type OnboardingHubMode =
   | 'payroll_config'
   | 'payroll_estimate'
   | 'my_salary'
+  | 'unified_schedule'
+  | 'checklist_audit'
   | 'workspace';
 
 export type OnboardingAppTab = 'schedule' | 'map' | 'notifications' | 'admin';
@@ -37,7 +39,7 @@ export interface OnboardingTipStep {
   roles: OnboardingRoleGroup[];
 }
 
-export const ONBOARDING_TIPS_VERSION = 3;
+export const ONBOARDING_TIPS_VERSION = 6;
 export const ONBOARDING_TIPS_STORAGE_PREFIX = 'hcn_onboarding_tips_v1:';
 
 type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -158,10 +160,10 @@ const ALL_ONBOARDING_STEPS: OnboardingTipStep[] = [
     fallbackTargetId: 'nav-schedule',
     requiredHubMode: 'home',
     requiredTab: 'schedule',
-    title: 'Trang chủ mặc định HCN Staff (Web & Di động)',
+    title: 'Trang chủ HCN Staff — Chấm công, Checklist & Hàng chờ trực tiếp',
     description:
-      'Mỗi khi mở app, bạn vào thẳng Trang chủ để chấm công GPS 1 chạm, xem ca hôm nay, lịch khai trương và mở nhanh mục Lương của tôi (kèm bảng tính công theo ca). Trên bản web có thêm thanh tìm kiếm nhanh Ctrl+K.',
-    actionHint: 'Dùng thanh Trang chủ · Tác vụ · Thông báo · Cá nhân hoặc Ctrl+K trên web để chuyển nhanh.',
+      'Vào thẳng Trang chủ để Check-in/Check-out GPS kèm Checklist mở/đóng quầy, nhận hoặc gửi Đổi/Nhường ca, xem Phiếu lương chính thức (PDF) và bấm các ô có badge để nhảy đúng việc cần xử lý.',
+    actionHint: 'Dùng thanh Trang chủ · Tác vụ · Tin nhắn · Cá nhân hoặc Ctrl+K trên web để chuyển nhanh.',
     roles: ['staff'],
   },
   {
@@ -170,10 +172,10 @@ const ALL_ONBOARDING_STEPS: OnboardingTipStep[] = [
     fallbackTargetId: 'nav-schedule',
     requiredHubMode: 'home',
     requiredTab: 'schedule',
-    title: 'Trang chủ Quản lý — Giao diện HRM Web mới',
+    title: 'Trang chủ Quản lý — Hàng chờ badge & Tổng quan HRM 2 cột',
     description:
-      'Mặc định mở app tại Trang chủ với giao diện 2 cột trên web: Thống kê ca & 8 chỉ số chuyên cần bên trái, thẻ Tổng lương ngày dự kiến & Trạng thái chấm công từng ca bên phải. Hỗ trợ thanh bên thu gọn và Ctrl+K.',
-    actionHint: 'Mở Tác vụ (nhóm Khai Trương nằm đầu tiên) để vào Lịch, Bản đồ, Nhắc 24h và Bảng tính lương dự kiến.',
+      'Theo dõi Tổng quan ca, Thẻ lương ngày dự kiến và Yêu cầu chờ duyệt kèm số đếm badge (Bổ sung công, Ứng lương, Đổi ca, Sự cố điểm bán, Phiếu lương báo sai sót). Hỗ trợ Ctrl+K tìm nhanh.',
+    actionHint: 'Bấm badge chờ duyệt hoặc vào Tác vụ để mở thẳng đúng hàng chờ xử lý.',
     roles: ['manager'],
   },
   {
@@ -182,10 +184,10 @@ const ALL_ONBOARDING_STEPS: OnboardingTipStep[] = [
     fallbackTargetId: 'nav-schedule',
     requiredHubMode: 'home',
     requiredTab: 'schedule',
-    title: 'Trang chủ Quản trị viên — Tổng quan HRM toàn chuỗi',
+    title: 'Trang chủ Quản trị viên — Điều hành & Chốt kỳ lương chính thức',
     description:
-      'Mở app tại Trang chủ với Tổng quan ngày toàn chuỗi, thẻ Tổng lương ngày dự kiến, danh sách ca trực theo quầy, Cấu hình lương & Bảng tính lương dự kiến toàn hệ thống cùng phân quyền 6 vai trò.',
-    actionHint: 'Bấm Ctrl+K trên máy tính để tìm nhanh bất kỳ tính năng nào trong hệ thống.',
+      'Quản trị toàn chuỗi với Trang chủ HRM 2 cột, Chuyên cần tháng Excel/PDF, Checklist quầy chuẩn, Chốt/Mở khóa kỳ lương tháng chính thức (khóa công/phụ cấp/ứng lương) và phân quyền 6 vai trò.',
+    actionHint: 'Bấm Ctrl+K trên máy tính để mở nhanh mọi hàng chờ và chức năng.',
     roles: ['admin'],
   },
   {
@@ -250,10 +252,10 @@ const ALL_ONBOARDING_STEPS: OnboardingTipStep[] = [
     fallbackTargetId: 'nav-notifications',
     requiredHubMode: 'workspace',
     requiredTab: 'notifications',
-    title: 'Thông báo, Push 18:00 & Chuông báo thiết bị',
+    title: 'Trung tâm Tin nhắn nội bộ, Kênh thông báo & Push 18:00',
     description:
-      'Tại đây bạn xem hộp thư xác nhận ca, bật thông báo đẩy nền (kể cả trên iPhone Màn hình chính), nhận nhắc lịch 18:00 mỗi tối và tùy chỉnh pop-up/chuông/rung cho riêng thiết bị này.',
-    actionHint: 'Để đổi giao diện Sáng/Tối/Thiết bị hoặc mở lại Tips nhanh, hãy vào mục Cá nhân.',
+      'Đặt ngay dưới Yêu cầu chờ duyệt trên thanh điều hướng: gộp tab Cá nhân, Nhóm chat, Kênh thông báo một chiều (chỉ Chủ nhóm/Quản trị viên gửi tin), Thông báo hệ thống/chi nhánh và Tin nhắn vận hành kèm Web Push 18:00.',
+    actionHint: 'Để tự cập nhật ảnh đại diện, ngày sinh, SĐT hoặc đổi giao diện, hãy vào mục Cá nhân.',
     roles: ['staff', 'manager', 'admin'],
   },
   {
@@ -383,10 +385,10 @@ export function buildInteractiveTourSteps(config: InteractiveTourConfig): Onboar
     fallbackTargetId: 'tasks-directory-header',
     requiredHubMode: 'tasks',
     requiredTab: 'schedule',
-    title: 'Trung tâm Tác vụ — Nhóm Khai Trương đặt lên hàng đầu',
+    title: 'Trung tâm Tác vụ — Badge đếm & Mở thẳng hàng chờ',
     description:
-      'Trong Tác vụ, toàn bộ nghiệp vụ Khai Trương (Lịch, Bản đồ, Tạo lịch, Báo lịch off, Nhắc xác nhận 24h) được tách thành nhóm riêng ngay đầu danh sách, tiếp theo là Chấm công, Lương & Cấu hình.',
-    actionHint: 'Bấm Ctrl+K trên web hoặc dùng thanh tìm nhanh ngay trong Tác vụ để lọc tức thì.',
+      'Các ô Tác vụ hiển thị số đếm badge theo đúng phạm vi của bạn (Duyệt công, Duyệt ứng lương, Đổi/Nhường ca, Sự cố điểm bán, Phiếu lương cần xác nhận/báo sai sót). Bấm vào sẽ mở thẳng đúng hàng chờ đang cần xử lý.',
+    actionHint: 'Bấm Ctrl+K trên web hoặc dùng thanh tìm nhanh ngay trong Tác vụ.',
     roles: [roleGroup],
   });
 
@@ -396,28 +398,60 @@ export function buildInteractiveTourSteps(config: InteractiveTourConfig): Onboar
     fallbackTargetId: 'tasks-directory-header',
     requiredHubMode: 'tasks',
     requiredTab: 'schedule',
-    title: 'Lương của tôi — Công ca tạm tính & Minh bạch tuyệt đối',
+    title: 'Lương của tôi — Phiếu lương chính thức PDF & Xác nhận',
     description:
-      'Xem lương chỉ đọc của riêng bạn kèm chi tiết tạm tính từng ca đã xếp/đã chấm, ngày công chuẩn, đơn giá 3 ca, phụ cấp, thưởng, khấu trừ và ứng lương. Chỉ bạn và cấp quản lý phụ trách theo phân tầng mới xem được.',
-    actionHint: 'Mở trực tiếp từ Tác vụ hoặc mục Lương & Tính lương trên thanh bên.',
+      'Xem bảng công ca tạm tính và mục Phiếu lương chính thức đã chốt của bạn: tải bản PDF chi tiết, rồi bấm "Xác nhận" đúng số liệu hoặc "Báo sai sót" gửi Quản lý rà soát.',
+    actionHint: 'Khi có phiếu lương mới chốt, badge cam hiện trực tiếp trên mục Lương của tôi.',
     roles: [roleGroup],
   });
+
+  if (hasOpening || hasTakeaway) {
+    steps.push({
+      id: 'tasks-unified-schedule',
+      targetId: 'task-item-unified_schedule',
+      fallbackTargetId: 'hub-tasks-tab',
+      requiredHubMode: 'tasks',
+      requiredTab: 'schedule',
+      title: 'Lịch tổng hợp — Gộp Khai Trương, Quầy Takeaway & Ngày OFF',
+      description:
+        role === 'staff'
+          ? 'Xem toàn bộ ca Quầy Takeaway, điểm Khai Trương và ngày OFF của bạn trên cùng 1 lịch Tuần hoặc Tháng, tự cảnh báo trùng lịch và mở nhanh bản đồ.'
+          : 'Hợp nhất lịch Khai Trương, lịch trực Quầy Takeaway và ngày OFF theo Tuần/Tháng, lọc theo Cửa hàng/Nhân sự/Trùng lịch và xuất báo cáo Excel chỉ với 1 chạm.',
+      actionHint: 'Chọn Lịch tổng hợp trong Tác vụ hoặc trên thanh menu để đối chiếu chéo toàn đội.',
+      roles: [roleGroup],
+    });
+  }
+
+  if (hasTakeaway) {
+    steps.push({
+      id: 'tasks-checklist-audit',
+      targetId: 'task-item-tk_checklists',
+      fallbackTargetId: 'hub-tasks-tab',
+      requiredHubMode: 'tasks',
+      requiredTab: 'schedule',
+      title: 'Giám sát Checklist Quầy theo ngày & sự cố',
+      description:
+        role === 'staff'
+          ? 'Tra cứu lại lịch sử Checklist mở quầy và đóng ca theo từng ngày làm việc của bạn cùng trạng thái sự cố đã báo.'
+          : 'Theo dõi tỷ lệ hoàn thành Checklist mở quầy / đóng ca theo Cửa hàng, Quầy và khoảng ngày; lọc ngay các ca Thiếu checklist hoặc Có báo sự cố để xử lý kịp thời.',
+      actionHint: 'Bấm trực tiếp vào từng dòng để xem chi tiết từng mục kiểm tra hoặc nhảy sang sự cố điểm bán.',
+      roles: [roleGroup],
+    });
+  }
 
   if (canManagePayroll) {
     steps.push({
       id: 'tasks-payroll-config',
-      targetId: 'task-item-payroll_config',
-      fallbackTargetId: 'tasks-directory-header',
+      targetId: 'task-item-payroll_estimate',
+      fallbackTargetId: 'task-item-payroll_config',
       requiredHubMode: 'tasks',
       requiredTab: 'schedule',
-      title: 'Cấu hình lương & Bảng tính lương dự kiến phân tầng 4 cấp',
+      title: 'Cấu hình lương & Chốt kỳ lương tháng chính thức',
       description:
-        role === 'admin' || role === 'owner'
-          ? 'Thiết lập đơn giá và mở Bảng tính lương dự kiến (xuất CSV) cho toàn hệ thống. Phân tầng quyền xem/tính lương: Admin & Owner (tất cả) → Quản lý chuỗi (cửa hàng chuỗi + QL cửa hàng/QL quán/NV) → QL cửa hàng/QL quán (NV thuộc CH).'
-          : role === 'chain_manager'
-          ? 'Quản lý Cấu hình lương & Bảng tính lương dự kiến cho các Cửa hàng thuộc chuỗi, bao gồm cả Quản lý cửa hàng, Quản lý quán và Nhân viên trực thuộc chuỗi bạn phụ trách.'
-          : 'Quản lý Cấu hình lương & Bảng tính lương dự kiến cho Nhân viên thuộc các Cửa hàng / quầy bạn quản lý (tự động tách biệt dữ liệu của cấp quản lý khác).',
-      actionHint: 'Bấm từ Tác vụ hoặc mũi tên > trên thẻ cam Tổng lương ngày dự kiến tại Trang chủ.',
+        role === 'admin' || role === 'owner' || role === 'chain_manager'
+          ? 'Trong Bảng tính lương dự kiến, bạn có thể Chốt kỳ lương tháng chính thức theo từng Cửa hàng (tự động khóa sửa công, phụ cấp và ứng lương tháng đó), Mở khóa kèm lý do khi cần điều chỉnh và lọc nhanh các phiếu báo sai sót.'
+          : 'Quản lý Cấu hình lương & Bảng tính lương dự kiến cho Nhân viên thuộc các Cửa hàng / quầy bạn phụ trách. Tháng đã được Chủ đầu tư/QL chuỗi/Admin chốt kỳ sẽ tự động khóa an toàn.',
+      actionHint: 'Bấm badge đỏ/cam trên Bảng tính lương dự kiến để lọc thẳng các phiếu báo sai sót.',
       roles: [roleGroup],
     });
   }
@@ -516,52 +550,70 @@ export function buildInteractiveTourSteps(config: InteractiveTourConfig): Onboar
     steps.push({
       id: 'takeaway-workspace',
       targetId: 'workspace-takeaway-tab',
-      fallbackTargetId: 'nav-tk_attendance',
+      fallbackTargetId: 'hub-tasks-tab',
       requiredHubMode: 'workspace',
       requiredWorkspace: 'takeaway',
       requiredTab: 'schedule',
       requiredTakeawayTab: 'tk_attendance',
-      title: 'Quầy Takeaway — Chấm công GPS, Bổ sung công & Ứng lương',
+      title: 'Chấm công GPS, Checklist quầy, Chuyên cần & Duyệt hàng loạt',
       description:
         role === 'staff'
-          ? 'Check-in / Check-out GPS sau khi đọc Lưu ý điểm bán, gửi đề xuất bổ sung công khi quên chấm hoặc làm phát sinh và gửi yêu cầu ứng lương qua quy trình duyệt 2 cấp.'
-          : role === 'owner' || role === 'admin'
-          ? 'Quản lý chấm công toàn hệ thống, xem/sửa công cho nhân viên, duyệt bổ sung công và thực hiện duyệt chốt Cấp 2 + Chi trả cho các yêu cầu ứng lương.'
-          : 'Xếp ca, kiểm tra chấm công GPS và chỉ can thiệp công (thêm/sửa/xóa/duyệt bổ sung công) cho nhân viên thuộc quyền quản lý trực tiếp; đồng thời duyệt Cấp 1 các đề xuất ứng lương.',
-      actionHint: 'Luôn đứng trong bán kính GPS quầy và bật quyền Định vị trước khi chấm công.',
+          ? 'Check-in / Check-out GPS kèm xác nhận Lưu ý điểm bán và Checklist mở quầy / đóng ca (báo sự cố trực tiếp nếu hỏng thiết bị/thiếu vật tư), gửi bổ sung công và ứng lương 2 cấp.'
+          : 'Theo dõi log công GPS kèm lịch sử Checklist từng ca, xem Chuyên cần tháng (Excel/PDF), lọc nhanh theo Cửa hàng và tích chọn Duyệt hàng loạt / Từ chối hàng loạt bổ sung công và ứng lương.',
+      actionHint:
+        role === 'staff'
+          ? 'Luôn đứng trong bán kính GPS quầy và hoàn tất Checklist trước khi vào/kết thúc ca.'
+          : 'Dùng bộ lọc Cửa hàng và ô chọn "Chọn tất cả hợp lệ" trên hàng chờ để xử lý nhanh cuối ngày.',
+      roles: [roleGroup],
+    });
+
+    steps.push({
+      id: 'takeaway-shift-swap',
+      targetId: 'nav-tk_shift_swap',
+      fallbackTargetId: 'hub-tasks-tab',
+      requiredHubMode: 'workspace',
+      requiredWorkspace: 'takeaway',
+      requiredTab: 'schedule',
+      requiredTakeawayTab: 'tk_attendance',
+      title: 'Đổi / Nhường ca & Duyệt hàng loạt theo Cửa hàng',
+      description:
+        role === 'staff'
+          ? 'Gửi đề xuất Nhường ca (1 chiều) hoặc Đổi ca (2 chiều) với đồng nghiệp cùng quầy/cửa hàng, hoặc bấm Nhận ca khi có lời mời mới.'
+          : 'Lọc yêu cầu Đổi / Nhường ca theo Cửa hàng, tích chọn nhiều phiếu hợp lệ để Duyệt hàng loạt hoặc Từ chối hàng loạt (tự động khóa nếu kỳ lương tháng đã chốt).',
+      actionHint: 'Mở nhanh từ mục Đổi / Nhường ca trong Tác vụ hoặc Thanh bên.',
       roles: [roleGroup],
     });
 
     steps.push({
       id: 'takeaway-kiosks',
       targetId: 'nav-tk_kiosks',
+      fallbackTargetId: 'hub-tasks-tab',
       requiredHubMode: 'workspace',
       requiredWorkspace: 'takeaway',
       requiredTab: 'schedule',
       requiredTakeawayTab: 'tk_kiosks',
-      title: 'Quản lý quầy & Lưu ý điểm bán',
+      title: 'Quầy & Phân ca — Sao chép lịch tuần & Mẫu Checklist',
       description:
         role === 'staff'
           ? 'Tra cứu thông tin các Quầy thuộc phạm vi tham gia, khung giờ ca, địa chỉ và quy định Lưu ý điểm bán.'
-          : role === 'store_manager' || role === 'chain_manager'
-          ? 'Quản lý các Quầy thuộc nhiều Cửa hàng được giao, cấu hình bán kính GPS (10m–5.000m), khung ca mẫu và Lưu ý điểm bán.'
-          : 'Quản trị toàn bộ Quầy gom theo từng Cửa hàng, thiết lập tọa độ GPS, khung ca mẫu và nội dung Lưu ý điểm bán.',
-      actionHint: 'Bán kính GPS linh hoạt giúp nhận biết chấm công đúng vị trí quầy.',
+          : 'Quản lý các Quầy theo Cửa hàng, dùng nút Sao chép lịch tuần để nhân bản ca nhanh và cấu hình Mẫu Checklist mở quầy / đóng ca dùng chung hoặc riêng từng quầy.',
+      actionHint: 'Checklist báo sự cố sẽ tự động tạo Phản hồi điểm bán gửi Quản lý.',
       roles: [roleGroup],
     });
 
     steps.push({
       id: 'takeaway-feedback',
       targetId: 'nav-tk_feedback',
+      fallbackTargetId: 'hub-tasks-tab',
       requiredHubMode: 'workspace',
       requiredWorkspace: 'takeaway',
       requiredTab: 'schedule',
       requiredTakeawayTab: 'tk_feedback',
-      title: 'Phản hồi điểm bán theo quy trình',
+      title: 'Phản hồi điểm bán & Badge sự cố chưa xong',
       description:
         role === 'staff'
-          ? 'Gửi nhanh sự cố thiếu vật tư hoặc hỏng thiết bị tại quầy để Quản lý nắm thông tin kịp thời.'
-          : 'Tiếp nhận phản hồi từ nhân viên tại quầy và cập nhật trạng thái xử lý (Mới gửi → Đang xử lý → Đã giải quyết).',
+          ? 'Gửi nhanh sự cố thiếu vật tư hoặc hỏng thiết bị tại quầy (hoặc tự tạo từ Checklist) để Quản lý nắm thông tin kịp thời.'
+          : 'Tiếp nhận sự cố từ quầy hoặc Checklist báo sự cố; bấm trực tiếp badge trên Tác vụ để mở đúng danh sách sự cố chưa xong.',
       actionHint: 'Mỗi phản hồi luôn gắn rõ Quầy để dễ truy vết và tổng hợp.',
       roles: [roleGroup],
     });
@@ -592,16 +644,38 @@ export function buildInteractiveTourSteps(config: InteractiveTourConfig): Onboar
     });
   }
 
+  if (hasOpening || hasTakeaway) {
+    steps.push({
+      id: 'messages-hub-step',
+      targetId: 'nav-notifications',
+      fallbackTargetId: 'hub-home-tab',
+      requiredHubMode: 'workspace',
+      requiredWorkspace: hasOpening ? 'opening' : 'takeaway',
+      requiredTab: 'notifications',
+      requiredTakeawayTab: !hasOpening && hasTakeaway ? 'notifications' : undefined,
+      title: 'Trung tâm Tin nhắn — Cá nhân, Nhóm & Kênh thông báo',
+      description:
+        role === 'staff'
+          ? 'Truy cập nhanh ngay dưới Yêu cầu chờ duyệt: lọc tab Cá nhân, tham gia nhóm, theo dõi Kênh thông báo một chiều (chỉ đọc, không nhắn/phản hồi), gửi ảnh nhanh, ghim tin quan trọng và Tắt tiếng hội thoại.'
+          : 'Bấm nút + để mở Tác vụ gồm Tin nhắn mới, Tạo nhóm mới (2 bước có ảnh đại diện), Tạo kênh thông báo một chiều (chỉ Chủ nhóm/Quản trị viên được gửi tin) và Thông báo Hệ thống / Chi nhánh.',
+      actionHint:
+        role === 'staff'
+          ? 'Bấm nút + để mở Tin nhắn mới hoặc bấm biểu tượng chuông để Tắt/Bật tiếng.'
+          : 'Trong Kênh thông báo, Chủ nhóm có thể cấp quyền Quản trị viên gửi tin cho thành viên được chọn.',
+      roles: [roleGroup],
+    });
+  }
+
   steps.push({
     id: 'profile-preferences-step',
     targetId: 'profile-replay-tips',
     fallbackTargetId: 'hub-profile-tab',
     requiredHubMode: 'profile',
     requiredTab: 'schedule',
-    title: 'Mục Cá nhân — Giao diện, Phân hệ mặc định & Tips',
+    title: 'Mục Cá nhân — Hồ sơ tự cập nhật, Ảnh đại diện & Giao diện',
     description:
-      'Quản lý thông tin hồ sơ, Mã NV, chọn phân hệ mặc định khi mở app, đổi giao diện Sáng/Tối/Thiết bị, kiểm tra phiên bản, làm mới cache PWA và mở lại Hướng dẫn nhanh. Thiết lập Web Push 18:00 và chuông báo nằm tại mục Thông báo.',
-    actionHint: 'Mỗi cài đặt chỉ đặt ở một vị trí rõ ràng để bạn thao tác nhanh và không bị trùng lặp.',
+      'Tự cập nhật ảnh đại diện (đồng bộ tại Tin nhắn, Cá nhân, Thanh tiêu đề và Nhân sự), ngày tháng năm sinh, số điện thoại và giới thiệu bản thân; kèm chọn phân hệ mặc định, đổi giao diện Sáng/Tối/Thiết bị, xóa cache PWA và mở lại Hướng dẫn nhanh.',
+    actionHint: 'Thiết lập Web Push 18:00 và chuông báo nằm tại mục Tin nhắn -> Tin nhắn vận hành.',
     roles: [roleGroup],
   });
 

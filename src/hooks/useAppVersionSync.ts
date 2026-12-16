@@ -132,8 +132,11 @@ export function useAppVersionSync() {
         (await probeVersionEndpoint('/version.json'));
 
       if (remoteVersion && isRemoteVersionNewer(APP_VERSION_TAG, remoteVersion)) {
-        triggerUpdateAlert(formatAppVersionTag(remoteVersion), 'server');
+        const formatted = formatAppVersionTag(remoteVersion);
+        triggerUpdateAlert(formatted, 'server');
+        return formatted;
       }
+      return null;
     },
     [triggerUpdateAlert]
   );
@@ -141,12 +144,26 @@ export function useAppVersionSync() {
   // Register Service Worker once and listen for controller changes
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    let cancelled = false;
+
+    const notifySwUpdate = () => {
+      void Promise.race([
+        checkForUpdates(true),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2000)),
+      ])
+        .then((detectedServerVersion) => {
+          if (cancelled || detectedServerVersion) return;
+          triggerUpdateAlert(APP_VERSION_TAG, 'sw');
+        })
+        .catch(() => {
+          if (!cancelled) triggerUpdateAlert(APP_VERSION_TAG, 'sw');
+        });
+    };
 
     const updateSW = registerSW({
       immediate: true,
       onNeedRefresh() {
-        void checkForUpdates(true);
-        triggerUpdateAlert(APP_VERSION_TAG, 'sw');
+        notifySwUpdate();
       },
       onRegisteredSW(_swUrl, registration) {
         if (registration) {
@@ -162,7 +179,7 @@ export function useAppVersionSync() {
         hadControllerRef.current = true;
         return;
       }
-      triggerUpdateAlert(APP_VERSION_TAG, 'sw');
+      notifySwUpdate();
     };
 
     if ('serviceWorker' in navigator) {
@@ -170,6 +187,7 @@ export function useAppVersionSync() {
     }
 
     return () => {
+      cancelled = true;
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('controllerchange', handleControllerChange);
       }

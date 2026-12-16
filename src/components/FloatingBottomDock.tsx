@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bell, Home, LayoutGrid, User } from 'lucide-react';
+import { Home, LayoutGrid, MessagesSquare, User } from 'lucide-react';
 
 export type FloatingDockItemId = 'home' | 'tasks' | 'notifications' | 'profile';
 
@@ -31,8 +31,8 @@ export const FloatingBottomDock: React.FC<FloatingBottomDockProps> = ({
     },
     {
       id: 'notifications',
-      label: 'Thông báo',
-      Icon: Bell,
+      label: 'Tin nhắn',
+      Icon: MessagesSquare,
       badge: unreadCount > 0 ? unreadCount : undefined,
     },
     { id: 'profile', label: 'Cá nhân', Icon: User },

@@ -889,6 +889,7 @@ export function filterScheduleForDisplayAndExport(params: {
   searchQuery: string;
   currentUserId: string;
   selectedSessions?: WorkSession[];
+  selectedStatuses?: ConfirmationStatus[];
 }): {
   filteredOpenings: OpeningEvent[];
   exportAssignments: Assignment[];
@@ -905,24 +906,41 @@ export function filterScheduleForDisplayAndExport(params: {
     searchQuery,
     currentUserId,
     selectedSessions = [],
+    selectedStatuses = [],
   } = params;
 
   const activeSessionSet = selectedSessions.length > 0 ? new Set(selectedSessions) : null;
+  const hasPartDaySessionFilter = Boolean(
+    activeSessionSet &&
+      (activeSessionSet.has('morning') ||
+        activeSessionSet.has('afternoon') ||
+        activeSessionSet.has('evening'))
+  );
   const sessionMatches = (session: WorkSession) =>
-    !activeSessionSet || session === 'full_day' || activeSessionSet.has(session);
+    !activeSessionSet ||
+    activeSessionSet.has(session) ||
+    (session === 'full_day' && hasPartDaySessionFilter);
 
-  const sessionFilteredAssignments = activeSessionSet
-    ? assignments.filter((a) => sessionMatches(a.session))
+  const activeStatusSet = selectedStatuses.length > 0 ? new Set(selectedStatuses) : null;
+  const statusMatches = (status: ConfirmationStatus) =>
+    !activeStatusSet || activeStatusSet.has(status);
+
+  const hasAssignmentAttrFilter = Boolean(activeSessionSet || activeStatusSet);
+
+  const attrFilteredAssignments = hasAssignmentAttrFilter
+    ? assignments.filter(
+        (a) => sessionMatches(a.session) && statusMatches(a.confirmationStatus)
+      )
     : assignments;
 
-  const sessionOpeningIds = activeSessionSet
-    ? new Set(sessionFilteredAssignments.map((a) => a.openingId))
+  const attrOpeningIds = hasAssignmentAttrFilter
+    ? new Set(attrFilteredAssignments.map((a) => a.openingId))
     : null;
 
   const q = searchQuery.trim().toLowerCase();
   const myOpeningIds = onlyMySchedule
     ? new Set(
-        sessionFilteredAssignments
+        attrFilteredAssignments
           .filter((a) => a.userId === currentUserId)
           .map((a) => a.openingId)
       )
@@ -957,7 +975,7 @@ export function filterScheduleForDisplayAndExport(params: {
 
   const openingHasMatchedUser = new Set<string>();
   if (matchedUserIds && matchedUserIds.size > 0) {
-    for (const a of sessionFilteredAssignments) {
+    for (const a of attrFilteredAssignments) {
       if (matchedUserIds.has(a.userId)) {
         openingHasMatchedUser.add(a.openingId);
       }
@@ -966,7 +984,7 @@ export function filterScheduleForDisplayAndExport(params: {
 
   const filteredOpenings = openings.filter((op) => {
     if (!showCancelled && op.status === 'cancelled') return false;
-    if (sessionOpeningIds && !sessionOpeningIds.has(op.id)) return false;
+    if (attrOpeningIds && !attrOpeningIds.has(op.id)) return false;
     if (myOpeningIds && !myOpeningIds.has(op.id)) return false;
     if (!q) return true;
     return Boolean(directMatchOpeningIds?.has(op.id) || openingHasMatchedUser.has(op.id));
@@ -975,7 +993,7 @@ export function filterScheduleForDisplayAndExport(params: {
   const filteredOpeningIdSet = new Set(filteredOpenings.map((o) => o.id));
 
   if (onlyMySchedule) {
-    const exportAssignments = sessionFilteredAssignments.filter(
+    const exportAssignments = attrFilteredAssignments.filter(
       (a) => a.userId === currentUserId && filteredOpeningIdSet.has(a.openingId)
     );
     const exportAssignmentIdSet = new Set(exportAssignments.map((a) => a.id));
@@ -984,7 +1002,7 @@ export function filterScheduleForDisplayAndExport(params: {
       (c) =>
         c.userId === currentUserId &&
         (filteredOpeningIdSet.has(c.openingAId) || filteredOpeningIdSet.has(c.openingBId)) &&
-        (!activeSessionSet ||
+        (!hasAssignmentAttrFilter ||
           (exportAssignmentIdSet.has(c.assignmentAId) && exportAssignmentIdSet.has(c.assignmentBId)))
     );
 
@@ -997,11 +1015,11 @@ export function filterScheduleForDisplayAndExport(params: {
   }
 
   if (!q) {
-    const exportAssignments = sessionFilteredAssignments.filter((a) =>
+    const exportAssignments = attrFilteredAssignments.filter((a) =>
       filteredOpeningIdSet.has(a.openingId)
     );
     const exportAssignmentIdSet = new Set(exportAssignments.map((a) => a.id));
-    const exportUserIdSet = activeSessionSet
+    const exportUserIdSet = hasAssignmentAttrFilter
       ? new Set(exportAssignments.map((a) => a.userId))
       : null;
     const exportUsers = exportUserIdSet
@@ -1011,7 +1029,7 @@ export function filterScheduleForDisplayAndExport(params: {
       (c) =>
         filteredOpeningIdSet.has(c.openingAId) &&
         filteredOpeningIdSet.has(c.openingBId) &&
-        (!activeSessionSet ||
+        (!hasAssignmentAttrFilter ||
           (exportAssignmentIdSet.has(c.assignmentAId) && exportAssignmentIdSet.has(c.assignmentBId)))
     );
     return {
@@ -1023,15 +1041,15 @@ export function filterScheduleForDisplayAndExport(params: {
   }
 
   const assignedOnDirectMatchOpening = new Set<string>();
-  for (const a of sessionFilteredAssignments) {
+  for (const a of attrFilteredAssignments) {
     if (filteredOpeningIdSet.has(a.openingId) && directMatchOpeningIds?.has(a.openingId)) {
       assignedOnDirectMatchOpening.add(a.userId);
     }
   }
 
-  const sessionAssignedUserIds = activeSessionSet
+  const attrAssignedUserIds = hasAssignmentAttrFilter
     ? new Set(
-        sessionFilteredAssignments
+        attrFilteredAssignments
           .filter((a) => filteredOpeningIdSet.has(a.openingId))
           .map((a) => a.userId)
       )
@@ -1040,10 +1058,10 @@ export function filterScheduleForDisplayAndExport(params: {
   const exportUsers = users.filter(
     (u) =>
       Boolean(matchedUserIds?.has(u.id) || assignedOnDirectMatchOpening.has(u.id)) &&
-      (!sessionAssignedUserIds || sessionAssignedUserIds.has(u.id))
+      (!attrAssignedUserIds || attrAssignedUserIds.has(u.id))
   );
   const exportUserIdSet = new Set(exportUsers.map((u) => u.id));
-  const exportAssignments = sessionFilteredAssignments.filter(
+  const exportAssignments = attrFilteredAssignments.filter(
     (a) => filteredOpeningIdSet.has(a.openingId) && exportUserIdSet.has(a.userId)
   );
   const exportAssignmentIdSet = new Set(exportAssignments.map((a) => a.id));
@@ -1051,7 +1069,7 @@ export function filterScheduleForDisplayAndExport(params: {
     (c) =>
       exportUserIdSet.has(c.userId) &&
       (filteredOpeningIdSet.has(c.openingAId) || filteredOpeningIdSet.has(c.openingBId)) &&
-      (!activeSessionSet ||
+      (!hasAssignmentAttrFilter ||
         (exportAssignmentIdSet.has(c.assignmentAId) && exportAssignmentIdSet.has(c.assignmentBId)))
   );
 

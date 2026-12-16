@@ -89,14 +89,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
             )}
           </div>
           <div className="min-w-0">
-            <div className="inline-flex flex-col items-end">
-              <h1 className="text-xl font-bold tracking-tight text-white dark:text-zinc-100 leading-tight whitespace-nowrap">
-                HCN Staff
-              </h1>
-              <span className="text-[10px] font-mono font-normal text-zinc-400/85 tabular-nums leading-none mt-0.5 select-none whitespace-nowrap">
-                {APP_VERSION_DISPLAY_TAG}
-              </span>
-            </div>
+            <h1 className="text-xl font-bold tracking-tight text-white dark:text-zinc-100 leading-tight whitespace-nowrap">
+              HCN Staff
+            </h1>
             <p className="text-xs text-zinc-400 mt-1">Quản lý nhân sự, chấm công &amp; điều phối lịch trình thời gian thực</p>
           </div>
         </div>
@@ -274,7 +269,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
       </div>
 
       <p className="mt-4 text-center text-[11px] text-zinc-500 dark:text-zinc-400">
-        Ứng dụng đang trong quá trình thử nghiệm.
+        Ứng dụng đang trong quá trình thử nghiệm.{' '}
+        <span aria-hidden="true">·</span>{' '}
+        <span className="font-mono tabular-nums text-[10.5px] whitespace-nowrap">
+          {APP_VERSION_DISPLAY_TAG}
+        </span>
       </p>
     </div>
   );

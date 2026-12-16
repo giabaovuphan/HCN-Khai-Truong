@@ -776,5 +776,411 @@ export async function runDirtyDozenChecks(testEnv: RulesTestEnvironment) {
       updatedAt: serverTimestamp(),
     })
   );
+
+  // 32. Internal Chat: Staff CAN create 1-1 DM & send/recall own messages; Staff CANNOT create Group or Broadcast
+  const dmConvId = 'dm_usr_stf_1__usr_store_mgr_1';
+  await assertSucceeds(
+    setDoc(doc(staffDb, 'conversations', dmConvId), {
+      id: dmConvId,
+      kind: 'direct',
+      directPairKey: 'usr_stf_1__usr_store_mgr_1',
+      title: '',
+      scopeType: 'general',
+      scopeStoreId: '',
+      scopeKioskId: '',
+      memberIds: ['usr_stf_1', 'usr_store_mgr_1'],
+      memberUids: ['staff_uid_1', 'store_mgr_uid_1'],
+      adminUserIds: [],
+      adminUids: [],
+      createdByUserId: 'usr_stf_1',
+      createdByUid: 'staff_uid_1',
+      lastMessageId: '',
+      lastMessageType: 'text',
+      lastMessagePreview: '',
+      lastSenderUserId: '',
+      lastSenderName: '',
+      lastMessageAt: null,
+      pinnedMessageId: '',
+      pinnedMessagePreview: '',
+      pinnedSenderName: '',
+      pinnedAt: null,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Staff cannot create a group chat
+  await assertFails(
+    setDoc(doc(staffDb, 'conversations', 'grp_staff_denied'), {
+      id: 'grp_staff_denied',
+      kind: 'group',
+      directPairKey: '',
+      title: 'Nhóm tự tạo',
+      scopeType: 'general',
+      scopeStoreId: '',
+      scopeKioskId: '',
+      memberIds: ['usr_stf_1', 'usr_store_mgr_1'],
+      memberUids: ['staff_uid_1', 'store_mgr_uid_1'],
+      adminUserIds: ['usr_stf_1'],
+      adminUids: ['staff_uid_1'],
+      createdByUserId: 'usr_stf_1',
+      createdByUid: 'staff_uid_1',
+      lastMessageId: '',
+      lastMessageType: 'text',
+      lastMessagePreview: '',
+      lastSenderUserId: '',
+      lastSenderName: '',
+      lastMessageAt: null,
+      pinnedMessageId: '',
+      pinnedMessagePreview: '',
+      pinnedSenderName: '',
+      pinnedAt: null,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Scoped Store Manager CAN create group chat for their store
+  await assertSucceeds(
+    setDoc(doc(storeMgrDb, 'conversations', 'grp_store_1'), {
+      id: 'grp_store_1',
+      kind: 'group',
+      directPairKey: '',
+      title: 'Nhóm Cửa hàng 1',
+      scopeType: 'store',
+      scopeStoreId: 'str_1',
+      scopeKioskId: '',
+      memberIds: ['usr_store_mgr_1', 'usr_stf_1'],
+      memberUids: ['store_mgr_uid_1', 'staff_uid_1'],
+      adminUserIds: ['usr_store_mgr_1'],
+      adminUids: ['store_mgr_uid_1'],
+      createdByUserId: 'usr_store_mgr_1',
+      createdByUid: 'store_mgr_uid_1',
+      lastMessageId: '',
+      lastMessageType: 'text',
+      lastMessagePreview: '',
+      lastSenderUserId: '',
+      lastSenderName: '',
+      lastMessageAt: null,
+      pinnedMessageId: '',
+      pinnedMessagePreview: '',
+      pinnedSenderName: '',
+      pinnedAt: null,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Staff CAN send text message in DM, CANNOT spoof senderUid, CANNOT inject invalid imageDataUrl
+  await assertSucceeds(
+    setDoc(doc(staffDb, 'conversations', dmConvId, 'messages', 'msg_1'), {
+      id: 'msg_1',
+      conversationId: dmConvId,
+      senderUserId: 'usr_stf_1',
+      senderUid: 'staff_uid_1',
+      senderName: 'Nhân viên 1',
+      senderRole: 'staff',
+      messageType: 'text',
+      body: 'Chào anh/chị quản lý',
+      imageDataUrl: '',
+      replyToMessageId: '',
+      replyToSenderName: '',
+      replyToPreview: '',
+      isPinned: false,
+      pinnedByUserId: '',
+      pinnedByName: '',
+      pinnedAt: null,
+      isDeleted: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    setDoc(doc(staffDb, 'conversations', dmConvId, 'messages', 'msg_spoof'), {
+      id: 'msg_spoof',
+      conversationId: dmConvId,
+      senderUserId: 'usr_stf_1',
+      senderUid: 'store_mgr_uid_1',
+      senderName: 'Store Mgr 1',
+      senderRole: 'staff',
+      messageType: 'text',
+      body: 'Spoof senderUid',
+      imageDataUrl: '',
+      replyToMessageId: '',
+      replyToSenderName: '',
+      replyToPreview: '',
+      isPinned: false,
+      pinnedByUserId: '',
+      pinnedByName: '',
+      pinnedAt: null,
+      isDeleted: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    setDoc(doc(staffDb, 'conversations', dmConvId, 'messages', 'msg_bad_img'), {
+      id: 'msg_bad_img',
+      conversationId: dmConvId,
+      senderUserId: 'usr_stf_1',
+      senderUid: 'staff_uid_1',
+      senderName: 'Nhân viên 1',
+      senderRole: 'staff',
+      messageType: 'image',
+      body: '',
+      imageDataUrl: 'https://evil.example/payload.svg',
+      replyToMessageId: '',
+      replyToSenderName: '',
+      replyToPreview: '',
+      isPinned: false,
+      pinnedByUserId: '',
+      pinnedByName: '',
+      pinnedAt: null,
+      isDeleted: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Staff CAN recall own message, Store Manager CANNOT recall Staff's message
+  await assertFails(
+    updateDoc(doc(storeMgrDb, 'conversations', dmConvId, 'messages', 'msg_1'), {
+      isDeleted: true,
+      body: '',
+      imageDataUrl: '',
+      isPinned: false,
+      pinnedByUserId: '',
+      pinnedByName: '',
+      pinnedAt: null,
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    updateDoc(doc(staffDb, 'conversations', dmConvId, 'messages', 'msg_1'), {
+      isDeleted: true,
+      body: '',
+      imageDataUrl: '',
+      isPinned: false,
+      pinnedByUserId: '',
+      pinnedByName: '',
+      pinnedAt: null,
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Broadcast RBAC: Staff CANNOT send broadcast; Scoped Store Manager CANNOT send out-of-scope store or system-wide broadcast, CAN send in-scope store broadcast
+  await assertFails(
+    setDoc(doc(staffDb, 'chatBroadcasts', 'bcast_staff_denied'), {
+      id: 'bcast_staff_denied',
+      category: 'unit',
+      targetScope: 'store',
+      targetStoreId: 'str_1',
+      targetStoreName: 'Cửa hàng 1',
+      targetKioskId: '',
+      targetKioskName: '',
+      targetDepartment: '',
+      priority: 'normal',
+      title: 'Thông báo giả mạo',
+      body: 'Nhân viên không được phát thông báo',
+      imageDataUrl: '',
+      isPinned: false,
+      senderUserId: 'usr_stf_1',
+      senderUid: 'staff_uid_1',
+      senderName: 'Nhân viên 1',
+      senderRole: 'staff',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    setDoc(doc(storeMgrDb, 'chatBroadcasts', 'bcast_store_mgr_sys_denied'), {
+      id: 'bcast_store_mgr_sys_denied',
+      category: 'system',
+      targetScope: 'all',
+      targetStoreId: '',
+      targetStoreName: '',
+      targetKioskId: '',
+      targetKioskName: '',
+      targetDepartment: '',
+      priority: 'important',
+      title: 'Toàn hệ thống',
+      body: 'Quản lý cửa hàng không được gửi toàn hệ thống',
+      imageDataUrl: '',
+      isPinned: false,
+      senderUserId: 'usr_store_mgr_1',
+      senderUid: 'store_mgr_uid_1',
+      senderName: 'Store Mgr 1',
+      senderRole: 'store_manager',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    setDoc(doc(storeMgrDb, 'chatBroadcasts', 'bcast_store_mgr_ok'), {
+      id: 'bcast_store_mgr_ok',
+      category: 'unit',
+      targetScope: 'store',
+      targetStoreId: 'str_1',
+      targetStoreName: 'Cửa hàng 1',
+      targetKioskId: '',
+      targetKioskName: '',
+      targetDepartment: '',
+      priority: 'important',
+      title: 'Lịch họp Cửa hàng 1',
+      body: 'Họp đầu ca lúc 06:15 sáng mai.',
+      imageDataUrl: '',
+      isPinned: true,
+      senderUserId: 'usr_store_mgr_1',
+      senderUid: 'store_mgr_uid_1',
+      senderName: 'Store Mgr 1',
+      senderRole: 'store_manager',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // UserChatState: Staff CAN write own mute/read state, CANNOT write another user's state
+  await assertSucceeds(
+    setDoc(doc(staffDb, 'userChatStates', `staff_uid_1__conv__${dmConvId}`), {
+      id: `staff_uid_1__conv__${dmConvId}`,
+      uid: 'staff_uid_1',
+      userId: 'usr_stf_1',
+      targetType: 'conversation',
+      targetId: dmConvId,
+      lastReadAt: serverTimestamp(),
+      isMuted: true,
+      acknowledgedIds: [],
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    setDoc(doc(staffDb, 'userChatStates', `store_mgr_uid_1__conv__${dmConvId}`), {
+      id: `store_mgr_uid_1__conv__${dmConvId}`,
+      uid: 'store_mgr_uid_1',
+      userId: 'usr_store_mgr_1',
+      targetType: 'conversation',
+      targetId: dmConvId,
+      lastReadAt: serverTimestamp(),
+      isMuted: true,
+      acknowledgedIds: [],
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 33. Announcement Channels: Manager+ CAN create one-way channel; non-admin members CANNOT send messages; ONLY creator/admin can promote co-admins
+  const annConvId = 'grp_announce_store_1';
+  await assertSucceeds(
+    setDoc(doc(storeMgrDb, 'conversations', annConvId), {
+      id: annConvId,
+      kind: 'group',
+      channelMode: 'announcement',
+      avatarDataUrl: '',
+      directPairKey: '',
+      title: 'Kênh thông báo Cửa hàng 1',
+      scopeType: 'store',
+      scopeStoreId: 'str_1',
+      scopeKioskId: '',
+      memberIds: ['usr_store_mgr_1', 'usr_stf_1', 'usr_shop_mgr_1'],
+      memberUids: ['store_mgr_uid_1', 'staff_uid_1', 'shop_mgr_uid_1'],
+      adminUserIds: ['usr_store_mgr_1'],
+      adminUids: ['store_mgr_uid_1'],
+      createdByUserId: 'usr_store_mgr_1',
+      createdByUid: 'store_mgr_uid_1',
+      lastMessageId: '',
+      lastMessageType: 'text',
+      lastMessagePreview: '',
+      lastSenderUserId: '',
+      lastSenderName: '',
+      lastMessageAt: null,
+      pinnedMessageId: '',
+      pinnedMessagePreview: '',
+      pinnedSenderName: '',
+      pinnedAt: null,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Regular member (staff) CANNOT send message in announcement channel
+  await assertFails(
+    setDoc(doc(staffDb, 'conversations', annConvId, 'messages', 'msg_ann_staff_denied'), {
+      id: 'msg_ann_staff_denied',
+      conversationId: annConvId,
+      senderUserId: 'usr_stf_1',
+      senderUid: 'staff_uid_1',
+      senderName: 'Nhân viên 1',
+      senderRole: 'staff',
+      messageType: 'text',
+      body: 'Nhân viên thử nhắn vào kênh thông báo',
+      imageDataUrl: '',
+      replyToMessageId: '',
+      replyToSenderName: '',
+      replyToPreview: '',
+      isPinned: false,
+      pinnedByUserId: '',
+      pinnedByName: '',
+      pinnedAt: null,
+      isDeleted: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Channel creator CAN send message in announcement channel
+  await assertSucceeds(
+    setDoc(doc(storeMgrDb, 'conversations', annConvId, 'messages', 'msg_ann_owner_ok'), {
+      id: 'msg_ann_owner_ok',
+      conversationId: annConvId,
+      senderUserId: 'usr_store_mgr_1',
+      senderUid: 'store_mgr_uid_1',
+      senderName: 'Store Mgr 1',
+      senderRole: 'store_manager',
+      messageType: 'text',
+      body: 'Thông báo mở ca sáng lúc 06:00',
+      imageDataUrl: '',
+      replyToMessageId: '',
+      replyToSenderName: '',
+      replyToPreview: '',
+      isPinned: false,
+      pinnedByUserId: '',
+      pinnedByName: '',
+      pinnedAt: null,
+      isDeleted: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Channel creator CAN promote a co-admin in announcement channel; non-creator CANNOT change adminUserIds
+  await assertSucceeds(
+    updateDoc(doc(storeMgrDb, 'conversations', annConvId), {
+      adminUserIds: ['usr_store_mgr_1', 'usr_shop_mgr_1'],
+      adminUids: ['store_mgr_uid_1', 'shop_mgr_uid_1'],
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 34. Self Profile Updates: Staff CAN update own avatarDataUrl/bio in staffProfiles and phone/birthDate in staffPrivate, CANNOT escalate role or touch other staff
+  await assertSucceeds(
+    updateDoc(doc(staffDb, 'staffProfiles', 'usr_stf_1'), {
+      bio: 'Pha chế ca sáng tại Quận 1',
+      avatarDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    updateDoc(doc(staffDb, 'staffProfiles', 'usr_stf_1'), {
+      role: 'admin',
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    updateDoc(doc(staffDb, 'staffPrivate', 'usr_stf_1'), {
+      phone: '0909123456',
+      birthDate: '2000-05-15',
+      updatedAt: serverTimestamp(),
+    })
+  );
 }
+
 

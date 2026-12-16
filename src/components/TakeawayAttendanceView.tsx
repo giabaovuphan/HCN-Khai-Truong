@@ -1,14 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
+  BarChart3,
   CalendarClock,
   Check,
   CheckCircle2,
+  ClipboardCheck,
   ClipboardPlus,
   Clock,
+  FileDown,
+  FileSpreadsheet,
+  FileText,
+  History,
   Info,
   Loader2,
   LocateFixed,
+  Lock,
   LogIn,
   LogOut,
   MapPin,
@@ -21,6 +29,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type {
+  Assignment,
   AttendanceAdjustmentPayloadInput,
   AttendanceAdjustmentRequest,
   AttendanceAdjustmentRequestType,
@@ -30,7 +39,17 @@ import type {
   KioskAttendanceManualCreateInput,
   KioskAttendanceManualDeleteInput,
   KioskAttendanceManualUpdateInput,
+  KioskChecklistSubmission,
+  KioskChecklistSubmitInputEntry,
+  KioskChecklistTemplate,
   KioskShift,
+  KioskShiftSwapMode,
+  KioskShiftSwapPayloadInput,
+  KioskShiftSwapRequest,
+  KioskShiftSwapStatus,
+  OpeningAttendance,
+  OpeningEvent,
+  PayrollPeriod,
   TakeawayKiosk,
   TakeawayStore,
   UserProfile,
@@ -41,13 +60,22 @@ import {
   formatFullDisplayDate,
   formatYMD,
   getGoogleMapsDirectionsUrl,
+  sessionLabel,
 } from '../utils/scheduleUtils';
 import {
   canActorInterveneAttendance,
   canManageAttendanceRecordsRole,
+  canManagerReviewShiftSwap,
+  evaluateChecklistCompletion,
+  getOpeningSessionTimes,
   hasGlobalTakeawayAccessRole,
+  isDateInLockedPayrollPeriod,
   isSelfAttendanceRole,
   normalizeUserRole,
+  resolveEffectiveChecklistItems,
+  resolveEffectiveUserStoreIds,
+  shiftSwapModeLabel,
+  shiftSwapStatusLabel,
 } from '../lib/firestoreValidation';
 import {
   attendanceAdjustmentStatusLabel,
@@ -55,13 +83,28 @@ import {
   attendanceAdjustmentTypeLabel,
   attendanceCheckInStatusLabel,
   attendanceCheckOutStatusLabel,
+  computeMonthlyPunctualityReport,
   evaluateGpsRadius,
+  evaluateSwapExecutionFeasibility,
   filterScopedKiosks,
+  findEligibleShiftSwapPeers,
+  formatActionError,
   formatDurationFromHHmm,
+  formatDurationMinutes,
   formatWorkedDuration,
+  isKioskShiftEligibleForSwap,
   type GpsRadiusEvaluation,
+  type MonthlyPunctualityViolationKind,
 } from '../utils/takeawayUtils';
 import { ClearableInput } from './ClearableFields';
+import { KioskChecklistPrompt } from './KioskChecklistPrompt';
+import { ChecklistSubmissionDetailModal } from './ChecklistSubmissionDetailModal';
+import type { TakeawayAttendanceTrigger } from '../utils/taskNavigation';
+import {
+  filterQueueByStore,
+  resolveBatchSelectableIds,
+  summarizeBatchResult,
+} from '../utils/unifiedOpsUtils';
 
 interface TakeawayAttendanceViewProps {
   currentUser: UserProfile;
@@ -74,9 +117,20 @@ interface TakeawayAttendanceViewProps {
   kiosks: TakeawayKiosk[];
   shifts: KioskShift[];
   attendances: KioskAttendance[];
+  openings?: OpeningEvent[];
+  assignments?: Assignment[];
+  openingAttendances?: OpeningAttendance[];
   adjustmentRequests: AttendanceAdjustmentRequest[];
+  kioskShiftSwaps?: KioskShiftSwapRequest[];
+  kioskChecklistTemplates?: KioskChecklistTemplate[];
+  kioskChecklistSubmissions?: KioskChecklistSubmission[];
+  payrollPeriods?: PayrollPeriod[];
   users: UserProfile[];
   salaryPendingCount?: number;
+  isFullHistoryLoaded?: boolean;
+  historyCutoffYMD?: string;
+  onEnsureHistoryForDate?: (ymdOrMonth: string) => void;
+  onLoadFullHistory?: () => void;
   onOpenSalaryAdvances?: () => void;
   onCheckIn: (params: {
     shiftId: string;
@@ -85,6 +139,7 @@ interface TakeawayAttendanceViewProps {
     lat: number | null;
     lng: number | null;
     note?: string;
+    checklistEntries?: KioskChecklistSubmitInputEntry[];
   }) => Promise<void>;
   onCheckOut: (params: {
     attendanceId: string;
@@ -92,6 +147,7 @@ interface TakeawayAttendanceViewProps {
     lat: number | null;
     lng: number | null;
     note?: string;
+    checklistEntries?: KioskChecklistSubmitInputEntry[];
   }) => Promise<void>;
   onCreateManualAttendance?: (input: KioskAttendanceManualCreateInput) => Promise<void>;
   onUpdateManualAttendance?: (input: KioskAttendanceManualUpdateInput) => Promise<void>;
@@ -103,11 +159,20 @@ interface TakeawayAttendanceViewProps {
     note?: string
   ) => Promise<void>;
   onCancelAdjustment: (reqId: string) => Promise<void>;
+  onCreateShiftSwap?: (input: KioskShiftSwapPayloadInput) => Promise<void>;
+  onRespondShiftSwap?: (
+    swapId: string,
+    decision: 'accept' | 'reject',
+    peerNote?: string
+  ) => Promise<void>;
+  onCancelShiftSwap?: (swapId: string) => Promise<void>;
+  onReviewShiftSwap?: (
+    swapId: string,
+    decision: 'approved' | 'rejected',
+    reviewNote?: string
+  ) => Promise<void>;
   onOpenScheduleModal?: () => void;
-  initialAdjustmentTrigger?: {
-    kind: 'supplemental_scheduled' | 'supplemental_unscheduled';
-    nonce: number;
-  } | null;
+  initialAdjustmentTrigger?: TakeawayAttendanceTrigger | null;
 }
 
 type ModalMode =
@@ -139,9 +204,20 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
   kiosks,
   shifts,
   attendances,
+  openings = [],
+  assignments = [],
+  openingAttendances = [],
   adjustmentRequests,
+  kioskShiftSwaps = [],
+  kioskChecklistTemplates = [],
+  kioskChecklistSubmissions = [],
+  payrollPeriods = [],
   users,
   salaryPendingCount = 0,
+  isFullHistoryLoaded = true,
+  historyCutoffYMD,
+  onEnsureHistoryForDate,
+  onLoadFullHistory,
   onOpenSalaryAdvances,
   onCheckIn,
   onCheckOut,
@@ -151,23 +227,75 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
   onSubmitAdjustment,
   onReviewAdjustment,
   onCancelAdjustment,
+  onCreateShiftSwap,
+  onRespondShiftSwap,
+  onCancelShiftSwap,
+  onReviewShiftSwap,
   onOpenScheduleModal,
   initialAdjustmentTrigger = null,
 }) => {
   const isStaffSelfAttendance = isSelfAttendanceRole(sessionRole);
   const canManageAttendance = canManageAttendanceRecordsRole(sessionRole);
   const todayYMD = useMemo(() => formatYMD(new Date()), []);
+  const currentMonthYM = useMemo(() => todayYMD.slice(0, 7), [todayYMD]);
   const minRecentYMD = useMemo(() => addDays(todayYMD, -3), [todayYMD]);
   const maxUpcomingYMD = useMemo(() => addDays(todayYMD, 14), [todayYMD]);
   const minAdjScheduledYMD = useMemo(() => addDays(todayYMD, -30), [todayYMD]);
 
+  // Section tab ('daily' | 'shift_swap' | 'monthly_punctuality')
+  const [sectionTab, setSectionTab] = useState<'daily' | 'shift_swap' | 'monthly_punctuality'>('daily');
+  const [monthlyMonthYM, setMonthlyMonthYM] = useState<string>(() => todayYMD.slice(0, 7));
+  const [monthlyStoreFilter, setMonthlyStoreFilter] = useState<string>('all');
+  const [monthlyKioskFilter, setMonthlyKioskFilter] = useState<string>('all');
+  const [monthlySearch, setMonthlySearch] = useState<string>('');
+  const [monthlyIssueFilter, setMonthlyIssueFilter] = useState<
+    'all' | 'has_issues' | 'late' | 'missing_or_missed' | 'gps_warning'
+  >('all');
+  const [punctualityDetailUserId, setPunctualityDetailUserId] = useState<string | null>(null);
+  const [exportingMonthlyKind, setExportingMonthlyKind] = useState<'excel' | 'pdf' | null>(null);
+  const [monthlyExportError, setMonthlyExportError] = useState<string | null>(null);
+
   const kioskMap = useMemo(() => new Map(kiosks.map((k) => [k.id, k])), [kiosks]);
   const storeMap = useMemo(() => new Map(stores.map((s) => [s.id, s])), [stores]);
   const userMap = useMemo(() => new Map(users.map((u) => [u.id, u])), [users]);
+  const openingMap = useMemo(() => new Map(openings.map((o) => [o.id, o])), [openings]);
+  const shiftMap = useMemo(() => new Map(shifts.map((s) => [s.id, s])), [shifts]);
   const attendanceByShiftId = useMemo(
     () => new Map(attendances.map((a) => [a.shiftId, a])),
     [attendances]
   );
+  const openingAttByAssignmentId = useMemo(
+    () => new Map(openingAttendances.map((a) => [a.assignmentId, a])),
+    [openingAttendances]
+  );
+  const staffPrimaryStoreId = useMemo(
+    () =>
+      resolveEffectiveUserStoreIds({
+        assignedStoreIds: currentUser.assignedStoreIds,
+        storeId: currentUser.storeId,
+      })[0] || '',
+    [currentUser.assignedStoreIds, currentUser.storeId]
+  );
+  const isWorkDateLocked = useCallback(
+    (workDate: string, kioskId?: string, storeId?: string) =>
+      isDateInLockedPayrollPeriod({
+        periods: payrollPeriods,
+        workDate,
+        kioskId,
+        storeId,
+        kiosks,
+      }),
+    [payrollPeriods, kiosks]
+  );
+  const checklistSubmissionsByShiftId = useMemo(() => {
+    const map = new Map<string, KioskChecklistSubmission[]>();
+    for (const sub of kioskChecklistSubmissions) {
+      const list = map.get(sub.shiftId);
+      if (list) list.push(sub);
+      else map.set(sub.shiftId, [sub]);
+    }
+    return map;
+  }, [kioskChecklistSubmissions]);
 
   // Scoped kiosks for manager logs
   const scopedKiosks = useMemo(
@@ -179,6 +307,12 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
     () => stores.filter((s) => s.isActive),
     [stores]
   );
+  const scopedQueueStores = useMemo(() => {
+    const usedIds = new Set(scopedKiosks.map((k) => k.storeId).filter(Boolean));
+    return activeStores.filter(
+      (s) => hasGlobalTakeawayAccessRole(sessionRole) || usedIds.has(s.id)
+    );
+  }, [activeStores, scopedKiosks, sessionRole]);
   const activeKiosks = useMemo(
     () => kiosks.filter((k) => k.isActive),
     [kiosks]
@@ -216,10 +350,37 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
       .sort((a, b) => b.workDate.localeCompare(a.workDate) || b.startTime.localeCompare(a.startTime));
   }, [shifts, currentUser.id, minAdjScheduledYMD, todayYMD]);
 
+  // Opening assignments eligible for supplemental attendance request (recent 30 days up to today + 1)
+  const myRecentOpeningAssignments = useMemo(() => {
+    const maxAdjDate = addDays(todayYMD, 1);
+    return assignments
+      .filter((a) => {
+        if (
+          a.userId !== currentUser.id ||
+          a.confirmationStatus === 'busy' ||
+          a.workDate < minAdjScheduledYMD ||
+          a.workDate > maxAdjDate
+        ) {
+          return false;
+        }
+        const op = openingMap.get(a.openingId);
+        return Boolean(op && op.status === 'active');
+      })
+      .sort(
+        (a, b) =>
+          b.workDate.localeCompare(a.workDate) ||
+          getOpeningSessionTimes(b.session).startTime.localeCompare(
+            getOpeningSessionTimes(a.session).startTime
+          )
+      );
+  }, [assignments, openingMap, currentUser.id, minAdjScheduledYMD, todayYMD]);
+
   // Modal state for Check-in / Check-out
   const [modal, setModal] = useState<ModalMode>(null);
   const [noticeAck, setNoticeAck] = useState(false);
   const [noteInput, setNoteInput] = useState('');
+  const [checklistEntries, setChecklistEntries] = useState<KioskChecklistSubmitInputEntry[]>([]);
+  const [checklistDetailAtt, setChecklistDetailAtt] = useState<KioskAttendance | null>(null);
   const [gpsCoords, setGpsCoords] = useState<{ lat: number | null; lng: number | null }>({
     lat: null,
     lng: null,
@@ -235,6 +396,8 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
   const [logSearchQuery, setLogSearchQuery] = useState<string>('');
   const [logWarningOnly, setLogWarningOnly] = useState(false);
   const [logLateEarlyOnly, setLogLateEarlyOnly] = useState(false);
+  const [exportingAttendancePdf, setExportingAttendancePdf] = useState(false);
+  const [attendancePdfError, setAttendancePdfError] = useState<string | null>(null);
 
   // Manager Manual Attendance CRUD modal state
   const [manualModal, setManualModal] = useState<ManualCrudModalState>(null);
@@ -260,6 +423,7 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
   const [adjModalOpen, setAdjModalOpen] = useState(false);
   const [adjType, setAdjType] = useState<AttendanceAdjustmentRequestType>('scheduled_shift');
   const [adjShiftId, setAdjShiftId] = useState('');
+  const [adjAssignmentId, setAdjAssignmentId] = useState('');
   const [adjStoreId, setAdjStoreId] = useState('');
   const [adjKioskId, setAdjKioskId] = useState('');
   const [adjWorkDate, setAdjWorkDate] = useState(todayYMD);
@@ -274,10 +438,52 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
   // Supplemental Attendance history filters & review modal
   const [adjStatusFilter, setAdjStatusFilter] = useState<'all' | AttendanceAdjustmentStatus>('all');
   const [adjSearch, setAdjSearch] = useState('');
+  const [adjQueueStoreFilter, setAdjQueueStoreFilter] = useState<string>('all');
+  const [selectedAdjIds, setSelectedAdjIds] = useState<string[]>([]);
+  const [batchAdjBusy, setBatchAdjBusy] = useState<'approved' | 'rejected' | null>(null);
+  const [batchAdjRejectOpen, setBatchAdjRejectOpen] = useState(false);
+  const [batchAdjRejectNote, setBatchAdjRejectNote] = useState('');
+  const [batchAdjRejectError, setBatchAdjRejectError] = useState<string | null>(null);
+  const [batchAdjBanner, setBatchAdjBanner] = useState<{
+    title: string;
+    message: string;
+    tone: 'success' | 'warning' | 'error';
+  } | null>(null);
   const [adjActionBusyId, setAdjActionBusyId] = useState<string | null>(null);
   const [rejectModalReq, setRejectModalReq] = useState<AttendanceAdjustmentRequest | null>(null);
   const [rejectNoteInput, setRejectNoteInput] = useState('');
   const [rejectError, setRejectError] = useState<string | null>(null);
+
+  // Shift Swap / Handover state
+  const [swapModalOpen, setSwapModalOpen] = useState(false);
+  const [swapSourceShiftId, setSwapSourceShiftId] = useState('');
+  const [swapMode, setSwapMode] = useState<KioskShiftSwapMode>('give_away');
+  const [swapTargetUserId, setSwapTargetUserId] = useState('');
+  const [swapTargetShiftId, setSwapTargetShiftId] = useState('');
+  const [swapReason, setSwapReason] = useState('');
+  const [swapBusy, setSwapBusy] = useState(false);
+  const [swapError, setSwapError] = useState<string | null>(null);
+  const [swapStatusFilter, setSwapStatusFilter] = useState<'all' | KioskShiftSwapStatus>('all');
+  const [swapSearch, setSwapSearch] = useState('');
+  const [swapQueueStoreFilter, setSwapQueueStoreFilter] = useState<string>('all');
+  const [selectedSwapIds, setSelectedSwapIds] = useState<string[]>([]);
+  const [batchSwapBusy, setBatchSwapBusy] = useState<'approved' | 'rejected' | null>(null);
+  const [batchSwapRejectOpen, setBatchSwapRejectOpen] = useState(false);
+  const [batchSwapRejectNote, setBatchSwapRejectNote] = useState('');
+  const [batchSwapRejectError, setBatchSwapRejectError] = useState<string | null>(null);
+  const [batchSwapBanner, setBatchSwapBanner] = useState<{
+    title: string;
+    message: string;
+    tone: 'success' | 'warning' | 'error';
+  } | null>(null);
+  const [swapActionBusyId, setSwapActionBusyId] = useState<string | null>(null);
+  const [swapActionError, setSwapActionError] = useState<string | null>(null);
+  const [swapRejectModal, setSwapRejectModal] = useState<{
+    swap: KioskShiftSwapRequest;
+    actorRole: 'peer' | 'manager';
+  } | null>(null);
+  const [swapRejectNote, setSwapRejectNote] = useState('');
+  const [swapRejectError, setSwapRejectError] = useState<string | null>(null);
 
   const captureDeviceGps = useCallback(() => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
@@ -316,6 +522,7 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
     setModal({ kind: 'checkin', shift, kiosk });
     setNoticeAck(false);
     setNoteInput('');
+    setChecklistEntries([]);
     setSubmitError(null);
     setGpsCoords({ lat: null, lng: null });
     captureDeviceGps();
@@ -327,6 +534,7 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
     setModal({ kind: 'checkout', shift, attendance, kiosk });
     setNoticeAck(true);
     setNoteInput('');
+    setChecklistEntries([]);
     setSubmitError(null);
     setGpsCoords({ lat: null, lng: null });
     captureDeviceGps();
@@ -438,10 +646,26 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
     setManualModal({ kind: 'delete', attendance: att });
   }
 
+  const manualLockStatus = useMemo(() => {
+    if (!manualModal) return { locked: false, targetMonth: '', storeId: '' };
+    if (manualModal.kind === 'add') {
+      return manualWorkDate
+        ? isWorkDateLocked(manualWorkDate, manualKioskId)
+        : { locked: false, targetMonth: '', storeId: '' };
+    }
+    return isWorkDateLocked(manualModal.attendance.workDate, manualModal.attendance.kioskId);
+  }, [manualModal, manualWorkDate, manualKioskId, isWorkDateLocked]);
+
   async function handleSubmitManualCrud(e: React.FormEvent) {
     e.preventDefault();
     if (!manualModal) return;
     setManualError(null);
+    if (manualLockStatus.locked) {
+      setManualError(
+        `Kỳ lương tháng ${manualLockStatus.targetMonth} của đơn vị này đã chốt chính thức, không thể chỉnh sửa dữ liệu chấm công.`
+      );
+      return;
+    }
     setManualBusy(true);
     try {
       if (manualModal.kind === 'add') {
@@ -496,7 +720,7 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
       }
       setManualModal(null);
     } catch (err) {
-      setManualError(err instanceof Error ? err.message : 'Không thể xử lý dữ liệu chấm công.');
+      setManualError(formatActionError(err, 'Không thể xử lý dữ liệu chấm công.'));
     } finally {
       setManualBusy(false);
     }
@@ -514,6 +738,25 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
     if (!att?.checkInAt) {
       setAdjTarget('both');
     } else if (!att?.checkOutAt) {
+      setAdjTarget('check_out');
+    } else {
+      setAdjTarget('both');
+    }
+  }
+
+  function applyOpeningAssignmentSelection(assignmentId: string) {
+    setAdjAssignmentId(assignmentId);
+    const asg = myRecentOpeningAssignments.find((a) => a.id === assignmentId);
+    if (!asg) return;
+    const oa = openingAttByAssignmentId.get(asg.id);
+    const times = getOpeningSessionTimes(asg.session);
+    setAdjWorkDate(asg.workDate);
+    setAdjShiftName(`Khai trương · ${sessionLabel(asg.session)}`);
+    setAdjCheckInTime(oa?.checkInAt ? formatClock(oa.checkInAt) : times.startTime);
+    setAdjCheckOutTime(oa?.checkOutAt ? formatClock(oa.checkOutAt) : times.endTime);
+    if (!oa?.checkInAt) {
+      setAdjTarget('both');
+    } else if (!oa?.checkOutAt) {
       setAdjTarget('check_out');
     } else {
       setAdjTarget('both');
@@ -542,9 +785,13 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
     } else if (myRecentScheduledShifts.length > 0) {
       setAdjType('scheduled_shift');
       applyScheduledShiftSelection(myRecentScheduledShifts[0].id);
+    } else if (myRecentOpeningAssignments.length > 0) {
+      setAdjType('opening_assignment');
+      applyOpeningAssignmentSelection(myRecentOpeningAssignments[0].id);
     } else {
       setAdjType('unscheduled_shift');
       setAdjShiftId('');
+      setAdjAssignmentId('');
       setAdjWorkDate(todayYMD);
       setAdjShiftName('Ca tăng cường');
       setAdjTarget('both');
@@ -567,7 +814,38 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
   }
 
   useEffect(() => {
-    if (!initialAdjustmentTrigger || !isStaffSelfAttendance) return;
+    if (!initialAdjustmentTrigger) return;
+    if (initialAdjustmentTrigger.kind === 'default') {
+      setSectionTab('daily');
+      setAdjStatusFilter('all');
+      return;
+    }
+    if (initialAdjustmentTrigger.kind === 'adjustment_queue') {
+      setSectionTab('daily');
+      setAdjStatusFilter('pending');
+      window.setTimeout(() => {
+        const target =
+          document.getElementById('manager-adjustment-queue') ||
+          document.getElementById('adjustment-requests-section');
+        target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 80);
+      return;
+    }
+    if (initialAdjustmentTrigger.kind === 'monthly_punctuality') {
+      if (canManageAttendance) {
+        setSectionTab('monthly_punctuality');
+        if (initialAdjustmentTrigger.monthYM) {
+          setMonthlyMonthYM(initialAdjustmentTrigger.monthYM);
+        }
+      }
+      return;
+    }
+    if (initialAdjustmentTrigger.kind === 'shift_swap') {
+      setSectionTab('shift_swap');
+      return;
+    }
+    if (!isStaffSelfAttendance) return;
+    setSectionTab('daily');
     openSupplementalModal();
     if (initialAdjustmentTrigger.kind === 'supplemental_unscheduled') {
       setAdjType('unscheduled_shift');
@@ -582,7 +860,13 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
       applyScheduledShiftSelection(myRecentScheduledShifts[0].id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialAdjustmentTrigger?.nonce, isStaffSelfAttendance]);
+  }, [initialAdjustmentTrigger?.nonce, isStaffSelfAttendance, canManageAttendance]);
+
+  useEffect(() => {
+    if (sectionTab === 'monthly_punctuality' && monthlyMonthYM) {
+      onEnsureHistoryForDate?.(monthlyMonthYM);
+    }
+  }, [sectionTab, monthlyMonthYM, onEnsureHistoryForDate]);
 
   const selectedScheduledShift = useMemo(
     () => myRecentScheduledShifts.find((s) => s.id === adjShiftId) || null,
@@ -594,8 +878,22 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
     [selectedScheduledShift, attendanceByShiftId]
   );
 
+  const selectedOpeningAssignment = useMemo(
+    () => myRecentOpeningAssignments.find((a) => a.id === adjAssignmentId) || null,
+    [myRecentOpeningAssignments, adjAssignmentId]
+  );
+
+  const selectedOpeningAttendance = useMemo(
+    () =>
+      selectedOpeningAssignment
+        ? openingAttByAssignmentId.get(selectedOpeningAssignment.id) || null
+        : null,
+    [selectedOpeningAssignment, openingAttByAssignmentId]
+  );
+
   const canSelectCheckOutOnly =
-    adjType === 'scheduled_shift' && Boolean(selectedScheduledAttendance?.checkInAt);
+    (adjType === 'scheduled_shift' && Boolean(selectedScheduledAttendance?.checkInAt)) ||
+    (adjType === 'opening_assignment' && Boolean(selectedOpeningAttendance?.checkInAt));
 
   const filteredModalKiosks = useMemo(() => {
     if (!adjStoreId) return activeKiosks;
@@ -603,9 +901,38 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
     return byStore.length > 0 ? byStore : activeKiosks;
   }, [activeKiosks, adjStoreId]);
 
+  const adjLockStatus = useMemo(() => {
+    if (adjType === 'scheduled_shift') {
+      if (!selectedScheduledShift) return { locked: false, targetMonth: '', storeId: '' };
+      return isWorkDateLocked(selectedScheduledShift.workDate, selectedScheduledShift.kioskId);
+    }
+    if (adjType === 'opening_assignment') {
+      if (!selectedOpeningAssignment) return { locked: false, targetMonth: '', storeId: '' };
+      return isWorkDateLocked(selectedOpeningAssignment.workDate, '', staffPrimaryStoreId);
+    }
+    if (!adjWorkDate) return { locked: false, targetMonth: '', storeId: '' };
+    return isWorkDateLocked(adjWorkDate, adjKioskId, adjStoreId);
+  }, [
+    adjType,
+    selectedScheduledShift,
+    selectedOpeningAssignment,
+    staffPrimaryStoreId,
+    adjWorkDate,
+    adjKioskId,
+    adjStoreId,
+    isWorkDateLocked,
+  ]);
+
   async function handleSubmitAdjustment(e: React.FormEvent) {
     e.preventDefault();
     setAdjError(null);
+
+    if (adjLockStatus.locked) {
+      setAdjError(
+        `Kỳ lương tháng ${adjLockStatus.targetMonth} của đơn vị này đã chốt chính thức, không thể gửi đề xuất bổ sung công.`
+      );
+      return;
+    }
 
     if (adjType === 'scheduled_shift') {
       if (!selectedScheduledShift) {
@@ -614,6 +941,15 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
       }
       if (!canSelectCheckOutOnly && adjTarget === 'check_out') {
         setAdjError('Ca này chưa có dữ liệu vào ca nên cần bổ sung giờ vào hoặc cả vào & ra.');
+        return;
+      }
+    } else if (adjType === 'opening_assignment') {
+      if (!selectedOpeningAssignment) {
+        setAdjError('Vui lòng chọn một buổi khai trương đã phân công trong 30 ngày gần đây.');
+        return;
+      }
+      if (!canSelectCheckOutOnly && adjTarget === 'check_out') {
+        setAdjError('Buổi khai trương này chưa có dữ liệu Check-in nên cần bổ sung giờ vào hoặc cả vào & ra.');
         return;
       }
     } else {
@@ -634,23 +970,38 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
 
     setAdjSubmitting(true);
     try {
-      await onSubmitAdjustment({
-        requestType: adjType,
-        storeId: adjType === 'unscheduled_shift' ? adjStoreId : undefined,
-        kioskId: adjType === 'unscheduled_shift' ? adjKioskId : selectedScheduledShift?.kioskId,
-        shiftId: adjType === 'scheduled_shift' ? selectedScheduledShift?.id : undefined,
-        workDate: adjType === 'scheduled_shift' ? selectedScheduledShift!.workDate : adjWorkDate,
-        shiftName:
-          adjType === 'scheduled_shift' ? selectedScheduledShift!.shiftName : adjShiftName.trim(),
-        adjustmentTarget: adjType === 'unscheduled_shift' ? 'both' : adjTarget,
-        proposedCheckInTime: adjTarget === 'check_out' && adjType === 'scheduled_shift' ? '' : adjCheckInTime,
-        proposedCheckOutTime: adjTarget === 'check_in' && adjType === 'scheduled_shift' ? '' : adjCheckOutTime,
-        reason: adjReason.trim(),
-      });
+      if (adjType === 'opening_assignment' && selectedOpeningAssignment) {
+        await onSubmitAdjustment({
+          requestType: 'opening_assignment',
+          storeId: staffPrimaryStoreId || undefined,
+          openingId: selectedOpeningAssignment.openingId,
+          assignmentId: selectedOpeningAssignment.id,
+          workDate: selectedOpeningAssignment.workDate,
+          shiftName: `Khai trương · ${sessionLabel(selectedOpeningAssignment.session)}`,
+          adjustmentTarget: adjTarget,
+          proposedCheckInTime: adjTarget === 'check_out' ? '' : adjCheckInTime,
+          proposedCheckOutTime: adjTarget === 'check_in' ? '' : adjCheckOutTime,
+          reason: adjReason.trim(),
+        });
+      } else {
+        await onSubmitAdjustment({
+          requestType: adjType,
+          storeId: adjType === 'unscheduled_shift' ? adjStoreId : undefined,
+          kioskId: adjType === 'unscheduled_shift' ? adjKioskId : selectedScheduledShift?.kioskId,
+          shiftId: adjType === 'scheduled_shift' ? selectedScheduledShift?.id : undefined,
+          workDate: adjType === 'scheduled_shift' ? selectedScheduledShift!.workDate : adjWorkDate,
+          shiftName:
+            adjType === 'scheduled_shift' ? selectedScheduledShift!.shiftName : adjShiftName.trim(),
+          adjustmentTarget: adjType === 'unscheduled_shift' ? 'both' : adjTarget,
+          proposedCheckInTime: adjTarget === 'check_out' && adjType === 'scheduled_shift' ? '' : adjCheckInTime,
+          proposedCheckOutTime: adjTarget === 'check_in' && adjType === 'scheduled_shift' ? '' : adjCheckOutTime,
+          reason: adjReason.trim(),
+        });
+      }
       setAdjModalOpen(false);
     } catch (err) {
       setAdjError(
-        err instanceof Error ? err.message : 'Không thể gửi đề xuất bổ sung chấm công.'
+        formatActionError(err, 'Không thể gửi đề xuất bổ sung chấm công.')
       );
     } finally {
       setAdjSubmitting(false);
@@ -681,7 +1032,7 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
       setRejectModalReq(null);
       setRejectNoteInput('');
     } catch (err) {
-      setRejectError(err instanceof Error ? err.message : 'Không thể từ chối đề xuất.');
+      setRejectError(formatActionError(err, 'Không thể từ chối đề xuất.'));
     } finally {
       setAdjActionBusyId(null);
     }
@@ -696,6 +1047,54 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
     }
   }
 
+  async function runBatchAdjustmentDecision(
+    decision: 'approved' | 'rejected',
+    reasonNote = ''
+  ) {
+    if (selectedAdjIds.length === 0) return;
+    setBatchAdjBusy(decision);
+    setBatchAdjBanner(null);
+    const idSet = new Set(selectedAdjIds);
+    const targets = pendingApprovalsForMe.filter((r) => idSet.has(r.id));
+    let succeededCount = 0;
+    const failedItems: Array<{ label: string; reason: string }> = [];
+
+    for (const req of targets) {
+      try {
+        await onReviewAdjustment(req.id, decision, decision === 'rejected' ? reasonNote : undefined);
+        succeededCount += 1;
+      } catch (err) {
+        failedItems.push({
+          label: `${req.userName} (${formatFullDisplayDate(req.workDate)})`,
+          reason: formatActionError(err, 'Lỗi xử lý'),
+        });
+      }
+    }
+
+    setBatchAdjBusy(null);
+    setSelectedAdjIds([]);
+    setBatchAdjBanner(
+      summarizeBatchResult({
+        actionLabel: decision === 'approved' ? 'duyệt bổ sung công' : 'từ chối bổ sung công',
+        succeededCount,
+        failedItems,
+      })
+    );
+  }
+
+  async function handleConfirmBatchAdjReject(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = batchAdjRejectNote.trim();
+    if (clean.length < 3) {
+      setBatchAdjRejectError('Vui lòng nhập lý do từ chối chung (tối thiểu 3 ký tự).');
+      return;
+    }
+    setBatchAdjRejectError(null);
+    await runBatchAdjustmentDecision('rejected', clean);
+    setBatchAdjRejectOpen(false);
+    setBatchAdjRejectNote('');
+  }
+
   const gpsEvaluation: GpsRadiusEvaluation | null = useMemo(() => {
     if (!modal || gpsLoading) return null;
     return evaluateGpsRadius({
@@ -707,11 +1106,40 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
     });
   }, [modal, gpsLoading, gpsCoords.lat, gpsCoords.lng]);
 
+  const modalChecklistEvaluation = useMemo(() => {
+    if (!modal) return null;
+    const phase = modal.kind === 'checkin' ? 'opening' : 'closing';
+    const { items } = resolveEffectiveChecklistItems({
+      kioskId: modal.shift.kioskId,
+      phase,
+      templates: kioskChecklistTemplates,
+    });
+    return evaluateChecklistCompletion(items, checklistEntries);
+  }, [modal, kioskChecklistTemplates, checklistEntries]);
+
+  const modalLockStatus = useMemo(() => {
+    if (!modal) return { locked: false, targetMonth: '', storeId: '' };
+    return isWorkDateLocked(modal.shift.workDate, modal.shift.kioskId);
+  }, [modal, isWorkDateLocked]);
+
   async function handleConfirmAttendance() {
     if (!modal) return;
     setSubmitError(null);
+    if (modalLockStatus.locked) {
+      setSubmitError(
+        `Kỳ lương tháng ${modalLockStatus.targetMonth} của điểm bán này đã chốt chính thức, không thể ghi nhận chấm công.`
+      );
+      return;
+    }
     if (modal.kind === 'checkin' && !noticeAck) {
       setSubmitError('Vui lòng tick xác nhận đã đọc Lưu ý điểm bán trước khi Check-in.');
+      return;
+    }
+    if (modalChecklistEvaluation && !modalChecklistEvaluation.valid) {
+      setSubmitError(
+        modalChecklistEvaluation.errorMessage ||
+          'Vui lòng hoàn tất hoặc báo sự cố các mục checklist bắt buộc.'
+      );
       return;
     }
 
@@ -725,6 +1153,7 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
           lat: gpsCoords.lat,
           lng: gpsCoords.lng,
           note: noteInput.trim(),
+          checklistEntries,
         });
       } else {
         await onCheckOut({
@@ -733,11 +1162,12 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
           lat: gpsCoords.lat,
           lng: gpsCoords.lng,
           note: noteInput.trim(),
+          checklistEntries,
         });
       }
       setModal(null);
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Không thể ghi nhận chấm công.');
+      setSubmitError(formatActionError(err, 'Không thể ghi nhận chấm công.'));
     } finally {
       setSubmitting(false);
     }
@@ -803,6 +1233,56 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
     kioskMap,
   ]);
 
+  const handleExportAttendancePdf = useCallback(async () => {
+    if (exportingAttendancePdf) return;
+    setExportingAttendancePdf(true);
+    setAttendancePdfError(null);
+    try {
+      const { exportAttendanceToPdf } = await import('../utils/exportReports');
+      const selectedKiosk =
+        logKioskFilter !== 'all' ? kioskMap.get(logKioskFilter) || null : null;
+      const scopeLabel = selectedKiosk
+        ? `${selectedKiosk.code} — ${selectedKiosk.name}`
+        : !hasGlobalTakeawayAccessRole(sessionRole)
+        ? `Phạm vi ${scopedKiosks.length} quầy được phân công`
+        : `Toàn chuỗi Takeaway (${scopedKiosks.length} quầy)`;
+      const filterParts: string[] = [];
+      if (logSearchQuery.trim()) filterParts.push(`Từ khóa "${logSearchQuery.trim()}"`);
+      if (logWarningOnly) filterParts.push('Chỉ cảnh báo GPS');
+      if (logLateEarlyOnly) filterParts.push('Chỉ đi trễ / ra sớm');
+
+      await exportAttendanceToPdf({
+        attendances: filteredManagerAttendances,
+        users,
+        kiosks,
+        stores,
+        periodLabel: logDateFilter ? formatFullDisplayDate(logDateFilter) : 'Tất cả ngày',
+        scopeLabel,
+        filterSummary: filterParts.length > 0 ? filterParts.join(' · ') : undefined,
+      });
+    } catch (err) {
+      setAttendancePdfError(
+        err instanceof Error ? err.message : 'Không thể xuất báo cáo chấm công PDF.'
+      );
+    } finally {
+      setExportingAttendancePdf(false);
+    }
+  }, [
+    exportingAttendancePdf,
+    logKioskFilter,
+    kioskMap,
+    sessionRole,
+    scopedKiosks.length,
+    logSearchQuery,
+    logWarningOnly,
+    logLateEarlyOnly,
+    filteredManagerAttendances,
+    users,
+    kiosks,
+    stores,
+    logDateFilter,
+  ]);
+
   const canReviewRequest = useCallback(
     (req: AttendanceAdjustmentRequest): boolean => {
       if (!canApproveAdjustments) return false;
@@ -838,6 +1318,35 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
     [adjustmentRequests, canReviewRequest]
   );
 
+  const filteredPendingApprovalsForMe = useMemo(
+    () =>
+      filterQueueByStore({
+        items: pendingApprovalsForMe,
+        storeFilter: adjQueueStoreFilter,
+        getStoreId: (req) =>
+          (req.kioskId ? kioskMap.get(req.kioskId)?.storeId : '') || req.storeId || '',
+      }),
+    [pendingApprovalsForMe, adjQueueStoreFilter, kioskMap]
+  );
+
+  const selectableAdjIds = useMemo(
+    () =>
+      resolveBatchSelectableIds({
+        items: filteredPendingApprovalsForMe,
+        getId: (req) => req.id,
+        canSelect: (req) => !isWorkDateLocked(req.workDate, req.kioskId, req.storeId).locked,
+      }),
+    [filteredPendingApprovalsForMe, isWorkDateLocked]
+  );
+
+  useEffect(() => {
+    const valid = new Set(selectableAdjIds);
+    setSelectedAdjIds((prev) => {
+      const next = prev.filter((id) => valid.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [selectableAdjIds]);
+
   const visibleAdjustmentHistory = useMemo(() => {
     const q = adjSearch.trim().toLowerCase();
     return adjustmentRequests.filter((req) => {
@@ -860,6 +1369,7 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
       if (!isMine && !isScopedMgr) return false;
       if (adjStatusFilter !== 'all' && req.status !== adjStatusFilter) return false;
       if (q) {
+        const opening = req.openingId ? openingMap.get(req.openingId) : undefined;
         const haystack = [
           req.userName,
           req.userCode,
@@ -868,6 +1378,8 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
           req.workDate,
           kioskMap.get(req.kioskId)?.name || '',
           storeMap.get(req.storeId)?.name || '',
+          opening?.locationName || '',
+          opening?.customerName || '',
         ]
           .join(' ')
           .toLowerCase();
@@ -886,6 +1398,7 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
     adjSearch,
     kioskMap,
     storeMap,
+    openingMap,
   ]);
 
   const summaryStats = useMemo(() => {
@@ -932,36 +1445,675 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
     [adjustmentRequests, currentUser.id]
   );
 
+  // Shift Swap / Handover computed lists & handlers
+  const eligibleMySwapShifts = useMemo(
+    () =>
+      isStaffSelfAttendance
+        ? shifts
+            .filter(
+              (s) =>
+                s.userId === currentUser.id &&
+                s.status === 'scheduled' &&
+                !isWorkDateLocked(s.workDate, s.kioskId).locked &&
+                isKioskShiftEligibleForSwap({
+                  shift: s,
+                  attendances,
+                  activeSwaps: kioskShiftSwaps,
+                }).eligible
+            )
+            .sort((a, b) => a.workDate.localeCompare(b.workDate) || a.startTime.localeCompare(b.startTime))
+        : [],
+    [isStaffSelfAttendance, shifts, currentUser.id, attendances, kioskShiftSwaps, isWorkDateLocked]
+  );
+
+  const swapSourceShift = useMemo(
+    () => eligibleMySwapShifts.find((s) => s.id === swapSourceShiftId) || null,
+    [eligibleMySwapShifts, swapSourceShiftId]
+  );
+
+  const eligibleSwapPeers = useMemo(() => {
+    if (!swapSourceShift) return [];
+    return findEligibleShiftSwapPeers({
+      sourceShift: swapSourceShift,
+      requester: currentUser,
+      users,
+      kiosks,
+      shifts,
+      attendances,
+      dayOffs: [],
+      activeSwaps: kioskShiftSwaps,
+    }).map((entry) => ({
+      ...entry,
+      twoWayShifts: entry.twoWayShifts.filter(
+        (ts) => !isWorkDateLocked(ts.workDate, ts.kioskId).locked
+      ),
+    }));
+  }, [swapSourceShift, currentUser, users, kiosks, shifts, attendances, kioskShiftSwaps, isWorkDateLocked]);
+
+  const selectedSwapPeerEntry = useMemo(
+    () => eligibleSwapPeers.find((entry) => entry.peer.id === swapTargetUserId) || null,
+    [eligibleSwapPeers, swapTargetUserId]
+  );
+
+  const canReviewShiftSwap = useCallback(
+    (sw: KioskShiftSwapRequest): boolean => {
+      if (!canApproveAdjustments) return false;
+      const kiosk = kioskMap.get(sw.kioskId);
+      const requester = userMap.get(sw.requesterUserId) || {
+        id: sw.requesterUserId,
+        role: 'staff' as const,
+        linkedUid: sw.requesterUid,
+        storeId: sw.storeId,
+        assignedKioskIds: [sw.kioskId],
+      };
+      const targetPeer = userMap.get(sw.targetUserId) || {
+        id: sw.targetUserId,
+        role: 'staff' as const,
+        linkedUid: sw.targetUid,
+        storeId: sw.storeId,
+        assignedKioskIds: sw.targetKioskId ? [sw.targetKioskId] : [sw.kioskId],
+      };
+      return canManagerReviewShiftSwap({
+        actorUserId: currentUser.id,
+        actorUid: currentUser.linkedUid || currentUser.id,
+        actorRole: sessionRole,
+        actorStoreId: currentUser.storeId,
+        actorDepartment: currentUser.department,
+        actorAssignedStoreIds: assignedStoreIds,
+        actorAssignedKioskIds: assignedKioskIds,
+        requester,
+        targetPeer,
+        kioskStoreId: kiosk?.storeId || sw.storeId,
+        kiosks,
+      });
+    },
+    [
+      canApproveAdjustments,
+      kioskMap,
+      userMap,
+      currentUser.id,
+      currentUser.linkedUid,
+      currentUser.storeId,
+      currentUser.department,
+      sessionRole,
+      assignedStoreIds,
+      assignedKioskIds,
+      kiosks,
+    ]
+  );
+
+  const pendingPeerSwapsForMe = useMemo(
+    () =>
+      isStaffSelfAttendance
+        ? kioskShiftSwaps.filter(
+            (sw) =>
+              sw.status === 'pending_peer' &&
+              (sw.targetUserId === currentUser.id ||
+                (Boolean(currentUser.linkedUid) && sw.targetUid === currentUser.linkedUid))
+          )
+        : [],
+    [isStaffSelfAttendance, kioskShiftSwaps, currentUser.id, currentUser.linkedUid]
+  );
+
+  const pendingManagerSwapsForMe = useMemo(
+    () =>
+      kioskShiftSwaps.filter(
+        (sw) => sw.status === 'pending_manager' && canReviewShiftSwap(sw)
+      ),
+    [kioskShiftSwaps, canReviewShiftSwap]
+  );
+
+  const filteredPendingManagerSwaps = useMemo(
+    () =>
+      filterQueueByStore({
+        items: pendingManagerSwapsForMe,
+        storeFilter: swapQueueStoreFilter,
+        getStoreId: (sw) => kioskMap.get(sw.kioskId)?.storeId || sw.storeId || '',
+      }),
+    [pendingManagerSwapsForMe, swapQueueStoreFilter, kioskMap]
+  );
+
+  const selectableSwapIds = useMemo(
+    () =>
+      resolveBatchSelectableIds({
+        items: filteredPendingManagerSwaps,
+        getId: (sw) => sw.id,
+        canSelect: (sw) => {
+          const swLock =
+            isWorkDateLocked(sw.workDate, sw.kioskId, sw.storeId).locked ||
+            Boolean(
+              sw.targetWorkDate &&
+                isWorkDateLocked(
+                  sw.targetWorkDate,
+                  sw.targetKioskId || sw.kioskId,
+                  sw.storeId
+                ).locked
+            );
+          if (swLock) return false;
+          const feasibility = evaluateSwapExecutionFeasibility({
+            swap: sw,
+            sourceShift: shiftMap.get(sw.sourceShiftId) || null,
+            targetShift: sw.targetShiftId ? shiftMap.get(sw.targetShiftId) || null : null,
+            shifts,
+            attendances,
+            dayOffs: [],
+            kiosks,
+          });
+          return feasibility.valid;
+        },
+      }),
+    [filteredPendingManagerSwaps, isWorkDateLocked, shiftMap, shifts, attendances, kiosks]
+  );
+
+  useEffect(() => {
+    const valid = new Set(selectableSwapIds);
+    setSelectedSwapIds((prev) => {
+      const next = prev.filter((id) => valid.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [selectableSwapIds]);
+
+  const visibleSwapHistory = useMemo(() => {
+    const q = swapSearch.trim().toLowerCase();
+    return kioskShiftSwaps.filter((sw) => {
+      const isParticipant =
+        sw.requesterUserId === currentUser.id ||
+        sw.targetUserId === currentUser.id ||
+        (Boolean(currentUser.linkedUid) &&
+          (sw.requesterUid === currentUser.linkedUid || sw.targetUid === currentUser.linkedUid));
+      const isScopedMgr = canApproveAdjustments && canReviewShiftSwap(sw);
+      if (!isParticipant && !isScopedMgr) return false;
+      if (swapStatusFilter !== 'all' && sw.status !== swapStatusFilter) return false;
+      if (q) {
+        const requesterCode = userMap.get(sw.requesterUserId)?.staffCode || '';
+        const targetCode = userMap.get(sw.targetUserId)?.staffCode || '';
+        const hay = [
+          sw.requesterName,
+          requesterCode,
+          sw.targetName,
+          targetCode,
+          sw.sourceShiftName,
+          sw.targetShiftName || '',
+          sw.workDate,
+          sw.reason,
+          kioskMap.get(sw.kioskId)?.name || '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [
+    kioskShiftSwaps,
+    currentUser.id,
+    currentUser.linkedUid,
+    canApproveAdjustments,
+    canReviewShiftSwap,
+    swapStatusFilter,
+    swapSearch,
+    kioskMap,
+    userMap,
+  ]);
+
+  const shiftSwapTabBadgeCount = pendingPeerSwapsForMe.length + pendingManagerSwapsForMe.length;
+
+  function openSwapModal(prefillShift?: KioskShift) {
+    if (!isStaffSelfAttendance) return;
+    setSwapError(null);
+    setSwapReason('');
+    const chosenShiftId = prefillShift?.id || eligibleMySwapShifts[0]?.id || '';
+    setSwapSourceShiftId(chosenShiftId);
+    setSwapMode('give_away');
+    setSwapTargetUserId('');
+    setSwapTargetShiftId('');
+    setSwapModalOpen(true);
+  }
+
+  useEffect(() => {
+    if (!swapModalOpen) return;
+    if (eligibleSwapPeers.length === 0) {
+      setSwapTargetUserId('');
+      setSwapTargetShiftId('');
+      return;
+    }
+    const stillValid = eligibleSwapPeers.some((p) => p.peer.id === swapTargetUserId);
+    const chosenEntry = stillValid
+      ? eligibleSwapPeers.find((p) => p.peer.id === swapTargetUserId)!
+      : eligibleSwapPeers[0];
+    if (!stillValid) {
+      setSwapTargetUserId(chosenEntry.peer.id);
+    }
+    if (swapMode === 'two_way_swap') {
+      if (!chosenEntry.twoWayShifts.some((s) => s.id === swapTargetShiftId)) {
+        setSwapTargetShiftId(chosenEntry.twoWayShifts[0]?.id || '');
+      }
+    } else if (swapTargetShiftId) {
+      setSwapTargetShiftId('');
+    }
+  }, [swapModalOpen, eligibleSwapPeers, swapTargetUserId, swapMode, swapTargetShiftId]);
+
+  async function handleSubmitSwap(e: React.FormEvent) {
+    e.preventDefault();
+    if (!onCreateShiftSwap) return;
+    setSwapError(null);
+    if (!swapSourceShiftId) {
+      setSwapError('Vui lòng chọn ca làm cần đổi hoặc nhường.');
+      return;
+    }
+    if (!swapTargetUserId) {
+      setSwapError('Vui lòng chọn đồng nghiệp cùng cửa hàng / quầy nhận ca.');
+      return;
+    }
+    if (swapMode === 'two_way_swap' && !swapTargetShiftId) {
+      setSwapError('Vui lòng chọn ca đối ứng của đồng nghiệp để đổi 2 chiều.');
+      return;
+    }
+    if (swapReason.trim().length < 3) {
+      setSwapError('Vui lòng nhập lý do đổi / nhường ca (tối thiểu 3 ký tự).');
+      return;
+    }
+
+    setSwapBusy(true);
+    try {
+      await onCreateShiftSwap({
+        swapMode,
+        sourceShiftId: swapSourceShiftId,
+        targetUserId: swapTargetUserId,
+        ...(swapMode === 'two_way_swap' ? { targetShiftId: swapTargetShiftId } : {}),
+        reason: swapReason.trim(),
+      });
+      setSwapModalOpen(false);
+      setSectionTab('shift_swap');
+    } catch (err) {
+      setSwapError(formatActionError(err, 'Không thể tạo phiếu đổi / nhường ca.'));
+    } finally {
+      setSwapBusy(false);
+    }
+  }
+
+  async function handlePeerAcceptSwap(sw: KioskShiftSwapRequest) {
+    if (!onRespondShiftSwap) return;
+    setSwapActionError(null);
+    setSwapActionBusyId(sw.id);
+    try {
+      await onRespondShiftSwap(sw.id, 'accept');
+    } catch (err) {
+      setSwapActionError(formatActionError(err, 'Không thể xác nhận nhận ca.'));
+    } finally {
+      setSwapActionBusyId(null);
+    }
+  }
+
+  async function handleManagerApproveSwap(sw: KioskShiftSwapRequest) {
+    if (!onReviewShiftSwap) return;
+    setSwapActionError(null);
+    setSwapActionBusyId(sw.id);
+    try {
+      await onReviewShiftSwap(sw.id, 'approved');
+    } catch (err) {
+      setSwapActionError(formatActionError(err, 'Không thể duyệt đổi / nhường ca.'));
+    } finally {
+      setSwapActionBusyId(null);
+    }
+  }
+
+  async function handleCancelSwap(sw: KioskShiftSwapRequest) {
+    if (!onCancelShiftSwap) return;
+    setSwapActionError(null);
+    setSwapActionBusyId(sw.id);
+    try {
+      await onCancelShiftSwap(sw.id);
+    } catch (err) {
+      setSwapActionError(formatActionError(err, 'Không thể hủy phiếu đổi ca.'));
+    } finally {
+      setSwapActionBusyId(null);
+    }
+  }
+
+  async function handleConfirmSwapReject(e: React.FormEvent) {
+    e.preventDefault();
+    if (!swapRejectModal) return;
+    const note = swapRejectNote.trim();
+    if (note.length < 3) {
+      setSwapRejectError('Vui lòng nhập lý do từ chối (tối thiểu 3 ký tự).');
+      return;
+    }
+    setSwapRejectError(null);
+    setSwapActionBusyId(swapRejectModal.swap.id);
+    try {
+      if (swapRejectModal.actorRole === 'peer') {
+        if (!onRespondShiftSwap) throw new Error('Chức năng phản hồi đổi ca chưa sẵn sàng.');
+        await onRespondShiftSwap(swapRejectModal.swap.id, 'reject', note);
+      } else {
+        if (!onReviewShiftSwap) throw new Error('Chức năng duyệt đổi ca chưa sẵn sàng.');
+        await onReviewShiftSwap(swapRejectModal.swap.id, 'rejected', note);
+      }
+      setSwapRejectModal(null);
+      setSwapRejectNote('');
+    } catch (err) {
+      setSwapRejectError(err instanceof Error ? err.message : 'Không thể từ chối phiếu.');
+    } finally {
+      setSwapActionBusyId(null);
+    }
+  }
+
+  async function runBatchSwapDecision(
+    decision: 'approved' | 'rejected',
+    reasonNote = ''
+  ) {
+    if (!onReviewShiftSwap || selectedSwapIds.length === 0) return;
+    setBatchSwapBusy(decision);
+    setBatchSwapBanner(null);
+    const idSet = new Set(selectedSwapIds);
+    const targets = pendingManagerSwapsForMe.filter((sw) => idSet.has(sw.id));
+    let succeededCount = 0;
+    const failedItems: Array<{ label: string; reason: string }> = [];
+
+    for (const sw of targets) {
+      try {
+        await onReviewShiftSwap(sw.id, decision, decision === 'rejected' ? reasonNote : undefined);
+        succeededCount += 1;
+      } catch (err) {
+        failedItems.push({
+          label: `${sw.requesterName} ↔ ${sw.targetName}`,
+          reason: err instanceof Error ? err.message : 'Lỗi xử lý',
+        });
+      }
+    }
+
+    setBatchSwapBusy(null);
+    setSelectedSwapIds([]);
+    setBatchSwapBanner(
+      summarizeBatchResult({
+        actionLabel: decision === 'approved' ? 'duyệt đổi/nhường ca' : 'từ chối đổi/nhường ca',
+        succeededCount,
+        failedItems,
+      })
+    );
+  }
+
+  async function handleConfirmBatchSwapReject(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = batchSwapRejectNote.trim();
+    if (clean.length < 3) {
+      setBatchSwapRejectError('Vui lòng nhập lý do từ chối chung (tối thiểu 3 ký tự).');
+      return;
+    }
+    setBatchSwapRejectError(null);
+    await runBatchSwapDecision('rejected', clean);
+    setBatchSwapRejectOpen(false);
+    setBatchSwapRejectNote('');
+  }
+
+  // Monthly Punctuality Analytics Engine & Filter Pipeline
+  const scopedFilterStoresForMonthly = useMemo(() => {
+    const usedIds = new Set(scopedKiosks.map((k) => k.storeId).filter(Boolean));
+    return stores.filter((s) => s.isActive && (hasGlobalTakeawayAccessRole(sessionRole) || usedIds.has(s.id)));
+  }, [stores, scopedKiosks, sessionRole]);
+
+  const monthlyKioskOptions = useMemo(() => {
+    if (monthlyStoreFilter === 'all') return scopedKiosks;
+    if (monthlyStoreFilter === '__unassigned__') {
+      return scopedKiosks.filter((k) => !k.storeId || !storeMap.has(k.storeId));
+    }
+    return scopedKiosks.filter((k) => k.storeId === monthlyStoreFilter);
+  }, [scopedKiosks, monthlyStoreFilter, storeMap]);
+
+  const monthlyPunctualityReport = useMemo(() => {
+    if (!canManageAttendance) return null;
+    const isGlobal = hasGlobalTakeawayAccessRole(sessionRole);
+    const allowedKioskSet = new Set(scopedKiosks.map((k) => k.id));
+    return computeMonthlyPunctualityReport({
+      monthYM: monthlyMonthYM || currentMonthYM,
+      shifts,
+      attendances,
+      openings,
+      assignments,
+      openingAttendances,
+      users,
+      kiosks,
+      stores,
+      storeIdFilter: monthlyStoreFilter,
+      kioskIdFilter: monthlyKioskFilter,
+      todayYMD,
+      canIncludeRecord: ({ userId, kioskId, storeId, staff }) => {
+        if (!isGlobal && !kioskId.startsWith('opening_') && !allowedKioskSet.has(kioskId)) {
+          return false;
+        }
+        return canSuperviseAttendanceTarget(
+          staff || {
+            id: userId,
+            role: 'staff',
+            storeId,
+            assignedKioskIds: kioskId && !kioskId.startsWith('opening_') ? [kioskId] : [],
+          }
+        );
+      },
+    });
+  }, [
+    canManageAttendance,
+    sessionRole,
+    scopedKiosks,
+    monthlyMonthYM,
+    currentMonthYM,
+    shifts,
+    attendances,
+    openings,
+    assignments,
+    openingAttendances,
+    users,
+    kiosks,
+    stores,
+    monthlyStoreFilter,
+    monthlyKioskFilter,
+    todayYMD,
+    canSuperviseAttendanceTarget,
+  ]);
+
+  const filteredMonthlyRows = useMemo(() => {
+    if (!monthlyPunctualityReport) return [];
+    const q = monthlySearch.trim().toLowerCase();
+    return monthlyPunctualityReport.rows.filter((r) => {
+      if (monthlyIssueFilter === 'has_issues' && r.totalIssuesCount === 0) return false;
+      if (monthlyIssueFilter === 'late' && r.lateCount === 0) return false;
+      if (
+        monthlyIssueFilter === 'missing_or_missed' &&
+        r.missingCheckoutCount === 0 &&
+        r.missedShiftCount === 0 &&
+        r.anomalyCount === 0
+      ) {
+        return false;
+      }
+      if (monthlyIssueFilter === 'gps_warning' && r.gpsWarningCount === 0) return false;
+      if (q) {
+        const hay = `${r.staffCode} ${r.staffName} ${r.primaryStoreName} ${r.department}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [monthlyPunctualityReport, monthlySearch, monthlyIssueFilter]);
+
+  const punctualityDetailRow = useMemo(() => {
+    if (!punctualityDetailUserId || !monthlyPunctualityReport) return null;
+    return (
+      monthlyPunctualityReport.rows.find((r) => r.userId === punctualityDetailUserId) || null
+    );
+  }, [punctualityDetailUserId, monthlyPunctualityReport]);
+
+  const buildMonthlyExportMeta = useCallback(() => {
+    const selectedStore =
+      monthlyStoreFilter !== 'all' && monthlyStoreFilter !== '__unassigned__'
+        ? storeMap.get(monthlyStoreFilter) || null
+        : null;
+    const selectedKiosk =
+      monthlyKioskFilter !== 'all' ? kioskMap.get(monthlyKioskFilter) || null : null;
+    const scopeParts: string[] = [];
+    if (selectedKiosk) {
+      scopeParts.push(`${selectedKiosk.code} — ${selectedKiosk.name}`);
+    } else if (selectedStore) {
+      scopeParts.push(`${selectedStore.code ? `${selectedStore.code} · ` : ''}${selectedStore.name}`);
+    } else if (!hasGlobalTakeawayAccessRole(sessionRole)) {
+      scopeParts.push(`Phạm vi ${scopedKiosks.length} quầy được phân công`);
+    } else {
+      scopeParts.push(`Toàn chuỗi (${scopedKiosks.length} quầy)`);
+    }
+
+    const filterParts: string[] = [];
+    if (monthlySearch.trim()) filterParts.push(`Từ khóa "${monthlySearch.trim()}"`);
+    if (monthlyIssueFilter === 'has_issues') filterParts.push('Chỉ nhân sự có vi phạm/lưu ý');
+    else if (monthlyIssueFilter === 'late') filterParts.push('Chỉ nhân sự đi muộn');
+    else if (monthlyIssueFilter === 'missing_or_missed') filterParts.push('Chỉ thiếu check-out / vắng');
+    else if (monthlyIssueFilter === 'gps_warning') filterParts.push('Chỉ cảnh báo GPS');
+
+    return {
+      scopeLabel: scopeParts.join(' · '),
+      filterSummary: filterParts.length > 0 ? filterParts.join(' · ') : undefined,
+    };
+  }, [
+    monthlyStoreFilter,
+    monthlyKioskFilter,
+    storeMap,
+    kioskMap,
+    sessionRole,
+    scopedKiosks.length,
+    monthlySearch,
+    monthlyIssueFilter,
+  ]);
+
+  const handleExportMonthlyPunctuality = useCallback(
+    async (kind: 'excel' | 'pdf') => {
+      if (!monthlyPunctualityReport || exportingMonthlyKind) return;
+      setExportingMonthlyKind(kind);
+      setMonthlyExportError(null);
+      try {
+        const meta = buildMonthlyExportMeta();
+        const filteredReport = {
+          ...monthlyPunctualityReport,
+          rows: filteredMonthlyRows,
+          staffCount: filteredMonthlyRows.length,
+        };
+        const {
+          exportMonthlyPunctualityToExcel,
+          exportMonthlyPunctualityToPdf,
+        } = await import('../utils/exportReports');
+        if (kind === 'excel') {
+          await exportMonthlyPunctualityToExcel({
+            report: filteredReport,
+            scopeLabel: meta.scopeLabel,
+            filterSummary: meta.filterSummary,
+          });
+        } else {
+          await exportMonthlyPunctualityToPdf({
+            report: filteredReport,
+            scopeLabel: meta.scopeLabel,
+            filterSummary: meta.filterSummary,
+          });
+        }
+      } catch (err) {
+        setMonthlyExportError(
+          err instanceof Error ? err.message : 'Không thể xuất báo cáo chuyên cần tháng.'
+        );
+      } finally {
+        setExportingMonthlyKind(null);
+      }
+    },
+    [monthlyPunctualityReport, exportingMonthlyKind, buildMonthlyExportMeta, filteredMonthlyRows]
+  );
+
+  function violationKindLabel(kind: MonthlyPunctualityViolationKind): {
+    label: string;
+    toneClass: string;
+  } {
+    switch (kind) {
+      case 'late':
+        return { label: 'Đi muộn', toneClass: 'text-red-700 dark:text-red-400' };
+      case 'early_checkout':
+        return { label: 'Ra ca sớm', toneClass: 'text-amber-700 dark:text-amber-300' };
+      case 'gps_warning':
+        return { label: 'Cảnh báo GPS', toneClass: 'text-amber-700 dark:text-amber-300' };
+      case 'missing_checkout':
+        return { label: 'Thiếu check-out', toneClass: 'text-orange-700 dark:text-orange-400' };
+      case 'missed_shift':
+        return { label: 'Chưa vào ca', toneClass: 'text-red-700 dark:text-red-400' };
+      default:
+        return { label: 'Lỗi giờ công', toneClass: 'text-red-700 dark:text-red-400' };
+    }
+  }
+
   return (
     <div className="space-y-4">
-      {/* Segmented Switcher (Chấm công | Ứng lương) + Primary Action */}
+      {/* Segmented Switcher (Chấm công | Đổi / Nhường ca | Chuyên cần tháng | Ứng lương) + Primary Action */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-2.5">
-        {onOpenSalaryAdvances ? (
-          <div
-            role="tablist"
-            aria-label="Phân mục chấm công và ứng lương"
-            className="inline-flex items-center p-1 rounded-xl bg-zinc-100 dark:bg-zinc-950 border border-zinc-200/80 dark:border-zinc-800"
+        <div
+          role="tablist"
+          aria-label="Phân mục chấm công, đổi ca, chuyên cần và ứng lương"
+          className="inline-flex flex-wrap items-center p-1 rounded-xl bg-zinc-100 dark:bg-zinc-950 border border-zinc-200/80 dark:border-zinc-800 gap-0.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sectionTab === 'daily'}
+            onClick={() => setSectionTab('daily')}
+            className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap shrink-0 transition-colors ${
+              sectionTab === 'daily'
+                ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
+                : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
+            }`}
           >
+            <CalendarClock className="w-3.5 h-3.5" />
+            <span>Chấm công</span>
+            {pendingApprovalsForMe.length > 0 && (
+              <span className="font-mono tabular-nums text-[11px] opacity-90">
+                ({pendingApprovalsForMe.length})
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sectionTab === 'shift_swap'}
+            onClick={() => setSectionTab('shift_swap')}
+            className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap shrink-0 transition-colors ${
+              sectionTab === 'shift_swap'
+                ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
+                : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
+            }`}
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5" />
+            <span>Đổi / Nhường ca</span>
+            {shiftSwapTabBadgeCount > 0 && (
+              <span className="font-mono tabular-nums text-[11px] text-orange-500 dark:text-orange-400 font-bold">
+                ({shiftSwapTabBadgeCount})
+              </span>
+            )}
+          </button>
+
+          {canManageAttendance && (
             <button
               type="button"
               role="tab"
-              aria-selected="true"
-              className="min-h-[38px] px-3.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
+              aria-selected={sectionTab === 'monthly_punctuality'}
+              onClick={() => setSectionTab('monthly_punctuality')}
+              className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap shrink-0 transition-colors ${
+                sectionTab === 'monthly_punctuality'
+                  ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
+                  : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
+              }`}
             >
-              <CalendarClock className="w-3.5 h-3.5" />
-              <span>Chấm công</span>
-              {pendingApprovalsForMe.length > 0 && (
-                <span className="font-mono tabular-nums text-[11px] opacity-90">
-                  ({pendingApprovalsForMe.length})
-                </span>
-              )}
+              <BarChart3 className="w-3.5 h-3.5" />
+              <span>Chuyên cần tháng</span>
             </button>
+          )}
+
+          {onOpenSalaryAdvances && (
             <button
               type="button"
               role="tab"
               aria-selected="false"
               onClick={onOpenSalaryAdvances}
-              className="min-h-[38px] px-3.5 rounded-lg text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
+              className="min-h-[38px] px-3.5 rounded-lg text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap shrink-0"
             >
               <Wallet className="w-3.5 h-3.5" />
               <span>Ứng lương</span>
@@ -971,22 +2123,31 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                 </span>
               )}
             </button>
-          </div>
-        ) : (
-          <div className="text-xs font-semibold text-zinc-700 dark:text-zinc-200 px-1.5">
-            Chấm công & Đề xuất bổ sung công
-          </div>
-        )}
+          )}
+        </div>
 
         {isStaffSelfAttendance ? (
-          <button
-            type="button"
-            onClick={() => openSupplementalModal()}
-            className="min-h-[44px] px-4 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap ml-auto"
-          >
-            <ClipboardPlus className="w-4 h-4" />
-            <span>Đề xuất bổ sung công</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 ml-auto">
+            {sectionTab === 'shift_swap' && onCreateShiftSwap ? (
+              <button
+                type="button"
+                onClick={() => openSwapModal()}
+                className="min-h-[44px] px-4 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+              >
+                <ArrowLeftRight className="w-4 h-4" />
+                <span>Tạo yêu cầu đổi / nhường ca</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => openSupplementalModal()}
+                className="min-h-[44px] px-4 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+              >
+                <ClipboardPlus className="w-4 h-4" />
+                <span>Đề xuất bổ sung công</span>
+              </button>
+            )}
+          </div>
         ) : canManageAttendance ? (
           <div className="flex flex-wrap items-center gap-2 ml-auto">
             {canManageAssignedKiosks && onOpenScheduleModal && (
@@ -1009,6 +2170,1105 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
           </div>
         ) : null}
       </div>
+
+      {sectionTab === 'shift_swap' ? (
+        <div className="space-y-4">
+          {swapActionError && (
+            <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/40 text-xs text-red-700 dark:text-red-300">
+              {swapActionError}
+            </div>
+          )}
+
+          {/* Shift Swap KPI Strip */}
+          <div className="grid grid-cols-3 gap-3">
+            <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3.5">
+              <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                Lời mời nhận ca
+              </div>
+              <div className="text-xl font-bold font-mono tabular-nums text-orange-700 dark:text-orange-400 mt-1">
+                {pendingPeerSwapsForMe.length}
+              </div>
+              <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                Đang chờ bạn xác nhận
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3.5">
+              <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                Chờ quản lý duyệt
+              </div>
+              <div className="text-xl font-bold font-mono tabular-nums text-zinc-900 dark:text-zinc-100 mt-1">
+                {canApproveAdjustments
+                  ? pendingManagerSwapsForMe.length
+                  : visibleSwapHistory.filter((s) => s.status === 'pending_manager').length}
+              </div>
+              <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                Đã có đồng nghiệp nhận
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3.5">
+              <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                Đã duyệt đổi ca
+              </div>
+              <div className="text-xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 mt-1">
+                {visibleSwapHistory.filter((s) => s.status === 'approved').length}
+              </div>
+              <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                Hoán đổi lịch trực tự động
+              </div>
+            </div>
+          </div>
+
+          {/* Pending Peer Confirmation Queue (Staff) */}
+          {isStaffSelfAttendance && pendingPeerSwapsForMe.length > 0 && (
+            <section className="bg-white dark:bg-zinc-900 border border-orange-200 dark:border-orange-900/50 rounded-2xl overflow-hidden">
+              <div className="px-4 py-3 bg-orange-50/70 dark:bg-orange-950/20 border-b border-orange-200/80 dark:border-orange-900/40 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <ArrowLeftRight className="w-4 h-4 text-orange-600 shrink-0" />
+                  <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                    Lời mời đổi / nhường ca cần bạn xác nhận ({pendingPeerSwapsForMe.length})
+                  </h2>
+                </div>
+              </div>
+              <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                {pendingPeerSwapsForMe.map((sw) => {
+                  const busy = swapActionBusyId === sw.id;
+                  const srcKiosk = kioskMap.get(sw.kioskId);
+                  const tgtKiosk = sw.targetKioskId ? kioskMap.get(sw.targetKioskId) : null;
+                  const swLock =
+                    isWorkDateLocked(sw.workDate, sw.kioskId, sw.storeId).locked ||
+                    Boolean(
+                      sw.targetWorkDate &&
+                        isWorkDateLocked(
+                          sw.targetWorkDate,
+                          sw.targetKioskId || sw.kioskId,
+                          sw.storeId
+                        ).locked
+                    );
+                  return (
+                    <div
+                      key={`peer_sw_${sw.id}`}
+                      className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                          <span className="font-semibold text-orange-700 dark:text-orange-400">
+                            {shiftSwapModeLabel(sw.swapMode)}
+                          </span>
+                          <span aria-hidden="true" className="text-zinc-400">·</span>
+                          <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                            Từ {sw.requesterName}
+                            {userMap.get(sw.requesterUserId)?.staffCode
+                              ? ` (${userMap.get(sw.requesterUserId)?.staffCode})`
+                              : ''}
+                          </span>
+                          <span aria-hidden="true" className="text-zinc-400">·</span>
+                          <span className="text-zinc-600 dark:text-zinc-300">
+                            {srcKiosk?.code || sw.kioskId} · {srcKiosk?.name || 'Quầy Takeaway'}
+                          </span>
+                        </div>
+                        <div className="text-xs font-mono tabular-nums text-zinc-800 dark:text-zinc-200">
+                          Ca bạn sẽ nhận: <strong>{formatFullDisplayDate(sw.workDate)}</strong> ·{' '}
+                          {sw.sourceShiftName} ({sw.sourceStartTime}–{sw.sourceEndTime})
+                        </div>
+                        {sw.swapMode === 'two_way_swap' && sw.targetWorkDate && (
+                          <div className="text-xs font-mono tabular-nums text-zinc-600 dark:text-zinc-400">
+                            Ca đổi lại của bạn: {formatFullDisplayDate(sw.targetWorkDate)} ·{' '}
+                            {sw.targetShiftName} ({sw.targetStartTime}–{sw.targetEndTime})
+                            {tgtKiosk ? ` tại ${tgtKiosk.code}` : ''}
+                          </div>
+                        )}
+                        <p className="text-xs text-zinc-600 dark:text-zinc-300">
+                          Lý do: {sw.reason}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {swLock ? (
+                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                            <Lock className="w-3.5 h-3.5" />
+                            <span>Kỳ lương đã chốt</span>
+                          </span>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handlePeerAcceptSwap(sw)}
+                              className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+                            >
+                              {busy ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Check className="w-3.5 h-3.5" />
+                              )}
+                              <span>Đồng ý nhận ca</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                setSwapRejectModal({ swap: sw, actorRole: 'peer' });
+                                setSwapRejectNote('');
+                                setSwapRejectError(null);
+                              }}
+                              className="min-h-[44px] px-3.5 rounded-xl border border-red-200 dark:border-red-900/60 bg-white dark:bg-zinc-900 hover:bg-red-50 dark:hover:bg-red-950/30 text-red-700 dark:text-red-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                              <span>Từ chối</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Manager Approval Queue */}
+          {canApproveAdjustments && pendingManagerSwapsForMe.length > 0 && (
+            <section className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
+              <div className="px-4 py-3 bg-orange-50/50 dark:bg-orange-950/15 border-b border-orange-200/70 dark:border-orange-900/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div>
+                  <span className="text-xs font-bold uppercase tracking-wide text-orange-800 dark:text-orange-300">
+                    Hàng đợi quản lý duyệt đổi / nhường ca ({filteredPendingManagerSwaps.length}
+                    {swapQueueStoreFilter !== 'all' ? `/${pendingManagerSwapsForMe.length}` : ''})
+                  </span>
+                  <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    Khi duyệt, hệ thống tự động cập nhật người phụ trách ca trên lịch
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {scopedQueueStores.length > 0 && (
+                    <select
+                      value={swapQueueStoreFilter}
+                      onChange={(e) => setSwapQueueStoreFilter(e.target.value)}
+                      aria-label="Lọc hàng đợi đổi ca theo cửa hàng"
+                      className="min-h-[38px] px-2.5 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-800 dark:text-zinc-100"
+                    >
+                      <option value="all">Tất cả cửa hàng</option>
+                      {scopedQueueStores.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.code ? `${s.code} · ` : ''}
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {selectableSwapIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedSwapIds((prev) =>
+                          prev.length === selectableSwapIds.length ? [] : selectableSwapIds
+                        )
+                      }
+                      className="min-h-[38px] px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer"
+                    >
+                      {selectedSwapIds.length === selectableSwapIds.length
+                        ? 'Bỏ chọn tất cả'
+                        : `Chọn tất cả hợp lệ (${selectableSwapIds.length})`}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {selectedSwapIds.length > 0 && (
+                <div className="px-4 py-2.5 bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold font-mono tabular-nums">
+                    Đã chọn {selectedSwapIds.length} phiếu đổi / nhường ca
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={batchSwapBusy !== null}
+                      onClick={() => void runBatchSwapDecision('approved')}
+                      className="min-h-[38px] px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {batchSwapBusy === 'approved' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Check className="w-3.5 h-3.5" />
+                      )}
+                      <span>Duyệt hàng loạt ({selectedSwapIds.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={batchSwapBusy !== null}
+                      onClick={() => {
+                        setBatchSwapRejectNote('');
+                        setBatchSwapRejectError(null);
+                        setBatchSwapRejectOpen(true);
+                      }}
+                      className="min-h-[38px] px-3.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      <span>Từ chối hàng loạt</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={batchSwapBusy !== null}
+                      onClick={() => setSelectedSwapIds([])}
+                      className="min-h-[38px] px-2.5 rounded-lg border border-white/25 dark:border-zinc-400 text-xs font-medium hover:bg-white/10 dark:hover:bg-zinc-200 cursor-pointer"
+                    >
+                      Bỏ chọn
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {batchSwapBanner && (
+                <div
+                  className={`px-4 py-2.5 text-xs flex items-center justify-between gap-2 border-b ${
+                    batchSwapBanner.tone === 'success'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900/50 text-emerald-800 dark:text-emerald-200'
+                      : batchSwapBanner.tone === 'warning'
+                      ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/50 text-amber-800 dark:text-amber-200'
+                      : 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-900/50 text-red-800 dark:text-red-200'
+                  }`}
+                >
+                  <div>
+                    <strong className="font-semibold">{batchSwapBanner.title}</strong> ·{' '}
+                    <span>{batchSwapBanner.message}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setBatchSwapBanner(null)}
+                    aria-label="Đóng thông báo hàng loạt"
+                    className="p-1 rounded hover:bg-black/5"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                {filteredPendingManagerSwaps.length === 0 ? (
+                  <div className="p-5 text-center text-xs text-zinc-500 dark:text-zinc-400">
+                    Không có phiếu đổi/nhường ca nào đang chờ duyệt tại cửa hàng đã chọn.
+                  </div>
+                ) : (
+                  filteredPendingManagerSwaps.map((sw) => {
+                  const busy = swapActionBusyId === sw.id || batchSwapBusy !== null;
+                  const srcKiosk = kioskMap.get(sw.kioskId);
+                  const swLock =
+                    isWorkDateLocked(sw.workDate, sw.kioskId, sw.storeId).locked ||
+                    Boolean(
+                      sw.targetWorkDate &&
+                        isWorkDateLocked(
+                          sw.targetWorkDate,
+                          sw.targetKioskId || sw.kioskId,
+                          sw.storeId
+                        ).locked
+                    );
+                  const feasibility = evaluateSwapExecutionFeasibility({
+                    swap: sw,
+                    sourceShift: shiftMap.get(sw.sourceShiftId) || null,
+                    targetShift: sw.targetShiftId ? shiftMap.get(sw.targetShiftId) || null : null,
+                    shifts,
+                    attendances,
+                    dayOffs: [],
+                    kiosks,
+                  });
+                  const canSelectSwap = !swLock && feasibility.valid;
+                  const isChecked = selectedSwapIds.includes(sw.id);
+
+                  return (
+                    <div
+                      key={`mgr_sw_${sw.id}`}
+                      className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                    >
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <label
+                          className={`min-w-[44px] min-h-[44px] -ml-2 -mt-1 flex items-center justify-center rounded-xl shrink-0 ${
+                            canSelectSwap ? 'cursor-pointer hover:bg-zinc-100 dark:hover:bg-zinc-800' : 'opacity-45 cursor-not-allowed'
+                          }`}
+                          title={
+                            swLock
+                              ? 'Kỳ lương đã chốt'
+                              : !feasibility.valid
+                              ? feasibility.reason
+                              : 'Chọn để xử lý hàng loạt'
+                          }
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={!canSelectSwap || batchSwapBusy !== null}
+                            checked={isChecked}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setSelectedSwapIds((prev) =>
+                                checked ? [...prev, sw.id] : prev.filter((id) => id !== sw.id)
+                              );
+                            }}
+                            aria-label={`Chọn phiếu đổi ca của ${sw.requesterName}`}
+                            className="w-4 h-4 accent-orange-600 rounded"
+                          />
+                        </label>
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                          <span className="font-semibold text-orange-700 dark:text-orange-400">
+                            {shiftSwapModeLabel(sw.swapMode)}
+                          </span>
+                          <span aria-hidden="true" className="text-zinc-400">·</span>
+                          <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                            {sw.requesterName} ↔ {sw.targetName}
+                          </span>
+                          <span aria-hidden="true" className="text-zinc-400">·</span>
+                          <span className="text-zinc-600 dark:text-zinc-300">
+                            {srcKiosk?.code || sw.kioskId} · {srcKiosk?.name || 'Quầy Takeaway'}
+                          </span>
+                        </div>
+                        <div className="text-xs font-mono tabular-nums text-zinc-800 dark:text-zinc-200">
+                          Ca nguồn: <strong>{formatFullDisplayDate(sw.workDate)}</strong> ·{' '}
+                          {sw.sourceShiftName} ({sw.sourceStartTime}–{sw.sourceEndTime})
+                          {sw.swapMode === 'two_way_swap' && sw.targetWorkDate
+                            ? ` ⇄ Ca đổi: ${formatFullDisplayDate(sw.targetWorkDate)} · ${sw.targetShiftName} (${sw.targetStartTime}–${sw.targetEndTime})`
+                            : ''}
+                        </div>
+                        <p className="text-xs text-zinc-600 dark:text-zinc-300">
+                          Lý do: {sw.reason}
+                          {sw.peerNote ? ` · Phản hồi đồng nghiệp: ${sw.peerNote}` : ''}
+                        </p>
+                        {!feasibility.valid && (
+                          <div className="text-xs font-medium text-red-600 dark:text-red-400 flex items-center gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            <span>{feasibility.reason}</span>
+                          </div>
+                        )}
+                      </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {swLock ? (
+                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                            <Lock className="w-3.5 h-3.5" />
+                            <span>Kỳ lương đã chốt</span>
+                          </span>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busy || !feasibility.valid}
+                              onClick={() => void handleManagerApproveSwap(sw)}
+                              className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+                            >
+                              {busy ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Check className="w-3.5 h-3.5" />
+                              )}
+                              <span>Duyệt hoán đổi</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                setSwapRejectModal({ swap: sw, actorRole: 'manager' });
+                                setSwapRejectNote('');
+                                setSwapRejectError(null);
+                              }}
+                              className="min-h-[44px] px-3.5 rounded-xl border border-red-200 dark:border-red-900/60 bg-white dark:bg-zinc-900 hover:bg-red-50 dark:hover:bg-red-950/30 text-red-700 dark:text-red-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                              <span>Từ chối</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }))}
+              </div>
+            </section>
+          )}
+
+          {/* Scoped Shift Swap History List */}
+          <section className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
+            <div className="px-4 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div>
+                <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  Danh sách phiếu đổi & nhường ca ({visibleSwapHistory.length})
+                </h2>
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Phạm vi đổi / nhường ca áp dụng cho đồng nghiệp cùng cửa hàng hoặc quầy được phân công
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <ClearableInput
+                  type="text"
+                  value={swapSearch}
+                  onChange={(e) => setSwapSearch(e.target.value)}
+                  onClear={() => setSwapSearch('')}
+                  clearButtonLabel="Xóa tìm kiếm đổi ca"
+                  placeholder="Tìm nhân sự, quầy, ca..."
+                  className="h-9 w-44 px-2.5 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-800 dark:text-zinc-100"
+                />
+                <select
+                  value={swapStatusFilter}
+                  onChange={(e) =>
+                    setSwapStatusFilter(e.target.value as 'all' | KioskShiftSwapStatus)
+                  }
+                  aria-label="Lọc trạng thái đổi ca"
+                  className="h-9 px-2.5 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-800 dark:text-zinc-100"
+                >
+                  <option value="all">Tất cả trạng thái</option>
+                  <option value="pending_peer">Chờ đồng nghiệp</option>
+                  <option value="pending_manager">Chờ quản lý duyệt</option>
+                  <option value="approved">Đã duyệt đổi ca</option>
+                  <option value="rejected">Từ chối</option>
+                  <option value="cancelled">Đã hủy</option>
+                </select>
+              </div>
+            </div>
+
+            {visibleSwapHistory.length === 0 ? (
+              <div className="p-8 text-center space-y-2">
+                <ArrowLeftRight className="w-8 h-8 text-zinc-300 dark:text-zinc-600 mx-auto" />
+                <p className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
+                  Chưa có phiếu đổi / nhường ca nào
+                </p>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  {isStaffSelfAttendance
+                    ? 'Khi cần đổi hoặc nhường ca sắp tới, bấm "Tạo yêu cầu đổi / nhường ca" ở góc phải trên.'
+                    : 'Các phiếu đổi / nhường ca của nhân sự thuộc đơn vị quản lý sẽ hiển thị tại đây.'}
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                {visibleSwapHistory.map((sw) => {
+                  const isRequester =
+                    sw.requesterUserId === currentUser.id ||
+                    (Boolean(currentUser.linkedUid) && sw.requesterUid === currentUser.linkedUid);
+                  const canCancelThis =
+                    isRequester &&
+                    (sw.status === 'pending_peer' || sw.status === 'pending_manager');
+                  const statusTone =
+                    sw.status === 'approved'
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : sw.status === 'rejected'
+                      ? 'text-red-600 dark:text-red-400'
+                      : sw.status === 'cancelled'
+                      ? 'text-zinc-500 dark:text-zinc-400'
+                      : 'text-amber-700 dark:text-amber-400';
+                  const srcKiosk = kioskMap.get(sw.kioskId);
+                  const busy = swapActionBusyId === sw.id;
+
+                  return (
+                    <div
+                      key={sw.id}
+                      className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                          <span className={`font-semibold ${statusTone}`}>
+                            {shiftSwapStatusLabel(sw.status)}
+                          </span>
+                          <span aria-hidden="true" className="text-zinc-400">·</span>
+                          <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                            {shiftSwapModeLabel(sw.swapMode)}
+                          </span>
+                          <span aria-hidden="true" className="text-zinc-400">·</span>
+                          <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                            {sw.requesterName} → {sw.targetName}
+                          </span>
+                          <span aria-hidden="true" className="text-zinc-400">·</span>
+                          <span className="text-zinc-500 dark:text-zinc-400">
+                            {srcKiosk?.code || sw.kioskId} · {srcKiosk?.name || 'Quầy Takeaway'}
+                          </span>
+                        </div>
+
+                        <div className="text-xs font-mono tabular-nums text-zinc-700 dark:text-zinc-300">
+                          {formatFullDisplayDate(sw.workDate)} · {sw.sourceShiftName} (
+                          {sw.sourceStartTime}–{sw.sourceEndTime})
+                          {sw.swapMode === 'two_way_swap' && sw.targetWorkDate
+                            ? ` ⇄ ${formatFullDisplayDate(sw.targetWorkDate)} · ${sw.targetShiftName} (${sw.targetStartTime}–${sw.targetEndTime})`
+                            : ''}
+                        </div>
+
+                        <div className="text-xs text-zinc-600 dark:text-zinc-400">
+                          Lý do: {sw.reason}
+                          {sw.reviewNote ? ` · Ghi chú duyệt: ${sw.reviewNote}` : ''}
+                          {!sw.reviewNote && sw.peerNote ? ` · Phản hồi đồng nghiệp: ${sw.peerNote}` : ''}
+                        </div>
+                      </div>
+
+                      {canCancelThis && onCancelShiftSwap && (
+                        <div className="shrink-0">
+                          {isWorkDateLocked(sw.workDate, sw.kioskId, sw.storeId).locked ? (
+                            <span className="inline-flex items-center gap-1 text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                              <Lock className="w-3.5 h-3.5" />
+                              <span>Đã chốt kỳ</span>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleCancelSwap(sw)}
+                              className="min-h-[38px] px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer whitespace-nowrap"
+                            >
+                              Hủy yêu cầu
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      ) : sectionTab === 'monthly_punctuality' && canManageAttendance && monthlyPunctualityReport ? (
+        <div className="space-y-4">
+          {/* History range notice if needed */}
+          {!isFullHistoryLoaded && onLoadFullHistory && historyCutoffYMD && (
+            <div className="rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/70 dark:bg-amber-950/20 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200">
+                <History className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  Dữ liệu mặc định đang hiển thị từ{' '}
+                  <strong className="font-mono tabular-nums">{formatFullDisplayDate(historyCutoffYMD)}</strong>{' '}
+                  trở lại đây. Nếu xem tháng cũ hơn, hệ thống sẽ tự tải bổ sung khi bạn đổi tháng.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onLoadFullHistory}
+                className="h-8 px-3 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-zinc-900 text-amber-800 dark:text-amber-200 font-semibold hover:bg-amber-100/70 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Tải toàn bộ lịch sử
+              </button>
+            </div>
+          )}
+
+          {/* Monthly Punctuality Filters & Exports */}
+          <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-3.5 space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+              <div>
+                <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  Tổng hợp chuyên cần & đi muộn theo tháng
+                </h2>
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Thống kê số ca đúng giờ, tổng phút đi muộn, ra ca sớm, thiếu check-out, cảnh báo GPS và vắng ca
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={exportingMonthlyKind !== null}
+                  onClick={() => void handleExportMonthlyPunctuality('excel')}
+                  className="h-9 px-3 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-50 text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  {exportingMonthlyKind === 'excel' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                  )}
+                  <span>Xuất Excel</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={exportingMonthlyKind !== null}
+                  onClick={() => void handleExportMonthlyPunctuality('pdf')}
+                  className="h-9 px-3 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-50 text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  {exportingMonthlyKind === 'pdf' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <FileDown className="w-3.5 h-3.5 text-orange-600" />
+                  )}
+                  <span>Xuất PDF</span>
+                </button>
+              </div>
+            </div>
+
+            {monthlyExportError && (
+              <div className="rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 px-3 py-2 flex items-center justify-between gap-2 text-xs text-red-700 dark:text-red-300">
+                <span>{monthlyExportError}</span>
+                <button
+                  type="button"
+                  onClick={() => setMonthlyExportError(null)}
+                  className="p-0.5 rounded cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+                  Tháng thống kê
+                </label>
+                <input
+                  type="month"
+                  value={monthlyMonthYM}
+                  onChange={(e) => setMonthlyMonthYM(e.target.value || currentMonthYM)}
+                  aria-label="Chọn tháng thống kê chuyên cần"
+                  className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+                  Đơn vị / Cửa hàng
+                </label>
+                <select
+                  value={monthlyStoreFilter}
+                  onChange={(e) => {
+                    setMonthlyStoreFilter(e.target.value);
+                    setMonthlyKioskFilter('all');
+                  }}
+                  aria-label="Lọc chuyên cần theo cửa hàng"
+                  className="w-full h-9 px-2.5 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                >
+                  <option value="all">Tất cả đơn vị ({scopedFilterStoresForMonthly.length})</option>
+                  {scopedFilterStoresForMonthly.map((st) => (
+                    <option key={st.id} value={st.id}>
+                      {st.code ? `${st.code} · ` : ''}{st.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+                  Quầy Takeaway
+                </label>
+                <select
+                  value={monthlyKioskFilter}
+                  onChange={(e) => setMonthlyKioskFilter(e.target.value)}
+                  aria-label="Lọc chuyên cần theo quầy"
+                  className="w-full h-9 px-2.5 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                >
+                  <option value="all">Tất cả quầy ({monthlyKioskOptions.length})</option>
+                  {monthlyKioskOptions.map((k) => (
+                    <option key={k.id} value={k.id}>
+                      {k.code} · {k.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+                  Phân loại vi phạm
+                </label>
+                <select
+                  value={monthlyIssueFilter}
+                  onChange={(e) =>
+                    setMonthlyIssueFilter(
+                      e.target.value as
+                        | 'all'
+                        | 'has_issues'
+                        | 'late'
+                        | 'missing_or_missed'
+                        | 'gps_warning'
+                    )
+                  }
+                  aria-label="Lọc theo tình trạng chuyên cần"
+                  className="w-full h-9 px-2.5 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                >
+                  <option value="all">Tất cả nhân sự ({monthlyPunctualityReport.rows.length})</option>
+                  <option value="has_issues">Có vi phạm / lưu ý</option>
+                  <option value="late">Có đi muộn</option>
+                  <option value="missing_or_missed">Thiếu check-out / Chưa vào ca</option>
+                  <option value="gps_warning">Có cảnh báo GPS</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+                  Tìm nhân sự
+                </label>
+                <ClearableInput
+                  type="text"
+                  value={monthlySearch}
+                  onChange={(e) => setMonthlySearch(e.target.value)}
+                  onClear={() => setMonthlySearch('')}
+                  clearButtonLabel="Xóa từ khóa tìm chuyên cần"
+                  placeholder="Tên, mã NV, đơn vị..."
+                  className="w-full h-9 px-2.5 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* 4 KPI Cards */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3.5">
+              <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                Tỷ lệ đúng giờ
+              </div>
+              <div
+                className={`text-xl font-bold font-mono tabular-nums mt-1 ${
+                  monthlyPunctualityReport.overallPunctualityRatePct === null
+                    ? 'text-zinc-900 dark:text-zinc-100'
+                    : monthlyPunctualityReport.overallPunctualityRatePct >= 90
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : monthlyPunctualityReport.overallPunctualityRatePct >= 75
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-red-600 dark:text-red-400'
+                }`}
+              >
+                {monthlyPunctualityReport.overallPunctualityRatePct !== null
+                  ? `${monthlyPunctualityReport.overallPunctualityRatePct.toFixed(1)}%`
+                  : '—'}
+              </div>
+              <div className="text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400 mt-0.5">
+                {monthlyPunctualityReport.totalOnTime}/{monthlyPunctualityReport.totalCheckedIn} ca đúng giờ ·{' '}
+                {monthlyPunctualityReport.totalScheduledToDate} ca lịch đến nay
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3.5">
+              <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                Đi muộn & Ra sớm
+              </div>
+              <div
+                className={`text-xl font-bold font-mono tabular-nums mt-1 ${
+                  monthlyPunctualityReport.totalLateCount > 0
+                    ? 'text-red-600 dark:text-red-400'
+                    : 'text-zinc-900 dark:text-zinc-100'
+                }`}
+              >
+                {monthlyPunctualityReport.totalLateCount} lần ({monthlyPunctualityReport.totalLateMinutes}p)
+              </div>
+              <div className="text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400 mt-0.5">
+                Ra ca sớm: {monthlyPunctualityReport.totalEarlyCheckoutCount} lượt
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3.5">
+              <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                Thiếu check-out / Quên vào ca
+              </div>
+              <div
+                className={`text-xl font-bold font-mono tabular-nums mt-1 ${
+                  monthlyPunctualityReport.totalMissingCheckoutCount +
+                    monthlyPunctualityReport.totalMissedShiftCount >
+                  0
+                    ? 'text-[#c2410c] dark:text-orange-400'
+                    : 'text-zinc-900 dark:text-zinc-100'
+                }`}
+              >
+                {monthlyPunctualityReport.totalMissingCheckoutCount +
+                  monthlyPunctualityReport.totalMissedShiftCount}
+              </div>
+              <div className="text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400 mt-0.5">
+                Thiếu ra: {monthlyPunctualityReport.totalMissingCheckoutCount} · Quên vào:{' '}
+                {monthlyPunctualityReport.totalMissedShiftCount}
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3.5">
+              <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                Tổng giờ làm & GPS
+              </div>
+              <div className="text-xl font-bold font-mono tabular-nums text-zinc-900 dark:text-zinc-100 mt-1">
+                {formatDurationMinutes(monthlyPunctualityReport.totalWorkedMinutes)}
+              </div>
+              <div className="text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400 mt-0.5">
+                Cảnh báo GPS: {monthlyPunctualityReport.totalGpsWarningCount} · Lỗi giờ:{' '}
+                {monthlyPunctualityReport.totalAnomalyCount}
+              </div>
+            </div>
+          </div>
+
+          {/* Per-Staff Monthly Punctuality Table & Mobile Cards */}
+          <section className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                Bảng chuyên cần theo nhân sự ({filteredMonthlyRows.length})
+              </h3>
+              <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                Nhấn vào nhân sự để xem chi tiết vi phạm & sửa công
+              </span>
+            </div>
+
+            {filteredMonthlyRows.length === 0 ? (
+              <div className="p-8 text-center text-xs text-zinc-500 dark:text-zinc-400">
+                Chưa có dữ liệu phân ca hoặc chấm công trong tháng {monthlyMonthYM} khớp bộ lọc.
+              </div>
+            ) : (
+              <>
+                {/* Mobile Card Stack */}
+                <div className="md:hidden divide-y divide-zinc-200 dark:divide-zinc-800">
+                  {filteredMonthlyRows.map((r) => (
+                    <button
+                      key={`mob_punct_${r.userId}`}
+                      type="button"
+                      onClick={() => setPunctualityDetailUserId(r.userId)}
+                      className="w-full p-3.5 text-left space-y-2 hover:bg-zinc-50 dark:hover:bg-zinc-800/40 cursor-pointer"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                            {r.staffCode ? (
+                              <span className="font-mono text-orange-700 dark:text-orange-400 mr-1.5">
+                                {r.staffCode}
+                              </span>
+                            ) : null}
+                            {r.staffName}
+                          </div>
+                          <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                            {r.primaryStoreName}
+                          </div>
+                        </div>
+                        <span
+                          className={`font-mono tabular-nums text-xs font-bold shrink-0 ${
+                            r.punctualityRatePct === null
+                              ? 'text-zinc-400'
+                              : r.punctualityRatePct >= 90
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : r.punctualityRatePct >= 75
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-red-600 dark:text-red-400'
+                          }`}
+                        >
+                          {r.punctualityRatePct !== null
+                            ? `${r.punctualityRatePct.toFixed(1)}%`
+                            : '—'}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-4 gap-1.5 text-[11px] font-mono tabular-nums text-zinc-700 dark:text-zinc-300">
+                        <div>
+                          <span className="text-zinc-400 block text-[10px]">Chấm/Lịch</span>
+                          {r.checkedInCount}/{r.scheduledToDateCount}
+                        </div>
+                        <div>
+                          <span className="text-zinc-400 block text-[10px]">Muộn</span>
+                          <span className={r.lateCount > 0 ? 'text-red-600 dark:text-red-400 font-semibold' : ''}>
+                            {r.lateCount} ({r.totalLateMinutes}p)
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-zinc-400 block text-[10px]">Thiếu/Vắng</span>
+                          <span
+                            className={
+                              r.missingCheckoutCount + r.missedShiftCount > 0
+                                ? 'text-orange-700 dark:text-orange-400 font-semibold'
+                                : ''
+                            }
+                          >
+                            {r.missingCheckoutCount}/{r.missedShiftCount}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-zinc-400 block text-[10px]">Giờ làm</span>
+                          {formatDurationMinutes(r.workedMinutes)}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+
+                {/* Desktop Table */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                        <th className="py-2.5 px-3.5">Nhân sự</th>
+                        <th className="py-2.5 px-2.5 text-center">Chấm / Lịch</th>
+                        <th className="py-2.5 px-2.5 text-center">Đúng giờ</th>
+                        <th className="py-2.5 px-2.5 text-center">Đi muộn (phút)</th>
+                        <th className="py-2.5 px-2.5 text-center">Ra sớm</th>
+                        <th className="py-2.5 px-2.5 text-center">Thiếu ra</th>
+                        <th className="py-2.5 px-2.5 text-center">Quên vào</th>
+                        <th className="py-2.5 px-2.5 text-center">GPS</th>
+                        <th className="py-2.5 px-2.5 text-right">Giờ làm</th>
+                        <th className="py-2.5 px-2.5 text-center">Tỷ lệ</th>
+                        <th className="py-2.5 px-3.5 text-right">Chi tiết</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                      {filteredMonthlyRows.map((r) => (
+                        <tr
+                          key={r.userId}
+                          onClick={() => setPunctualityDetailUserId(r.userId)}
+                          className="hover:bg-zinc-50/80 dark:hover:bg-zinc-800/30 cursor-pointer"
+                        >
+                          <td className="py-3 px-3.5">
+                            <div className="font-semibold text-zinc-900 dark:text-zinc-100">
+                              {r.staffCode && (
+                                <span className="font-mono tabular-nums text-orange-700 dark:text-orange-400 mr-1.5">
+                                  {r.staffCode}
+                                </span>
+                              )}
+                              {r.staffName}
+                            </div>
+                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                              {r.primaryStoreName}
+                              {r.department ? ` · ${r.department}` : ''}
+                            </div>
+                          </td>
+                          <td className="py-3 px-2.5 text-center font-mono tabular-nums font-medium">
+                            {r.checkedInCount}/{r.scheduledToDateCount}
+                          </td>
+                          <td className="py-3 px-2.5 text-center font-mono tabular-nums text-emerald-700 dark:text-emerald-400 font-semibold">
+                            {r.onTimeCount}
+                          </td>
+                          <td className="py-3 px-2.5 text-center font-mono tabular-nums">
+                            {r.lateCount > 0 ? (
+                              <span className="text-red-600 dark:text-red-400 font-semibold">
+                                {r.lateCount} ({r.totalLateMinutes}p)
+                              </span>
+                            ) : (
+                              <span className="text-zinc-400">0</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-2.5 text-center font-mono tabular-nums">
+                            {r.earlyCheckoutCount > 0 ? (
+                              <span className="text-amber-700 dark:text-amber-300 font-semibold">
+                                {r.earlyCheckoutCount}
+                              </span>
+                            ) : (
+                              <span className="text-zinc-400">0</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-2.5 text-center font-mono tabular-nums">
+                            {r.missingCheckoutCount > 0 ? (
+                              <span className="text-orange-700 dark:text-orange-400 font-semibold">
+                                {r.missingCheckoutCount}
+                              </span>
+                            ) : (
+                              <span className="text-zinc-400">0</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-2.5 text-center font-mono tabular-nums">
+                            {r.missedShiftCount > 0 ? (
+                              <span className="text-red-600 dark:text-red-400 font-semibold">
+                                {r.missedShiftCount}
+                              </span>
+                            ) : (
+                              <span className="text-zinc-400">0</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-2.5 text-center font-mono tabular-nums">
+                            {r.gpsWarningCount > 0 ? (
+                              <span className="text-amber-700 dark:text-amber-300 font-semibold">
+                                {r.gpsWarningCount}
+                              </span>
+                            ) : (
+                              <span className="text-zinc-400">0</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-2.5 text-right font-mono tabular-nums font-medium text-zinc-900 dark:text-zinc-100">
+                            {formatDurationMinutes(r.workedMinutes)}
+                          </td>
+                          <td className="py-3 px-2.5 text-center font-mono tabular-nums font-bold">
+                            <span
+                              className={
+                                r.punctualityRatePct === null
+                                  ? 'text-zinc-400'
+                                  : r.punctualityRatePct >= 90
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : r.punctualityRatePct >= 75
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-red-600 dark:text-red-400'
+                              }
+                            >
+                              {r.punctualityRatePct !== null
+                                ? `${r.punctualityRatePct.toFixed(1)}%`
+                                : '—'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3.5 text-right whitespace-nowrap">
+                            <span className="text-[11px] font-semibold text-orange-700 dark:text-orange-400 hover:underline">
+                              {r.violations.length > 0
+                                ? `${r.violations.length} lưu ý`
+                                : 'Xem ca'}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </section>
+
+          {/* Per-Kiosk Breakdown */}
+          {monthlyPunctualityReport.kioskSummaries.length > 0 && (
+            <section className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800">
+                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  Tổng hợp chuyên cần theo điểm bán ({monthlyPunctualityReport.kioskSummaries.length} quầy)
+                </h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                      <th className="py-2.5 px-3.5">Quầy / Đơn vị</th>
+                      <th className="py-2.5 px-2.5 text-center">Chấm / Lịch</th>
+                      <th className="py-2.5 px-2.5 text-center">Đúng giờ</th>
+                      <th className="py-2.5 px-2.5 text-center">Đi muộn (phút)</th>
+                      <th className="py-2.5 px-2.5 text-center">Ra sớm</th>
+                      <th className="py-2.5 px-2.5 text-center">Thiếu ra / Vắng</th>
+                      <th className="py-2.5 px-2.5 text-center">GPS</th>
+                      <th className="py-2.5 px-3.5 text-center">Tỷ lệ đúng giờ</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                    {monthlyPunctualityReport.kioskSummaries.map((k) => (
+                      <tr key={k.kioskId}>
+                        <td className="py-2.5 px-3.5">
+                          <div className="font-semibold text-zinc-900 dark:text-zinc-100">
+                            <span className="font-mono text-orange-700 dark:text-orange-400 mr-1.5">
+                              {k.kioskCode}
+                            </span>
+                            {k.kioskName}
+                          </div>
+                          <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                            {k.storeName}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-2.5 text-center font-mono tabular-nums">
+                          {k.checkedInCount}/{k.scheduledToDateCount}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-center font-mono tabular-nums text-emerald-700 dark:text-emerald-400 font-semibold">
+                          {k.onTimeCount}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-center font-mono tabular-nums">
+                          {k.lateCount > 0 ? (
+                            <span className="text-red-600 dark:text-red-400 font-semibold">
+                              {k.lateCount} ({k.totalLateMinutes}p)
+                            </span>
+                          ) : (
+                            '0'
+                          )}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-center font-mono tabular-nums">
+                          {k.earlyCheckoutCount}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-center font-mono tabular-nums">
+                          {k.missingCheckoutCount} / {k.missedShiftCount}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-center font-mono tabular-nums">
+                          {k.gpsWarningCount}
+                        </td>
+                        <td className="py-2.5 px-3.5 text-center font-mono tabular-nums font-bold">
+                          {k.punctualityRatePct !== null ? `${k.punctualityRatePct.toFixed(1)}%` : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+        </div>
+      ) : (
+        <>
 
       {/* KPI Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -1153,6 +3413,7 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
               const canCheckOut = Boolean(att?.checkInAt && !att?.checkOutAt);
               const isCompleted = Boolean(att?.checkInAt && att?.checkOutAt);
               const canRequestAdjustmentForShift = isPastOrToday && !isCompleted;
+              const shiftLocked = isWorkDateLocked(shift.workDate, shift.kioskId).locked;
 
               return (
                 <div
@@ -1262,35 +3523,59 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {canCheckIn && (
-                      <button
-                        type="button"
-                        onClick={() => openCheckInModal(shift)}
-                        className="min-h-[44px] px-4 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
-                      >
-                        <LogIn className="w-4 h-4" />
-                        <span>Check-in vào ca</span>
-                      </button>
-                    )}
-                    {canCheckOut && att && (
-                      <button
-                        type="button"
-                        onClick={() => openCheckOutModal(shift, att)}
-                        className="min-h-[44px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
-                      >
-                        <LogOut className="w-4 h-4" />
-                        <span>Check-out kết thúc ca</span>
-                      </button>
-                    )}
-                    {canRequestAdjustmentForShift && (
-                      <button
-                        type="button"
-                        onClick={() => openSupplementalModal(shift)}
-                        className="min-h-[44px] px-3.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
-                      >
-                        <ClipboardPlus className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
-                        <span>Bổ sung công</span>
-                      </button>
+                    {shiftLocked && !isCompleted ? (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                        <Lock className="w-3.5 h-3.5" />
+                        <span>Đã chốt kỳ lương</span>
+                      </span>
+                    ) : (
+                      <>
+                        {canCheckIn && (
+                          <button
+                            type="button"
+                            onClick={() => openCheckInModal(shift)}
+                            className="min-h-[44px] px-4 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+                          >
+                            <LogIn className="w-4 h-4" />
+                            <span>Check-in vào ca</span>
+                          </button>
+                        )}
+                        {canCheckOut && att && (
+                          <button
+                            type="button"
+                            onClick={() => openCheckOutModal(shift, att)}
+                            className="min-h-[44px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+                          >
+                            <LogOut className="w-4 h-4" />
+                            <span>Check-out kết thúc ca</span>
+                          </button>
+                        )}
+                        {canRequestAdjustmentForShift && (
+                          <button
+                            type="button"
+                            onClick={() => openSupplementalModal(shift)}
+                            className="min-h-[44px] px-3.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+                          >
+                            <ClipboardPlus className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
+                            <span>Bổ sung công</span>
+                          </button>
+                        )}
+                        {onCreateShiftSwap &&
+                          isKioskShiftEligibleForSwap({
+                            shift,
+                            attendances,
+                            activeSwaps: kioskShiftSwaps,
+                          }).eligible && (
+                            <button
+                              type="button"
+                              onClick={() => openSwapModal(shift)}
+                              className="min-h-[44px] px-3.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 hover:border-orange-500 text-zinc-700 dark:text-zinc-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+                            >
+                              <ArrowLeftRight className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
+                              <span>Đổi / Nhường ca</span>
+                            </button>
+                          )}
+                      </>
                     )}
                     {isCompleted && (
                       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
@@ -1308,7 +3593,10 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
       )}
 
       {/* Supplemental Attendance Requests: Manager Approval Queue + Personal/Scoped History */}
-      <section className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
+      <section
+        id="adjustment-requests-section"
+        className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden scroll-mt-16"
+      >
         <div className="px-4 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
             <ClipboardPlus className="w-4 h-4 text-orange-600 shrink-0" />
@@ -1351,31 +3639,172 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
 
         {/* Scoped Manager Pending Approval Queue */}
         {canApproveAdjustments && pendingApprovalsForMe.length > 0 && (
-          <div className="border-b border-zinc-200 dark:border-zinc-800 bg-orange-50/50 dark:bg-orange-950/15">
-            <div className="px-4 py-2.5 border-b border-orange-200/70 dark:border-orange-900/40 flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-wide text-orange-800 dark:text-orange-300">
-                Hàng đợi cần bạn duyệt ({pendingApprovalsForMe.length})
-              </span>
-              <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                Không thể tự duyệt đề xuất của chính mình
-              </span>
+          <div
+            id="manager-adjustment-queue"
+            className="border-b border-zinc-200 dark:border-zinc-800 bg-orange-50/50 dark:bg-orange-950/15 scroll-mt-16"
+          >
+            <div className="px-4 py-2.5 border-b border-orange-200/70 dark:border-orange-900/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <span className="text-xs font-bold uppercase tracking-wide text-orange-800 dark:text-orange-300">
+                  Hàng đợi cần bạn duyệt ({filteredPendingApprovalsForMe.length}
+                  {adjQueueStoreFilter !== 'all' ? `/${pendingApprovalsForMe.length}` : ''})
+                </span>
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Không thể tự duyệt đề xuất của chính mình
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {scopedQueueStores.length > 0 && (
+                  <select
+                    value={adjQueueStoreFilter}
+                    onChange={(e) => setAdjQueueStoreFilter(e.target.value)}
+                    aria-label="Lọc hàng đợi bổ sung công theo cửa hàng"
+                    className="min-h-[38px] px-2.5 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-800 dark:text-zinc-100"
+                  >
+                    <option value="all">Tất cả cửa hàng</option>
+                    {scopedQueueStores.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.code ? `${s.code} · ` : ''}
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {selectableAdjIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedAdjIds((prev) =>
+                        prev.length === selectableAdjIds.length ? [] : selectableAdjIds
+                      )
+                    }
+                    className="min-h-[38px] px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    {selectedAdjIds.length === selectableAdjIds.length
+                      ? 'Bỏ chọn tất cả'
+                      : `Chọn tất cả hợp lệ (${selectableAdjIds.length})`}
+                  </button>
+                )}
+              </div>
             </div>
+
+            {selectedAdjIds.length > 0 && (
+              <div className="px-4 py-2.5 bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold font-mono tabular-nums">
+                  Đã chọn {selectedAdjIds.length} đề xuất bổ sung công
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={batchAdjBusy !== null}
+                    onClick={() => void runBatchAdjustmentDecision('approved')}
+                    className="min-h-[38px] px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {batchAdjBusy === 'approved' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Check className="w-3.5 h-3.5" />
+                    )}
+                    <span>Duyệt hàng loạt ({selectedAdjIds.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={batchAdjBusy !== null}
+                    onClick={() => {
+                      setBatchAdjRejectNote('');
+                      setBatchAdjRejectError(null);
+                      setBatchAdjRejectOpen(true);
+                    }}
+                    className="min-h-[38px] px-3.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    <span>Từ chối hàng loạt</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={batchAdjBusy !== null}
+                    onClick={() => setSelectedAdjIds([])}
+                    className="min-h-[38px] px-2.5 rounded-lg border border-white/25 dark:border-zinc-400 text-xs font-medium hover:bg-white/10 dark:hover:bg-zinc-200 cursor-pointer"
+                  >
+                    Bỏ chọn
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {batchAdjBanner && (
+              <div
+                className={`px-4 py-2.5 text-xs flex items-center justify-between gap-2 border-b ${
+                  batchAdjBanner.tone === 'success'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900/50 text-emerald-800 dark:text-emerald-200'
+                    : batchAdjBanner.tone === 'warning'
+                    ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/50 text-amber-800 dark:text-amber-200'
+                    : 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-900/50 text-red-800 dark:text-red-200'
+                }`}
+              >
+                <div>
+                  <strong className="font-semibold">{batchAdjBanner.title}</strong> ·{' '}
+                  <span>{batchAdjBanner.message}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setBatchAdjBanner(null)}
+                  aria-label="Đóng thông báo duyệt hàng loạt"
+                  className="p-1 rounded hover:bg-black/5"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             <div className="divide-y divide-orange-200/60 dark:divide-orange-900/30">
-              {pendingApprovalsForMe.map((req) => {
+              {filteredPendingApprovalsForMe.length === 0 ? (
+                <div className="p-5 text-center text-xs text-zinc-500 dark:text-zinc-400">
+                  Không có đề xuất bổ sung công nào đang chờ duyệt tại cửa hàng đã chọn.
+                </div>
+              ) : (
+                filteredPendingApprovalsForMe.map((req) => {
                 const kiosk = req.kioskId ? kioskMap.get(req.kioskId) : undefined;
                 const store = req.storeId ? storeMap.get(req.storeId) : undefined;
-                const unitLabel = kiosk
-                  ? `${kiosk.code} · ${kiosk.name}`
-                  : store
-                  ? `${store.code ? `${store.code} · ` : ''}${store.name}`
-                  : 'Đơn vị';
-                const busy = adjActionBusyId === req.id;
+                const opening = req.openingId ? openingMap.get(req.openingId) : undefined;
+                const unitLabel =
+                  req.requestType === 'opening_assignment' || opening
+                    ? `Khai trương · ${opening?.locationName || opening?.customerName || 'Điểm khai trương'}`
+                    : kiosk
+                    ? `${kiosk.code} · ${kiosk.name}`
+                    : store
+                    ? `${store.code ? `${store.code} · ` : ''}${store.name}`
+                    : 'Đơn vị';
+                const busy = adjActionBusyId === req.id || batchAdjBusy !== null;
+                const locked = isWorkDateLocked(req.workDate, req.kioskId, req.storeId).locked;
+                const isChecked = selectedAdjIds.includes(req.id);
 
                 return (
                   <div
                     key={`pending_${req.id}`}
                     className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
                   >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <label
+                        className={`min-w-[44px] min-h-[44px] -ml-2 -mt-1 flex items-center justify-center rounded-xl shrink-0 ${
+                          !locked ? 'cursor-pointer hover:bg-orange-100/70 dark:hover:bg-orange-900/20' : 'opacity-45 cursor-not-allowed'
+                        }`}
+                        title={locked ? 'Kỳ lương đã chốt' : 'Chọn để duyệt hàng loạt'}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={locked || batchAdjBusy !== null}
+                          checked={isChecked}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setSelectedAdjIds((prev) =>
+                              checked ? [...prev, req.id] : prev.filter((id) => id !== req.id)
+                            );
+                          }}
+                          aria-label={`Chọn đề xuất bổ sung công của ${req.userName}`}
+                          className="w-4 h-4 accent-orange-600 rounded"
+                        />
+                      </label>
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
                         {req.userCode && (
@@ -1424,38 +3853,48 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                         Lý do: {req.reason}
                       </p>
                     </div>
+                    </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleApproveAdjustment(req)}
-                        className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
-                      >
-                        {busy ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Check className="w-3.5 h-3.5" />
-                        )}
-                        <span>Duyệt & Ghi công</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => {
-                          setRejectModalReq(req);
-                          setRejectNoteInput('');
-                          setRejectError(null);
-                        }}
-                        className="min-h-[44px] px-3.5 rounded-xl border border-red-200 dark:border-red-900/60 bg-white dark:bg-zinc-900 hover:bg-red-50 dark:hover:bg-red-950/30 text-red-700 dark:text-red-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
-                      >
-                        <XCircle className="w-3.5 h-3.5" />
-                        <span>Từ chối</span>
-                      </button>
+                      {locked ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>Đã chốt kỳ lương</span>
+                        </span>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleApproveAdjustment(req)}
+                            className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
+                          >
+                            {busy ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Check className="w-3.5 h-3.5" />
+                            )}
+                            <span>Duyệt & Ghi công</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              setRejectModalReq(req);
+                              setRejectNoteInput('');
+                              setRejectError(null);
+                            }}
+                            className="min-h-[44px] px-3.5 rounded-xl border border-red-200 dark:border-red-900/60 bg-white dark:bg-zinc-900 hover:bg-red-50 dark:hover:bg-red-950/30 text-red-700 dark:text-red-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            <span>Từ chối</span>
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 );
-              })}
+              }))}
             </div>
           </div>
         )}
@@ -1471,11 +3910,15 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
             {visibleAdjustmentHistory.map((req) => {
               const kiosk = req.kioskId ? kioskMap.get(req.kioskId) : undefined;
               const store = req.storeId ? storeMap.get(req.storeId) : undefined;
-              const unitLabel = kiosk
-                ? `${kiosk.code} · ${kiosk.name}`
-                : store
-                ? `${store.code ? `${store.code} · ` : ''}${store.name}`
-                : 'Đơn vị';
+              const opening = req.openingId ? openingMap.get(req.openingId) : undefined;
+              const unitLabel =
+                req.requestType === 'opening_assignment' || opening
+                  ? `Khai trương · ${opening?.locationName || opening?.customerName || 'Điểm khai trương'}`
+                  : kiosk
+                  ? `${kiosk.code} · ${kiosk.name}`
+                  : store
+                  ? `${store.code ? `${store.code} · ` : ''}${store.name}`
+                  : 'Đơn vị';
               const isMine = req.userId === currentUser.id;
               const canReviewThis = req.status === 'pending' && canReviewRequest(req);
               const busy = adjActionBusyId === req.id;
@@ -1552,40 +3995,50 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {canReviewThis && (
+                    {(canReviewThis || (isMine && req.status === 'pending')) &&
+                    isWorkDateLocked(req.workDate, req.kioskId, req.storeId).locked ? (
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                        <Lock className="w-3.5 h-3.5" />
+                        <span>Đã chốt kỳ</span>
+                      </span>
+                    ) : (
                       <>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleApproveAdjustment(req)}
-                          className="min-h-[40px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer touch-manipulation"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                          <span>Duyệt</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => {
-                            setRejectModalReq(req);
-                            setRejectNoteInput('');
-                            setRejectError(null);
-                          }}
-                          className="min-h-[40px] px-3 rounded-xl border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-semibold cursor-pointer touch-manipulation"
-                        >
-                          Từ chối
-                        </button>
+                        {canReviewThis && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleApproveAdjustment(req)}
+                              className="min-h-[40px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer touch-manipulation"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Duyệt</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                setRejectModalReq(req);
+                                setRejectNoteInput('');
+                                setRejectError(null);
+                              }}
+                              className="min-h-[40px] px-3 rounded-xl border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-semibold cursor-pointer touch-manipulation"
+                            >
+                              Từ chối
+                            </button>
+                          </>
+                        )}
+                        {isMine && req.status === 'pending' && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleCancelAdjustment(req)}
+                            className="min-h-[40px] px-3 rounded-xl border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-medium cursor-pointer touch-manipulation"
+                          >
+                            Hủy đề xuất
+                          </button>
+                        )}
                       </>
-                    )}
-                    {isMine && req.status === 'pending' && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleCancelAdjustment(req)}
-                        className="min-h-[40px] px-3 rounded-xl border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-medium cursor-pointer touch-manipulation"
-                      >
-                        Hủy đề xuất
-                      </button>
                     )}
                   </div>
                 </div>
@@ -1678,14 +4131,44 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
 
               <button
                 type="button"
+                onClick={() => void handleExportAttendancePdf()}
+                disabled={exportingAttendancePdf}
+                aria-label="Xuất báo cáo chấm công PDF"
+                title="Xuất bảng chấm công hiện tại ra file PDF"
+                className="h-9 px-3 rounded-lg bg-white dark:bg-zinc-950 hover:bg-zinc-50 dark:hover:bg-zinc-800 border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-100 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60 transition-colors"
+              >
+                {exportingAttendancePdf ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <FileText className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400 shrink-0" />
+                )}
+                <span>Xuất PDF</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => openManualAddModal()}
-                className="h-9 px-3 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                className="h-9 px-3 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Thêm công</span>
               </button>
             </div>
           </div>
+
+          {attendancePdfError && (
+            <div className="px-4 py-2 bg-red-50 dark:bg-red-950/30 border-b border-red-200 dark:border-red-900/50 flex items-center justify-between gap-2 text-xs text-red-700 dark:text-red-300">
+              <span>{attendancePdfError}</span>
+              <button
+                type="button"
+                onClick={() => setAttendancePdfError(null)}
+                aria-label="Đóng thông báo lỗi xuất PDF"
+                className="p-0.5 rounded hover:bg-red-100 dark:hover:bg-red-900/40 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
           {filteredManagerAttendances.length === 0 ? (
             <div className="p-8 text-center space-y-2">
@@ -1811,28 +4294,60 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                               Ngoài bán kính / Thiếu GPS
                             </div>
                           )}
+                          {(() => {
+                            const subs = checklistSubmissionsByShiftId.get(att.shiftId) || [];
+                            if (subs.length === 0) return null;
+                            const openSub = subs.find((s) => s.phase === 'opening');
+                            const closeSub = subs.find((s) => s.phase === 'closing');
+                            const totalIssues = subs.reduce((sum, s) => sum + s.issueCount, 0);
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => setChecklistDetailAtt(att)}
+                                className="mt-1 inline-flex items-center gap-1 text-[11px] font-sans font-semibold text-orange-700 dark:text-orange-400 hover:underline cursor-pointer"
+                              >
+                                <ClipboardCheck className="w-3 h-3 shrink-0" />
+                                <span className="font-mono tabular-nums">
+                                  {openSub ? `Mở ${openSub.completedCount}/${openSub.totalItems}` : 'Mở —'}
+                                  {' · '}
+                                  {closeSub ? `Đóng ${closeSub.completedCount}/${closeSub.totalItems}` : 'Đóng —'}
+                                  {totalIssues > 0 ? ` (${totalIssues} sự cố)` : ''}
+                                </span>
+                              </button>
+                            );
+                          })()}
                         </td>
                         <td className="py-3 px-3.5 align-top text-right whitespace-nowrap">
-                          <div className="inline-flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => openManualEditModal(att)}
-                              title="Sửa giờ chấm công"
-                              className="min-h-[34px] px-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 hover:border-orange-500 text-zinc-700 dark:text-zinc-200 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          {isWorkDateLocked(att.workDate, att.kioskId).locked ? (
+                            <span
+                              title="Kỳ lương tháng này đã chốt chính thức, không thể sửa hoặc xóa chấm công"
+                              className="inline-flex items-center justify-end gap-1 text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
                             >
-                              <Pencil className="w-3 h-3" />
-                              <span>Sửa</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openManualDeleteModal(att)}
-                              title="Xóa bản ghi chấm công"
-                              className="min-h-[34px] px-2.5 rounded-lg border border-red-200 dark:border-red-900/60 bg-white dark:bg-zinc-950 hover:bg-red-50 dark:hover:bg-red-950/30 text-red-700 dark:text-red-300 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                              <span>Xóa</span>
-                            </button>
-                          </div>
+                              <Lock className="w-3 h-3" />
+                              <span>Đã chốt kỳ</span>
+                            </span>
+                          ) : (
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openManualEditModal(att)}
+                                title="Sửa giờ chấm công"
+                                className="min-h-[34px] px-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 hover:border-orange-500 text-zinc-700 dark:text-zinc-200 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>Sửa</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openManualDeleteModal(att)}
+                                title="Xóa bản ghi chấm công"
+                                className="min-h-[34px] px-2.5 rounded-lg border border-red-200 dark:border-red-900/60 bg-white dark:bg-zinc-950 hover:bg-red-50 dark:hover:bg-red-950/30 text-red-700 dark:text-red-300 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Xóa</span>
+                              </button>
+                            </div>
+                          )}
                         </td>
                       </tr>
                     );
@@ -1842,6 +4357,145 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
             </div>
           )}
         </section>
+      )}
+        </>
+      )}
+
+      {/* Employee Monthly Punctuality Drill-Down Drawer */}
+      {punctualityDetailRow && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="punctuality-detail-title"
+          className="fixed inset-0 z-40 flex justify-end bg-zinc-950/60 backdrop-blur-[2px]"
+        >
+          <div className="w-full max-w-xl bg-white dark:bg-zinc-900 h-[100dvh] flex flex-col border-l border-zinc-200 dark:border-zinc-800 shadow-2xl">
+            <div className="bg-zinc-950 dark:bg-[#232427] text-white border-b border-zinc-800 pt-safe shrink-0 px-5 py-4 flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-orange-400">
+                  Chuyên cần tháng {monthlyMonthYM}
+                </div>
+                <h3 id="punctuality-detail-title" className="text-base font-bold truncate mt-0.5">
+                  {punctualityDetailRow.staffCode
+                    ? `${punctualityDetailRow.staffCode} · ${punctualityDetailRow.staffName}`
+                    : punctualityDetailRow.staffName}
+                </h3>
+                <p className="text-xs text-zinc-400 truncate">
+                  {punctualityDetailRow.primaryStoreName} · Đúng giờ:{' '}
+                  {punctualityDetailRow.punctualityRatePct !== null
+                    ? `${punctualityDetailRow.punctualityRatePct.toFixed(1)}%`
+                    : '—'}{' '}
+                  ({punctualityDetailRow.onTimeCount}/{punctualityDetailRow.checkedInCount} ca)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPunctualityDetailUserId(null)}
+                aria-label="Đóng chi tiết chuyên cần nhân sự"
+                className="min-w-[40px] min-h-[40px] rounded-xl text-zinc-400 hover:text-white hover:bg-zinc-800 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 border-b border-zinc-200 dark:border-zinc-800 grid grid-cols-3 gap-2 bg-zinc-50 dark:bg-zinc-950/60 shrink-0 text-xs">
+              <div className="rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-2.5">
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">Đi muộn</div>
+                <div className="font-mono font-bold tabular-nums text-red-600 dark:text-red-400 mt-0.5">
+                  {punctualityDetailRow.lateCount} lần ({punctualityDetailRow.totalLateMinutes}p)
+                </div>
+              </div>
+              <div className="rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-2.5">
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">Thiếu ra / Vắng</div>
+                <div className="font-mono font-bold tabular-nums text-orange-700 dark:text-orange-400 mt-0.5">
+                  {punctualityDetailRow.missingCheckoutCount} / {punctualityDetailRow.missedShiftCount}
+                </div>
+              </div>
+              <div className="rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-2.5">
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">Tổng giờ làm</div>
+                <div className="font-mono font-bold tabular-nums text-zinc-900 dark:text-zinc-100 mt-0.5">
+                  {formatDurationMinutes(punctualityDetailRow.workedMinutes)}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-zinc-200 dark:divide-zinc-800">
+              {punctualityDetailRow.violations.length === 0 ? (
+                <div className="p-8 text-center space-y-1.5">
+                  <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
+                  <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                    Chuyên cần đạt chuẩn trong tháng {monthlyMonthYM}
+                  </p>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Chưa ghi nhận ca đi muộn, về sớm, thiếu check-out hay cảnh báo GPS.
+                  </p>
+                </div>
+              ) : (
+                punctualityDetailRow.violations.map((v) => {
+                  const badge = violationKindLabel(v.kind);
+                  return (
+                    <div
+                      key={v.id}
+                      className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                          <span className={`font-semibold ${badge.toneClass}`}>{badge.label}</span>
+                          <span aria-hidden="true" className="text-zinc-400">·</span>
+                          <span className="font-mono tabular-nums font-medium text-zinc-900 dark:text-zinc-100">
+                            {formatFullDisplayDate(v.workDate)}
+                          </span>
+                          <span aria-hidden="true" className="text-zinc-400">·</span>
+                          <span className="text-zinc-600 dark:text-zinc-300 truncate">
+                            {v.kioskLabel}
+                          </span>
+                        </div>
+
+                        <div className="text-xs font-mono tabular-nums text-zinc-700 dark:text-zinc-300">
+                          {v.shiftName} ({v.expectedStartTime}–{v.expectedEndTime})
+                          {v.checkInAt ? ` · Vào ${formatClock(v.checkInAt)}` : ''}
+                          {v.checkOutAt ? ` · Ra ${formatClock(v.checkOutAt)}` : ''}
+                        </div>
+
+                        <div className="text-xs text-zinc-600 dark:text-zinc-400">{v.detail}</div>
+                      </div>
+
+                      <div className="shrink-0">
+                        {isWorkDateLocked(
+                          v.workDate,
+                          v.attendanceRef?.kioskId || v.shiftRef?.kioskId
+                        ).locked ? (
+                          <span className="inline-flex items-center gap-1 text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                            <Lock className="w-3.5 h-3.5" />
+                            <span>Đã chốt kỳ</span>
+                          </span>
+                        ) : v.attendanceRef ? (
+                          <button
+                            type="button"
+                            onClick={() => openManualEditModal(v.attendanceRef!)}
+                            className="h-9 px-3 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 hover:border-orange-500 text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          >
+                            <Pencil className="w-3.5 h-3.5 text-orange-600" />
+                            <span>Sửa giờ công</span>
+                          </button>
+                        ) : v.shiftRef ? (
+                          <button
+                            type="button"
+                            onClick={() => openManualAddModal(v.shiftRef!)}
+                            className="h-9 px-3 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Chấm công bù</span>
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Mandatory Check-in Notice Pop-up + GPS Check-in / Check-out Modal (Staff only) */}
@@ -1873,6 +4527,14 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
             </div>
 
             <div className="p-5 overflow-y-auto space-y-4">
+              {modalLockStatus.locked && (
+                <div className="p-3 bg-red-50 dark:bg-red-950/35 border border-red-200 dark:border-red-900/50 rounded-xl text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
+                  <Lock className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    Kỳ lương tháng {modalLockStatus.targetMonth} của điểm bán này đã chốt chính thức nên tạm khóa ghi nhận chấm công.
+                  </span>
+                </div>
+              )}
               {submitError && (
                 <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/40 rounded-xl text-xs text-red-700 dark:text-red-300">
                   {submitError}
@@ -1965,6 +4627,15 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                 ) : null}
               </div>
 
+              <KioskChecklistPrompt
+                kioskId={modal.shift.kioskId}
+                phase={modal.kind === 'checkin' ? 'opening' : 'closing'}
+                templates={kioskChecklistTemplates}
+                entries={checklistEntries}
+                onChange={setChecklistEntries}
+                disabled={submitting}
+              />
+
               <div>
                 <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
                   Ghi chú khi {modal.kind === 'checkin' ? 'Check-in' : 'Check-out'} (khuyên nhập nếu đứng xa quầy)
@@ -1991,7 +4662,12 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
               </button>
               <button
                 type="button"
-                disabled={submitting || (modal.kind === 'checkin' && !noticeAck)}
+                disabled={
+                  submitting ||
+                  modalLockStatus.locked ||
+                  (modal.kind === 'checkin' && !noticeAck) ||
+                  Boolean(modalChecklistEvaluation && !modalChecklistEvaluation.valid)
+                }
                 onClick={() => void handleConfirmAttendance()}
                 className="min-h-[44px] px-5 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
               >
@@ -2041,6 +4717,14 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
             </div>
 
             <div className="p-5 overflow-y-auto space-y-4">
+              {adjLockStatus.locked && (
+                <div className="p-3 bg-red-50 dark:bg-red-950/35 border border-red-200 dark:border-red-900/50 rounded-xl text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
+                  <Lock className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    Kỳ lương tháng {adjLockStatus.targetMonth} của đơn vị này đã chốt chính thức nên không thể gửi thêm đề xuất bổ sung công.
+                  </span>
+                </div>
+              )}
               {adjError && (
                 <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/40 rounded-xl text-xs text-red-700 dark:text-red-300">
                   {adjError}
@@ -2048,7 +4732,7 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
               )}
 
               {/* Mode Selector */}
-              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800">
+              <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800">
                 <button
                   type="button"
                   onClick={() => {
@@ -2058,7 +4742,7 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                       applyScheduledShiftSelection(myRecentScheduledShifts[0].id);
                     }
                   }}
-                  className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                  className={`min-h-[38px] px-2.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
                     adjType === 'scheduled_shift'
                       ? 'bg-orange-600 text-white'
                       : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
@@ -2069,11 +4753,30 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    setAdjType('opening_assignment');
+                    setAdjError(null);
+                    if (!adjAssignmentId && myRecentOpeningAssignments.length > 0) {
+                      applyOpeningAssignmentSelection(myRecentOpeningAssignments[0].id);
+                    } else if (adjAssignmentId) {
+                      applyOpeningAssignmentSelection(adjAssignmentId);
+                    }
+                  }}
+                  className={`min-h-[38px] px-2.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                    adjType === 'opening_assignment'
+                      ? 'bg-orange-600 text-white'
+                      : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
+                  }`}
+                >
+                  Lịch khai trương
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
                     setAdjType('unscheduled_shift');
                     setAdjTarget('both');
                     setAdjError(null);
                   }}
-                  className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                  className={`min-h-[38px] px-2.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
                     adjType === 'unscheduled_shift'
                       ? 'bg-orange-600 text-white'
                       : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
@@ -2159,6 +4862,92 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                       {!canSelectCheckOutOnly && (
                         <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
                           Ca chưa có dữ liệu vào ca nên cần bổ sung giờ vào hoặc cả vào & ra.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : adjType === 'opening_assignment' ? (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                      Chọn buổi khai trương đã phân công trong 30 ngày gần nhất *
+                    </label>
+                    {myRecentOpeningAssignments.length === 0 ? (
+                      <div className="p-3 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-600 dark:text-zinc-400">
+                        Bạn chưa có lịch khai trương được phân công trong 30 ngày qua. Vui lòng chọn tab{' '}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAdjType('unscheduled_shift');
+                            setAdjTarget('both');
+                          }}
+                          className="font-semibold text-orange-600 dark:text-orange-400 underline cursor-pointer"
+                        >
+                          Ca làm phát sinh
+                        </button>
+                        .
+                      </div>
+                    ) : (
+                      <select
+                        value={adjAssignmentId}
+                        onChange={(e) => applyOpeningAssignmentSelection(e.target.value)}
+                        className="w-full h-10 px-3 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                      >
+                        {myRecentOpeningAssignments.map((asg) => {
+                          const op = openingMap.get(asg.openingId);
+                          const oa = openingAttByAssignmentId.get(asg.id);
+                          const times = getOpeningSessionTimes(asg.session);
+                          const statusTxt = oa?.checkOutAt
+                            ? 'Đã đủ công'
+                            : oa?.checkInAt
+                            ? `Đã vào ${formatClock(oa.checkInAt)}, thiếu ra`
+                            : 'Chưa chấm công';
+                          return (
+                            <option key={asg.id} value={asg.id}>
+                              {asg.workDate} · {op?.locationName || op?.customerName || asg.openingId} ·{' '}
+                              {sessionLabel(asg.session)} ({times.startTime}–{times.endTime}) [{statusTxt}]
+                            </option>
+                          );
+                        })}
+                      </select>
+                    )}
+                  </div>
+
+                  {selectedOpeningAssignment && (
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                        Loại bổ sung
+                      </label>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            { id: 'check_in', label: 'Thiếu giờ vào' },
+                            { id: 'check_out', label: 'Thiếu giờ ra' },
+                            { id: 'both', label: 'Cả vào & ra' },
+                          ] as const
+                        ).map((opt) => {
+                          const disabled = opt.id === 'check_out' && !canSelectCheckOutOnly;
+                          return (
+                            <button
+                              key={`op_${opt.id}`}
+                              type="button"
+                              disabled={disabled}
+                              onClick={() => setAdjTarget(opt.id)}
+                              className={`min-h-[38px] px-2 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                                adjTarget === opt.id
+                                  ? 'border-orange-600 bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300 font-semibold'
+                                  : 'border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-zinc-700 dark:text-zinc-300'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {!canSelectCheckOutOnly && (
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
+                          Buổi khai trương chưa có dữ liệu Check-in nên cần bổ sung giờ vào hoặc cả vào & ra.
                         </p>
                       )}
                     </div>
@@ -2320,7 +5109,7 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={adjSubmitting}
+                disabled={adjSubmitting || adjLockStatus.locked}
                 className="min-h-[44px] px-5 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
               >
                 {adjSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
@@ -2438,6 +5227,14 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
             </div>
 
             <div className="p-5 overflow-y-auto space-y-4">
+              {manualLockStatus.locked && (
+                <div className="p-3 bg-red-50 dark:bg-red-950/35 border border-red-200 dark:border-red-900/50 rounded-xl text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
+                  <Lock className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    Kỳ lương tháng {manualLockStatus.targetMonth} của đơn vị này đã chốt chính thức nên tạm khóa thêm/sửa/xóa chấm công.
+                  </span>
+                </div>
+              )}
               {manualError && (
                 <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/40 rounded-xl text-xs text-red-700 dark:text-red-300">
                   {manualError}
@@ -2738,7 +5535,11 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={manualBusy || (manualModal.kind === 'add' && (!manualUserId || !manualKioskId))}
+                disabled={
+                  manualBusy ||
+                  manualLockStatus.locked ||
+                  (manualModal.kind === 'add' && (!manualUserId || !manualKioskId))
+                }
                 className={`min-h-[44px] px-5 rounded-xl disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
                   manualModal.kind === 'delete'
                     ? 'bg-red-600 hover:bg-red-700'
@@ -2760,6 +5561,432 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
           </form>
         </div>
       )}
+
+      {/* Create Shift Swap / Handover Modal (Staff only) */}
+      {isStaffSelfAttendance && swapModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="swap-create-modal-title"
+          className="fixed inset-0 z-50 bg-zinc-950/65 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4"
+        >
+          <form
+            onSubmit={(e) => void handleSubmitSwap(e)}
+            className="w-full max-w-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]"
+          >
+            <div className="px-5 py-4 bg-zinc-950 dark:bg-[#232427] text-white border-b border-zinc-800 flex items-center justify-between">
+              <div className="min-w-0">
+                <h3 id="swap-create-modal-title" className="text-base font-semibold truncate">
+                  Đề xuất đổi ca / nhường ca
+                </h3>
+                <p className="text-xs text-zinc-400 truncate">
+                  Đồng nghiệp xác nhận trước, sau đó Quản lý duyệt tự động cập nhật lịch
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSwapModalOpen(false)}
+                aria-label="Đóng biểu mẫu đổi ca"
+                className="min-w-[44px] min-h-[44px] rounded-xl text-zinc-400 hover:text-white hover:bg-zinc-800 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              {swapError && (
+                <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/40 text-xs text-red-700 dark:text-red-300">
+                  {swapError}
+                </div>
+              )}
+
+              {eligibleMySwapShifts.length === 0 ? (
+                <div className="p-4 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-600 dark:text-zinc-400">
+                  Hiện bạn chưa có ca trực sắp tới nào đủ điều kiện đổi hoặc nhường ca (ca chưa chấm công và chưa kết thúc).
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                      Ca làm của bạn cần đổi / nhường *
+                    </label>
+                    <select
+                      value={swapSourceShiftId}
+                      onChange={(e) => setSwapSourceShiftId(e.target.value)}
+                      className="w-full h-10 px-3 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                    >
+                      {eligibleMySwapShifts.map((s) => {
+                        const k = kioskMap.get(s.kioskId);
+                        return (
+                          <option key={s.id} value={s.id}>
+                            {s.workDate} · {k?.code || s.kioskId} · {s.shiftName} ({s.startTime}–{s.endTime})
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800">
+                    <button
+                      type="button"
+                      onClick={() => setSwapMode('give_away')}
+                      className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                        swapMode === 'give_away'
+                          ? 'bg-orange-600 text-white'
+                          : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Nhường ca (1 chiều)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSwapMode('two_way_swap')}
+                      className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                        swapMode === 'two_way_swap'
+                          ? 'bg-orange-600 text-white'
+                          : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Đổi ca 2 chiều
+                    </button>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                      Đồng nghiệp cùng cửa hàng / quầy nhận ca *
+                    </label>
+                    {eligibleSwapPeers.length === 0 ? (
+                      <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/50 text-xs text-amber-800 dark:text-amber-300">
+                        Chưa tìm thấy đồng nghiệp cùng cửa hàng hoặc quầy đủ điều kiện nhận ca này.
+                      </div>
+                    ) : (
+                      <select
+                        value={swapTargetUserId}
+                        onChange={(e) => setSwapTargetUserId(e.target.value)}
+                        className="w-full h-10 px-3 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                      >
+                        {eligibleSwapPeers.map((entry) => (
+                          <option key={entry.peer.id} value={entry.peer.id}>
+                            {entry.peer.staffCode ? `${entry.peer.staffCode} · ` : ''}
+                            {entry.peer.internalName}
+                            {swapMode === 'give_away' && !entry.canGiveAway
+                              ? ` (${entry.giveAwayBlockReason || 'Trùng lịch'})`
+                              : swapMode === 'two_way_swap'
+                              ? ` (${entry.twoWayShifts.length} ca đổi khả dụng)`
+                              : ' (Sẵn sàng nhận ca)'}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {selectedSwapPeerEntry &&
+                      swapMode === 'give_away' &&
+                      !selectedSwapPeerEntry.canGiveAway && (
+                        <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-1">
+                          Lưu ý: {selectedSwapPeerEntry.giveAwayBlockReason}. Bạn có thể thử chế độ Đổi ca 2 chiều hoặc chọn đồng nghiệp khác.
+                        </p>
+                      )}
+                  </div>
+
+                  {swapMode === 'two_way_swap' && selectedSwapPeerEntry && (
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                        Chọn ca đối ứng của {selectedSwapPeerEntry.peer.internalName} *
+                      </label>
+                      {selectedSwapPeerEntry.twoWayShifts.length === 0 ? (
+                        <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/50 text-xs text-amber-800 dark:text-amber-300">
+                          Đồng nghiệp này hiện chưa có ca sắp tới nào phù hợp để đổi 2 chiều mà không bị trùng lịch.
+                        </div>
+                      ) : (
+                        <select
+                          value={swapTargetShiftId}
+                          onChange={(e) => setSwapTargetShiftId(e.target.value)}
+                          className="w-full h-10 px-3 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                        >
+                          {selectedSwapPeerEntry.twoWayShifts.map((ts) => {
+                            const tk = kioskMap.get(ts.kioskId);
+                            return (
+                              <option key={ts.id} value={ts.id}>
+                                {ts.workDate} · {tk?.code || ts.kioskId} · {ts.shiftName} ({ts.startTime}–{ts.endTime})
+                              </option>
+                            );
+                          })}
+                        </select>
+                      )}
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                      Lý do đổi / nhường ca *
+                    </label>
+                    <textarea
+                      rows={3}
+                      required
+                      value={swapReason}
+                      onChange={(e) => setSwapReason(e.target.value)}
+                      placeholder="VD: Có việc gia đình đột xuất vào buổi sáng, đã trao đổi trước với đồng nghiệp..."
+                      className="w-full px-3 py-2 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSwapModalOpen(false)}
+                className="min-h-[44px] px-4 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer"
+              >
+                Đóng
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  swapBusy ||
+                  eligibleMySwapShifts.length === 0 ||
+                  !swapTargetUserId ||
+                  (swapMode === 'give_away' && Boolean(selectedSwapPeerEntry && !selectedSwapPeerEntry.canGiveAway)) ||
+                  (swapMode === 'two_way_swap' && !swapTargetShiftId)
+                }
+                className="min-h-[44px] px-5 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {swapBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{swapBusy ? 'Đang gửi...' : 'Gửi lời mời đổi / nhường ca'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Reject Shift Swap Modal (Peer or Manager) */}
+      {swapRejectModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="swap-reject-title"
+          className="fixed inset-0 z-50 bg-zinc-950/65 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4"
+        >
+          <form
+            onSubmit={(e) => void handleConfirmSwapReject(e)}
+            className="w-full max-w-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
+              <h3 id="swap-reject-title" className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                {swapRejectModal.actorRole === 'peer'
+                  ? 'Từ chối lời mời nhận ca'
+                  : 'Từ chối duyệt đổi / nhường ca'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setSwapRejectModal(null)}
+                aria-label="Đóng"
+                className="min-w-[40px] min-h-[40px] rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <div className="text-xs text-zinc-600 dark:text-zinc-300">
+                {swapRejectModal.swap.requesterName} ↔ {swapRejectModal.swap.targetName} ·{' '}
+                {formatFullDisplayDate(swapRejectModal.swap.workDate)} (
+                {swapRejectModal.swap.sourceShiftName})
+              </div>
+              {swapRejectError && (
+                <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/40 text-xs text-red-700 dark:text-red-300">
+                  {swapRejectError}
+                </div>
+              )}
+              <div>
+                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                  Lý do từ chối *
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={swapRejectNote}
+                  onChange={(e) => setSwapRejectNote(e.target.value)}
+                  placeholder="Nhập lý do để các bên nắm thông tin..."
+                  className="w-full px-3 py-2 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                />
+              </div>
+            </div>
+            <div className="px-5 py-3 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSwapRejectModal(null)}
+                className="min-h-[40px] px-4 rounded-xl border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={swapActionBusyId === swapRejectModal.swap.id}
+                className="min-h-[40px] px-4 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+              >
+                Xác nhận từ chối
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Batch Reject Modals for Supplemental Attendance & Shift Swap */}
+      {batchAdjRejectOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="batch-adj-reject-title"
+          className="fixed inset-0 z-50 bg-zinc-950/65 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4"
+        >
+          <form
+            onSubmit={(e) => void handleConfirmBatchAdjReject(e)}
+            className="w-full max-w-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
+              <h3 id="batch-adj-reject-title" className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                Từ chối hàng loạt ({selectedAdjIds.length} đề xuất công)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setBatchAdjRejectOpen(false)}
+                aria-label="Đóng"
+                className="min-w-[40px] min-h-[40px] rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              {batchAdjRejectError && (
+                <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/40 text-xs text-red-700 dark:text-red-300">
+                  {batchAdjRejectError}
+                </div>
+              )}
+              <div>
+                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                  Lý do từ chối chung *
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={batchAdjRejectNote}
+                  onChange={(e) => setBatchAdjRejectNote(e.target.value)}
+                  placeholder="Nhập lý do áp dụng cho các đề xuất đã chọn..."
+                  className="w-full px-3 py-2 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                />
+              </div>
+            </div>
+            <div className="px-5 py-3 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setBatchAdjRejectOpen(false)}
+                className="min-h-[40px] px-4 rounded-xl border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={batchAdjBusy !== null}
+                className="min-h-[40px] px-4 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
+              >
+                {batchAdjBusy === 'rejected' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Xác nhận từ chối ({selectedAdjIds.length})</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {batchSwapRejectOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="batch-swap-reject-title"
+          className="fixed inset-0 z-50 bg-zinc-950/65 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4"
+        >
+          <form
+            onSubmit={(e) => void handleConfirmBatchSwapReject(e)}
+            className="w-full max-w-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
+              <h3 id="batch-swap-reject-title" className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                Từ chối hàng loạt ({selectedSwapIds.length} phiếu đổi ca)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setBatchSwapRejectOpen(false)}
+                aria-label="Đóng"
+                className="min-w-[40px] min-h-[40px] rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              {batchSwapRejectError && (
+                <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/40 text-xs text-red-700 dark:text-red-300">
+                  {batchSwapRejectError}
+                </div>
+              )}
+              <div>
+                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                  Lý do từ chối chung *
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={batchSwapRejectNote}
+                  onChange={(e) => setBatchSwapRejectNote(e.target.value)}
+                  placeholder="Nhập lý do áp dụng cho các phiếu đổi ca đã chọn..."
+                  className="w-full px-3 py-2 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                />
+              </div>
+            </div>
+            <div className="px-5 py-3 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setBatchSwapRejectOpen(false)}
+                className="min-h-[40px] px-4 rounded-xl border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={batchSwapBusy !== null}
+                className="min-h-[40px] px-4 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
+              >
+                {batchSwapBusy === 'rejected' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Xác nhận từ chối ({selectedSwapIds.length})</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Checklist Submission Detail Modal (Manager Drill-Down) */}
+      <ChecklistSubmissionDetailModal
+        open={Boolean(checklistDetailAtt)}
+        attendance={checklistDetailAtt}
+        staffName={
+          checklistDetailAtt
+            ? userMap.get(checklistDetailAtt.userId)?.internalName || checklistDetailAtt.userId
+            : ''
+        }
+        kioskLabel={
+          checklistDetailAtt
+            ? (() => {
+                const k = kioskMap.get(checklistDetailAtt.kioskId);
+                return k ? `${k.code} · ${k.name}` : checklistDetailAtt.kioskId;
+              })()
+            : ''
+        }
+        submissions={
+          checklistDetailAtt
+            ? checklistSubmissionsByShiftId.get(checklistDetailAtt.shiftId) || []
+            : []
+        }
+        onClose={() => setChecklistDetailAtt(null)}
+      />
     </div>
   );
 };

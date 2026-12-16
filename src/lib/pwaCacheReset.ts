@@ -2,13 +2,28 @@ import { isRemoteVersionNewer } from '../shared/appVersion';
 
 const BOOTED_VERSION_STORAGE_KEY = 'hcn_booted_app_version_v1';
 const STALE_SW_CLEANUP_CUTOFF = '2.8.10';
+export const PRESERVED_ASSET_CACHE_NAMES = new Set([
+  'pdf-fonts-cache',
+  'google-fonts-cache',
+  'gstatic-fonts-cache',
+  'osm-tiles-cache',
+]);
 
-export async function clearStaticBrowserCaches(): Promise<number> {
+export function shouldPreserveBrowserCache(cacheKey: string): boolean {
+  return PRESERVED_ASSET_CACHE_NAMES.has(cacheKey);
+}
+
+export async function clearStaticBrowserCaches(options?: {
+  includePersistentAssets?: boolean;
+}): Promise<number> {
   if (typeof window === 'undefined' || !('caches' in window)) return 0;
   try {
     const keys = await window.caches.keys();
-    await Promise.all(keys.map((key) => window.caches.delete(key)));
-    return keys.length;
+    const targets = options?.includePersistentAssets
+      ? keys
+      : keys.filter((key) => !shouldPreserveBrowserCache(key));
+    await Promise.all(targets.map((key) => window.caches.delete(key)));
+    return targets.length;
   } catch {
     return 0;
   }
@@ -58,9 +73,19 @@ export async function reconcileBootVersionAndCleanStaleCaches(
     previousVersion = null;
   }
 
+  // First-ever visit: record version tag without tearing down caches while SW is warming up
+  if (previousVersion === null) {
+    try {
+      window.localStorage.setItem(BOOTED_VERSION_STORAGE_KEY, currentVersionTag);
+    } catch {
+      // Ignore localStorage quota/private-mode errors
+    }
+    return false;
+  }
+
   const needsUpgradeCleanup =
     previousVersion !== currentVersionTag ||
-    (previousVersion !== null && isRemoteVersionNewer(previousVersion, STALE_SW_CLEANUP_CUTOFF));
+    isRemoteVersionNewer(previousVersion, STALE_SW_CLEANUP_CUTOFF);
 
   if (!needsUpgradeCleanup) {
     return false;

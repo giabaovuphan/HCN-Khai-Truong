@@ -1,7 +1,7 @@
 # Quy chuẩn Tự động Đánh giá & Cập nhật Phiên bản — HCN Staff
 
 ## 1. Chuẩn đánh số & Nguồn dữ liệu duy nhất
-- Ứng dụng sử dụng **Semantic Versioning (`MAJOR.MINOR.PATCH`)**, mốc chuẩn hiện tại là **`3.12.2`** (`v3.12.2 Beta`).
+- Ứng dụng sử dụng **Semantic Versioning (`MAJOR.MINOR.PATCH`)**, mốc chuẩn hiện tại là **`3.22.1`** (`v3.22.1 Beta`).
 - **Nguồn dữ liệu duy nhất (Single Source of Truth)**: trường `"version"` trong `package.json`.
 - Khi đóng gói/chạy phát triển (`vite.config.ts`), giá trị này tự động truyền qua `__APP_VERSION__` để hiển thị bên dưới tiêu đề **HCN Staff** và cập nhật gói PWA/Service Worker.
 
@@ -79,3 +79,20 @@ Trước khi hoàn tất bất kỳ đợt cập nhật mã nguồn nào cho ứ
 - **`v3.12.0`** (2026-12-09): [minor] Giao diện Web HRM 2 cột, nhóm Khai Trương đầu Tác vụ, Bảng tính lương dự kiến phân tầng 4 cấp và làm mới Hướng dẫn
 - **`v3.12.1`** (2026-12-09): [patch] Thêm bộ chuyển đổi 6 vai trò kiểm thử cho Admin kèm banner cảnh báo và nút Quay về Admin
 - **`v3.12.2`** (2026-12-10): Bảo trì & tinh chỉnh: cập nhật src/App.tsx, src/components/AccountProfileView.tsx, src/components/AdminUsersView.tsx, src/components/ConfigWorkspaceView.tsx (+6 tệp).
+- **`v3.13.0`** (2026-12-10): [minor] Bổ sung bộ lọc ca trực trực quan (Sáng, Chiều, Tối, tự gồm Cả ngày) trên thanh công cụ Gantt, đồng bộ cho Danh sách sự kiện và xuất báo cáo; tách thẻ Tổng quan Khai Trương độc lập trên Trang chủ.
+- **`v3.13.1`** (2026-12-10): [patch] Chuyển trạng thái tức thì và khóa nút Xác nhận tham gia sau khi nhấn, đồng thời chặn gửi trùng thông báo ở cả giao diện lẫn tầng xử lý dữ liệu.
+- **`v3.14.0`** (2026-12-10): [minor] Bổ sung bộ lọc trạng thái xác nhận đa chọn và nút riêng Cả ngày kèm chấm màu phân biệt trên Gantt; tích hợp xuất báo cáo PDF lịch trình khai trương và bảng chấm công trên Trang chủ Quản lý, Bảng chấm công và Biểu đồ Gantt.
+- **`v3.14.1`** (2026-12-11): [patch] Chỉ hiển thị nút Tạo lịch khai trương trên thanh tiêu đề ở Lịch khai trương và Bản đồ (ẩn khỏi tab Thông báo), chuyển nút Tùy chỉnh trên Trang chủ thành dạng biểu tượng nằm ngang hàng bộ lọc, chỉ giữ hiển thị số phiên bản ở đầu Trang chủ và chân trang thử nghiệm, và tự động chạy đồng bộ phiên bản ngay trong quy trình build Vite.
+- **`v3.14.2`** (2026-12-11): Khắc phục 14 điểm từ kiểm thử toàn diện: siết phạm vi điểm bán chặn mặc định, khóa cùng tên miền thông báo đẩy, chuẩn hóa lương tháng/ngày và giờ chấm công lỗi, sửa phân ca qua đêm, chống mồ côi tiêu đề & đánh số trang PDF, lưu đệm phông tiếng Việt ngoại tuyến, thêm bộ lọc đầu trang Excel, chuẩn hóa múi giờ Việt Nam cho tên tệp/nhật ký, tối ưu dọn bộ nhớ đệm PWA và loại bỏ 5 ảnh đính kèm cũ
+- **`v3.15.0`** (2026-12-11): Cải thiện toàn diện đợt 2 cho quy mô chuỗi mở rộng: khung chắn lỗi toàn app và từng tab tải lười (tự khôi phục khi lệch phiên bản), giao dịch nguyên tử chống duyệt đè đơn tạm ứng và bổ sung công, hiển thị cảnh báo ca lỗi giờ ở Lương của tôi và loại khỏi tổng Hoàn tất PDF, thêm nút Xuất Excel & PDF Bảng lương tháng, cửa sổ đồng bộ mặc định 90 ngày kèm tự mở rộng/tải lịch sử cũ, bộ nhớ đệm đĩa bền vững đa tab, tối ưu SQLite (chỉ mục push, WAL/busy_timeout, dọn nhắc cũ >120 ngày, cache phông /fonts), nén phản hồi HTTP, thu gọn favicon từ 509KB xuống 15KB, chống chạy lặp auto-version, theme-color sáng/tối và gỡ gói thư viện thừa
+- **`v3.15.1`** (2026-12-12): Bảo trì & tinh chỉnh: bổ sung src/shared/taskVisuals.ts; cập nhật index.html, src/App.tsx, src/components/ConfigWorkspaceView.tsx, src/components/ErrorBoundary.tsx (+8 tệp).
+- **`v3.15.2`** (2026-12-12): Bảo trì & tinh chỉnh: cập nhật src/utils/takeawayUtils.ts.
+- **`v3.16.0`** (2026-12-12): Triển khai Đợt 2: Đổi/Nhường ca có xác nhận đồng nghiệp & quản lý duyệt nguyên tử, cùng Checklist mở quầy/đóng ca chuẩn hóa (mẫu chung & sửa theo quầy, tự động tạo phiếu sự cố và thông báo quản lý).
+- **`v3.17.0`** (2026-12-13): Triển khai Đợt 3: Chốt kỳ lương tháng theo đơn vị (Admin/Chủ đầu tư/Quản lý chuỗi), khóa dữ liệu tháng đã chốt trên Rules & giao diện, phát hành Phiếu lương chính thức xuất PDF và luồng nhân viên xác nhận/báo sai sót.
+- **`v3.18.0`** (2026-12-14): Đồng bộ toàn diện 23 tác vụ, badge phạm vi, 17 luồng thông báo, hàng chờ duyệt trực tiếp, Cẩm nang 6 vai trò và Tour v4 (Đợt 1–3).
+- **`v3.19.0`** (2026-12-14): Nâng cấp toàn diện v3.19.0: Bổ sung Lịch tổng hợp đa phân hệ (Khai Trương · Quầy · OFF), Màn hình Giám sát Checklist Quầy theo ngày/sự cố, Duyệt hàng loạt theo ô chọn kèm lọc nhanh Cửa hàng cho Bổ sung công/Ứng lương/Đổi ca và đồng bộ 25 tác vụ, Cẩm nang 6 vai trò, Tour v5.
+- **`v3.20.0`** (2026-12-15): Phát hành tính năng mới: bổ sung public/assets/aistudio/Screenshot_20261214_170436_iPOS_HRM_865756b5.jpg, src/components/ChatComposeModal.tsx, src/components/MessagesHubView.tsx (+1 tệp); cập nhật firebase-blueprint.json, firestore.rules, server.ts, src/App.tsx (+12 tệp).
+- **`v3.20.1`** (2026-12-15): Bảo trì & tinh chỉnh: cập nhật src/hooks/useRealtimeSync.ts.
+- **`v3.21.0`** (2026-12-15): Phát triển Trung tâm Tin nhắn nội bộ (Chat 1-1, Nhóm, Thông báo Hệ thống & Chi nhánh/Quán)
+- **`v3.22.0`** (2026-12-15): Phát hành tính năng mới: bổ sung public/assets/aistudio/image_35952340.png, public/assets/aistudio/image_cac10831.png, public/assets/aistudio/image_ec8faac9.png (+1 tệp); cập nhật firebase-blueprint.json, firestore.rules, src/App.tsx, src/components/AccountProfileView.tsx (+12 tệp).
+- **`v3.22.1`** (2026-12-16): Bảo trì & tinh chỉnh: cập nhật firestore.rules.

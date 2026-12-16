@@ -9,7 +9,7 @@ import './index.css';
 void reconcileBootVersionAndCleanStaleCaches(APP_VERSION_TAG);
 
 createRoot(document.getElementById('root')!).render(
-  <ErrorBoundary>
+  <ErrorBoundary scope="app">
     <App />
     <AppUpdateToast />
   </ErrorBoundary>

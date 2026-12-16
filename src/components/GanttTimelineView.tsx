@@ -68,15 +68,46 @@ import { UpcomingRemindersModal } from './UpcomingRemindersModal';
 
 const EMPTY_ASSIGNMENTS: Assignment[] = [];
 
-type FilterableShiftSession = 'morning' | 'afternoon' | 'evening';
-
 const SHIFT_FILTER_OPTIONS: ReadonlyArray<{
-  id: FilterableShiftSession;
+  id: WorkSession;
   label: string;
+  dotClass: string;
+  activeDotClass: string;
 }> = [
-  { id: 'morning', label: 'Sáng' },
-  { id: 'afternoon', label: 'Chiều' },
-  { id: 'evening', label: 'Tối' },
+  { id: 'morning', label: 'Sáng', dotClass: 'bg-amber-400', activeDotClass: 'bg-amber-200' },
+  { id: 'afternoon', label: 'Chiều', dotClass: 'bg-orange-500', activeDotClass: 'bg-orange-200' },
+  { id: 'evening', label: 'Tối', dotClass: 'bg-indigo-500', activeDotClass: 'bg-indigo-200' },
+  { id: 'full_day', label: 'Cả ngày', dotClass: 'bg-emerald-500', activeDotClass: 'bg-emerald-200' },
+];
+
+const STATUS_FILTER_OPTIONS: ReadonlyArray<{
+  id: ConfirmationStatus;
+  label: string;
+  dotClass: string;
+  activeDesktopClass: string;
+  activeMobileClass: string;
+}> = [
+  {
+    id: 'confirmed',
+    label: 'Đã xác nhận',
+    dotClass: 'bg-emerald-500',
+    activeDesktopClass: 'bg-emerald-600 text-white shadow-xs',
+    activeMobileClass: 'bg-emerald-600 border-emerald-600 text-white',
+  },
+  {
+    id: 'pending',
+    label: 'Chờ xác nhận',
+    dotClass: 'bg-amber-500',
+    activeDesktopClass: 'bg-amber-500 text-white shadow-xs',
+    activeMobileClass: 'bg-amber-500 border-amber-500 text-white',
+  },
+  {
+    id: 'busy',
+    label: 'Báo bận',
+    dotClass: 'bg-red-500',
+    activeDesktopClass: 'bg-red-600 text-white shadow-xs',
+    activeMobileClass: 'bg-red-600 border-red-600 text-white',
+  },
 ];
 
 interface GanttTimelineViewProps {
@@ -145,14 +176,21 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
   const [anchorDate, setAnchorDate] = useState<string>(() => formatYMD(new Date()));
   const [scaleMode, setScaleMode] = useState<'week' | 'month'>('week');
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedSessions, setSelectedSessions] = useState<FilterableShiftSession[]>([]);
+  const [selectedSessions, setSelectedSessions] = useState<WorkSession[]>([]);
+  const [selectedStatuses, setSelectedStatuses] = useState<ConfirmationStatus[]>([]);
   const [showCancelled, setShowCancelled] = useState(false);
   const [onlyMySchedule, setOnlyMySchedule] = useState(false);
   const [isUnscheduledExpanded, setIsUnscheduledExpanded] = useState(false);
 
-  function toggleSessionFilter(session: FilterableShiftSession) {
+  function toggleSessionFilter(session: WorkSession) {
     setSelectedSessions((prev) =>
       prev.includes(session) ? prev.filter((s) => s !== session) : [...prev, session]
+    );
+  }
+
+  function toggleStatusFilter(status: ConfirmationStatus) {
+    setSelectedStatuses((prev) =>
+      prev.includes(status) ? prev.filter((s) => s !== status) : [...prev, status]
     );
   }
   const [viewMode, setViewMode] = useState<'gantt' | 'events'>('gantt');
@@ -413,6 +451,7 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
         searchQuery,
         currentUserId: currentUser.id,
         selectedSessions,
+        selectedStatuses,
       }),
     [
       openings,
@@ -424,6 +463,7 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
       searchQuery,
       currentUser.id,
       selectedSessions,
+      selectedStatuses,
     ]
   );
 
@@ -603,7 +643,30 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
   }, [visibleDates, scaleMode]);
 
   const activeFilterCount =
-    (onlyMySchedule ? 1 : 0) + (showCancelled ? 1 : 0) + selectedSessions.length;
+    (onlyMySchedule ? 1 : 0) +
+    (showCancelled ? 1 : 0) +
+    selectedSessions.length +
+    selectedStatuses.length;
+
+  const activeExportFilterSummary = useMemo(() => {
+    const parts: string[] = [];
+    if (selectedStatuses.length > 0) {
+      parts.push(`Trạng thái: ${selectedStatuses.map((s) => confirmationLabel(s)).join(', ')}`);
+    }
+    if (selectedSessions.length > 0) {
+      parts.push(`Ca trực: ${selectedSessions.map((s) => sessionLabel(s)).join(', ')}`);
+    }
+    if (onlyMySchedule) {
+      parts.push('Chỉ lịch của tôi');
+    }
+    if (showCancelled) {
+      parts.push('Bao gồm lịch đã hủy');
+    }
+    if (searchQuery.trim()) {
+      parts.push(`Từ khóa: "${searchQuery.trim()}"`);
+    }
+    return parts.join(' | ');
+  }, [selectedStatuses, selectedSessions, onlyMySchedule, showCancelled, searchQuery]);
 
   const canCreateOpenings = canScheduleOpenings ?? canManageSchedule;
 
@@ -747,6 +810,7 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
         users: exportUsers,
         conflicts: scopedConflicts,
         dateWindowLabel,
+        filterSummary: activeExportFilterSummary || undefined,
       });
     } catch {
       setExportError('Không thể tải mô-đun xuất PDF. Vui lòng kiểm tra kết nối mạng và thử lại.');
@@ -1191,8 +1255,54 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
             <div className="hidden sm:flex flex-wrap items-center gap-2 ml-auto">
               <div
                 role="group"
+                aria-label="Lọc theo trạng thái xác nhận"
+                title="Chọn một hoặc nhiều trạng thái xác nhận"
+                className="inline-flex items-center p-0.5 bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg gap-0.5"
+              >
+                <span className="px-2 text-[11px] font-medium text-zinc-500 dark:text-zinc-400 inline-flex items-center gap-1 select-none whitespace-nowrap">
+                  <CheckCircle2 className="w-3 h-3" />
+                  <span>Trạng thái:</span>
+                </span>
+                {STATUS_FILTER_OPTIONS.map((opt) => {
+                  const isActive = selectedStatuses.includes(opt.id);
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => toggleStatusFilter(opt.id)}
+                      className={`h-7 px-2.5 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                        isActive
+                          ? opt.activeDesktopClass
+                          : 'text-zinc-600 dark:text-zinc-300 hover:bg-white/80 dark:hover:bg-zinc-700/70 hover:text-zinc-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          isActive ? 'bg-white/95' : opt.dotClass
+                        }`}
+                      />
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+                {selectedStatuses.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedStatuses([])}
+                    title="Bỏ lọc trạng thái xác nhận (hiện tất cả)"
+                    className="h-7 px-2 text-[11px] font-semibold text-orange-700 dark:text-orange-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Tất cả
+                  </button>
+                )}
+              </div>
+
+              <div
+                role="group"
                 aria-label="Lọc theo ca trực"
-                title="Chọn một hoặc nhiều ca trực (tự động bao gồm ca Cả ngày)"
+                title="Chọn một hoặc nhiều ca trực (Sáng/Chiều/Tối tự gồm ca Cả ngày; chọn riêng Cả ngày để lọc chỉ ca Cả ngày)"
                 className="inline-flex items-center p-0.5 bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg gap-0.5"
               >
                 <span className="px-2 text-[11px] font-medium text-zinc-500 dark:text-zinc-400 inline-flex items-center gap-1 select-none whitespace-nowrap">
@@ -1207,13 +1317,19 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
                       type="button"
                       aria-pressed={isActive}
                       onClick={() => toggleSessionFilter(opt.id)}
-                      className={`h-7 px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      className={`h-7 px-2.5 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                         isActive
                           ? 'bg-orange-600 text-white shadow-xs'
                           : 'text-zinc-600 dark:text-zinc-300 hover:bg-white/80 dark:hover:bg-zinc-700/70 hover:text-zinc-900 dark:hover:text-white'
                       }`}
                     >
-                      {opt.label}
+                      <span
+                        aria-hidden="true"
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          isActive ? opt.activeDotClass : opt.dotClass
+                        }`}
+                      />
+                      <span>{opt.label}</span>
                     </button>
                   );
                 })}
@@ -1256,7 +1372,51 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
           </div>
 
           {mobileFiltersOpen && (
-            <div className="sm:hidden pt-1.5 space-y-1.5">
+            <div className="sm:hidden pt-1.5 space-y-2">
+              <div
+                role="group"
+                aria-label="Lọc theo trạng thái xác nhận trên di động"
+                className="flex flex-wrap items-center gap-1"
+              >
+                <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mr-0.5 inline-flex items-center gap-1">
+                  <CheckCircle2 className="w-3 h-3" />
+                  <span>Trạng thái:</span>
+                </span>
+                {STATUS_FILTER_OPTIONS.map((opt) => {
+                  const isActive = selectedStatuses.includes(opt.id);
+                  return (
+                    <button
+                      key={`mob_st_${opt.id}`}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => toggleStatusFilter(opt.id)}
+                      className={`h-8 px-2.5 text-xs font-medium rounded-lg border transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                        isActive
+                          ? opt.activeMobileClass
+                          : 'bg-white dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200'
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          isActive ? 'bg-white/95' : opt.dotClass
+                        }`}
+                      />
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+                {selectedStatuses.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedStatuses([])}
+                    className="h-8 px-2 text-xs font-semibold text-orange-700 dark:text-orange-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Tất cả
+                  </button>
+                )}
+              </div>
+
               <div
                 role="group"
                 aria-label="Lọc theo ca trực trên di động"
@@ -1274,13 +1434,19 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
                       type="button"
                       aria-pressed={isActive}
                       onClick={() => toggleSessionFilter(opt.id)}
-                      className={`h-8 px-2.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      className={`h-8 px-2.5 text-xs font-medium rounded-lg border transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                         isActive
                           ? 'bg-orange-600 border-orange-600 text-white'
                           : 'bg-white dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200'
                       }`}
                     >
-                      {opt.label}
+                      <span
+                        aria-hidden="true"
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          isActive ? opt.activeDotClass : opt.dotClass
+                        }`}
+                      />
+                      <span>{opt.label}</span>
                     </button>
                   );
                 })}
@@ -1475,8 +1641,20 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
 
               {/* Virtualized Personnel Rows */}
               {personnelRows.length === 0 ? (
-                <div className="p-10 text-center text-sm text-zinc-500 dark:text-zinc-400">
-                  Không tìm thấy nhân sự phù hợp với bộ lọc hiện tại.
+                <div className="p-10 text-center space-y-2.5 text-sm text-zinc-500 dark:text-zinc-400">
+                  <div>Không tìm thấy nhân sự phù hợp với bộ lọc hiện tại.</div>
+                  {(selectedSessions.length > 0 || selectedStatuses.length > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedSessions([]);
+                        setSelectedStatuses([]);
+                      }}
+                      className="h-9 px-3.5 bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <span>Xóa bộ lọc trạng thái & ca trực</span>
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div>
@@ -1781,26 +1959,29 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
             <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-10 text-center">
               <CalendarIcon className="w-8 h-8 text-zinc-300 dark:text-zinc-600 mx-auto mb-3" />
               <div className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-                {selectedSessions.length > 0
-                  ? 'Không có sự kiện khớp bộ lọc ca trực'
+                {selectedSessions.length > 0 || selectedStatuses.length > 0
+                  ? 'Không có sự kiện khớp bộ lọc hiện tại'
                   : 'Chưa có lịch khai trương nào'}
               </div>
               <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">
-                {selectedSessions.length > 0
-                  ? 'Thử chọn thêm ca trực khác hoặc bỏ lọc ca để xem toàn bộ danh sách.'
+                {selectedSessions.length > 0 || selectedStatuses.length > 0
+                  ? 'Thử chọn thêm trạng thái xác nhận / ca trực khác hoặc bỏ lọc để xem toàn bộ danh sách.'
                   : canCreateOpenings
                   ? 'Bắt đầu bằng cách tạo yêu cầu khai trương và phân công nhân sự.'
                   : canManageSchedule
                   ? 'Chưa có lịch khai trương nào trên hệ thống.'
                   : 'Khi Quản lý xếp lịch cho bạn, thông tin sẽ tự động đồng bộ tại đây.'}
               </p>
-              {selectedSessions.length > 0 ? (
+              {selectedSessions.length > 0 || selectedStatuses.length > 0 ? (
                 <button
                   type="button"
-                  onClick={() => setSelectedSessions([])}
+                  onClick={() => {
+                    setSelectedSessions([]);
+                    setSelectedStatuses([]);
+                  }}
                   className="mt-4 h-10 px-4 bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  <span>Hiện tất cả ca trực</span>
+                  <span>Xóa bộ lọc hiện tại</span>
                 </button>
               ) : (
                 canCreateOpenings && (

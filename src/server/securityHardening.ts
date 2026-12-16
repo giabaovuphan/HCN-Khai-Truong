@@ -424,13 +424,26 @@ const STAFF_SELF_SERVICE_ACTIONS = new Set<AuditLogActionType>([
   'dayoff_save',
   'dayoff_update',
   'dayoff_delete',
+  'kiosk_shift_swap_request',
+  'kiosk_shift_swap_respond',
+  'kiosk_shift_swap_cancel',
+  'kiosk_checklist_submit',
   'kiosk_checkin',
   'kiosk_checkout',
   'attendance_adjust_request',
   'attendance_adjust_cancel',
   'salary_advance_request',
   'salary_advance_cancel',
+  'official_payslip_ack',
   'feedback_create',
+  'chat_message_pin',
+  'chat_message_delete',
+]);
+
+const CHAT_MANAGER_ACTIONS = new Set<AuditLogActionType>([
+  'chat_group_create',
+  'chat_group_update',
+  'chat_broadcast_create',
 ]);
 
 const OPENING_MANAGER_ACTIONS = new Set<AuditLogActionType>([
@@ -448,9 +461,14 @@ const TAKEAWAY_MANAGER_ACTIONS = new Set<AuditLogActionType>([
   'kiosk_toggle',
   'kiosk_shift_create',
   'kiosk_shift_delete',
+  'kiosk_shift_swap_review',
+  'kiosk_checklist_template_save',
   'attendance_adjust_review',
   'salary_advance_review',
   'salary_advance_disburse',
+  'payroll_period_close',
+  'payroll_period_reopen',
+  'official_payslip_resolve',
   'feedback_update',
 ]);
 
@@ -560,6 +578,13 @@ export function canActorRecordAuditAction(
   }
   if (caller.role === 'admin' || caller.role === 'owner') return true;
   if (STAFF_SELF_SERVICE_ACTIONS.has(actionType)) return true;
+  if (CHAT_MANAGER_ACTIONS.has(actionType)) {
+    return (
+      caller.role === 'chain_manager' ||
+      caller.role === 'store_manager' ||
+      caller.role === 'shop_manager'
+    );
+  }
   if (OPENING_MANAGER_ACTIONS.has(actionType)) {
     return caller.canScheduleOpenings || caller.role === 'chain_manager';
   }
@@ -608,6 +633,16 @@ export function canActorWriteScopedAuditTarget(input: {
     caller.role === 'chain_manager' && callerStores.length === 0 && callerKiosks.length === 0;
   if (isUnscopedChainMgr) {
     return true;
+  }
+
+  if (CHAT_MANAGER_ACTIONS.has(actionType)) {
+    if (kioskId) return callerKiosks.includes(kioskId) || (Boolean(storeId) && callerStores.includes(storeId!));
+    if (storeId) return callerStores.includes(storeId);
+    return (
+      caller.role === 'chain_manager' ||
+      caller.role === 'store_manager' ||
+      caller.role === 'shop_manager'
+    );
   }
 
   if (TAKEAWAY_MANAGER_ACTIONS.has(actionType)) {

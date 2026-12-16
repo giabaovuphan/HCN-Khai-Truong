@@ -8,6 +8,7 @@ import type {
   KioskFeedbackPriority,
   KioskFeedbackStatus,
   KioskShift,
+  KioskShiftSwapRequest,
   OpeningEvent,
   SalaryAdvanceStatus,
   StaffDayOff,
@@ -16,14 +17,25 @@ import type {
   TakeawayStore,
   UserProfile,
   UserRole,
+  WeeklyCloneSkippedItem,
+  WeeklyCloneSkippedReason,
 } from '../shared/types';
 import {
+  canUsersSwapInSameScope,
   hasGlobalTakeawayAccessRole,
   normalizeUserRole,
   resolveEffectiveUserStoreIds,
 } from '../lib/firestoreValidation';
 import { sortStoresList, sortTakeawayKiosksList } from '../lib/firestoreSyncMappers';
-import { getOpeningEffectiveDates, sessionsOverlap, sessionLabel } from './scheduleUtils';
+import {
+  addDays,
+  formatDisplayDate,
+  formatYMD,
+  getOpeningEffectiveDates,
+  isOpeningOverlapExemptRole,
+  sessionsOverlap,
+  sessionLabel,
+} from './scheduleUtils';
 
 export function calculateDistanceMeters(
   lat1: number,
@@ -230,16 +242,14 @@ export function filterScopedKiosks(
 ): TakeawayKiosk[] {
   const normalized = normalizeUserRole(role);
   if (hasGlobalTakeawayAccessRole(normalized)) return kiosks;
-  if (normalized === 'chain_manager' || normalized === 'store_manager') {
-    const allowedKiosks = new Set(assignedKioskIds || []);
-    const allowedStores = new Set(assignedStoreIds || []);
-    return kiosks.filter(
-      (k) =>
-        (Boolean(k.storeId) && allowedStores.has(String(k.storeId))) ||
-        allowedKiosks.has(k.id)
-    );
-  }
-  return kiosks;
+  const allowedKiosks = new Set((assignedKioskIds || []).filter(Boolean));
+  const allowedStores = new Set((assignedStoreIds || []).filter(Boolean));
+  if (allowedKiosks.size === 0 && allowedStores.size === 0) return [];
+  return kiosks.filter(
+    (k) =>
+      (Boolean(k.storeId) && allowedStores.has(String(k.storeId))) ||
+      allowedKiosks.has(k.id)
+  );
 }
 
 export function filterStaffForKioskShift(params: {
@@ -335,9 +345,18 @@ export function shiftTimeRangesOverlap(
   return a1 < b2 && b1 < a2;
 }
 
-function workSessionFromTimeRange(startTime: string, endTime: string): 'morning' | 'afternoon' | 'evening' | 'full_day' {
+export function workSessionFromTimeRange(
+  startTime: string,
+  endTime: string
+): 'morning' | 'afternoon' | 'evening' | 'full_day' {
   const s = parseTimeToMinutes(startTime);
-  const e = parseTimeToMinutes(endTime);
+  const rawEnd = parseTimeToMinutes(endTime);
+  const isOvernight = rawEnd <= s;
+  if (isOvernight) {
+    // Overnight shifts starting from 17:00 onward (e.g. 22:00–06:00) belong to evening on their start date
+    return s >= 17 * 60 ? 'evening' : 'full_day';
+  }
+  const e = rawEnd;
   if (e - s >= 420) return 'full_day';
   if (s < 12 * 60 && e > 14 * 60) return 'full_day';
   if (e <= 13 * 60) return 'morning';
@@ -392,21 +411,32 @@ export function collectKioskShiftConflicts(params: {
     }
   }
 
-  // 2. Active Grand Opening assignments
+  // 2. Active Grand Opening assignments (pre-indexed by openingId & honoring overlap-exempt roles)
+  const assignmentsByOpening = new Map<string, Assignment[]>();
+  for (const x of params.assignments) {
+    const bucket = assignmentsByOpening.get(x.openingId);
+    if (bucket) bucket.push(x);
+    else assignmentsByOpening.set(x.openingId, [x]);
+  }
+  const openingEffectiveDateSetCache = new Map<string, Set<string>>();
+
   for (const a of params.assignments) {
     if (a.confirmationStatus === 'busy') continue;
     if (!userSet.has(a.userId) || !dateSet.has(a.workDate)) continue;
+    const assignedUser = userMap.get(a.userId);
+    if (assignedUser && isOpeningOverlapExemptRole(assignedUser.role)) continue;
     const op = openingMap.get(a.openingId);
     if (!op || op.status !== 'active') continue;
-    const opDates = getOpeningEffectiveDates(
-      op,
-      params.assignments.filter((x) => x.openingId === op.id)
-    );
-    if (!opDates.includes(a.workDate)) continue;
+    let opDateSet = openingEffectiveDateSetCache.get(op.id);
+    if (!opDateSet) {
+      opDateSet = new Set(getOpeningEffectiveDates(op, assignmentsByOpening.get(op.id) || []));
+      openingEffectiveDateSetCache.set(op.id, opDateSet);
+    }
+    if (!opDateSet.has(a.workDate)) continue;
     if (sessionsOverlap(a.session, approxSession)) {
       warnings.push({
         userId: a.userId,
-        userName: userMap.get(a.userId)?.internalName || a.userId,
+        userName: assignedUser?.internalName || a.userId,
         workDate: a.workDate,
         kind: 'opening',
         detail: `Trùng lịch Khai Trương "${op.locationName}" (${sessionLabel(a.session)})`,
@@ -577,4 +607,1082 @@ export function salaryAdvanceStatusLabel(status: SalaryAdvanceStatus): string {
       return 'Chờ duyệt';
   }
 }
+
+export function isValidCompletedAttendance(
+  checkInAt: string | null | undefined,
+  checkOutAt: string | null | undefined
+): boolean {
+  if (!checkInAt || !checkOutAt) return false;
+  const startMs = new Date(checkInAt).getTime();
+  const endMs = new Date(checkOutAt).getTime();
+  return Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs;
+}
+
+export function computeAttendanceWorkedMinutes(
+  checkInAt: string | null | undefined,
+  checkOutAt: string | null | undefined
+): number {
+  if (!isValidCompletedAttendance(checkInAt, checkOutAt)) return 0;
+  const startMs = new Date(checkInAt!).getTime();
+  const endMs = new Date(checkOutAt!).getTime();
+  return Math.round((endMs - startMs) / 60000);
+}
+
+export function formatDurationMinutes(totalMinutes: number): string {
+  const safe = Math.max(0, Math.round(totalMinutes));
+  if (safe === 0) return '0 phút';
+  const hours = Math.floor(safe / 60);
+  const mins = safe % 60;
+  if (hours === 0) return `${mins} phút`;
+  if (mins === 0) return `${hours} giờ`;
+  return `${hours}g ${mins}p`;
+}
+
+export interface AttendancePdfStaffSummary {
+  userId: string;
+  staffCode: string;
+  staffName: string;
+  department: string;
+  totalShifts: number;
+  completedShifts: number;
+  totalWorkedMinutes: number;
+  lateCount: number;
+  earlyCheckoutCount: number;
+  gpsWarningCount: number;
+}
+
+export interface AttendancePdfReportSummary {
+  totalRecords: number;
+  uniqueStaffCount: number;
+  completedCount: number;
+  onTimeCount: number;
+  lateCount: number;
+  earlyCheckoutCount: number;
+  gpsWarningCount: number;
+  totalWorkedMinutes: number;
+  staffSummaries: AttendancePdfStaffSummary[];
+}
+
+export function summarizeAttendancesForPdfReport(
+  attendances: KioskAttendance[],
+  users: UserProfile[]
+): AttendancePdfReportSummary {
+  const userMap = new Map(users.map((u) => [u.id, u]));
+  const byUser = new Map<string, AttendancePdfStaffSummary>();
+
+  let completedCount = 0;
+  let onTimeCount = 0;
+  let lateCount = 0;
+  let earlyCheckoutCount = 0;
+  let gpsWarningCount = 0;
+  let totalWorkedMinutes = 0;
+
+  for (const att of attendances) {
+    const staff = userMap.get(att.userId);
+    const worked = computeAttendanceWorkedMinutes(att.checkInAt, att.checkOutAt);
+    const isCompleted = isValidCompletedAttendance(att.checkInAt, att.checkOutAt);
+    const isLate = att.checkInStatus === 'late';
+    const isEarlyOut = att.checkOutStatus === 'early_checkout';
+    const hasGpsWarn = Boolean(att.checkInGpsWarning || att.checkOutGpsWarning);
+
+    if (isCompleted) completedCount += 1;
+    if (att.checkInStatus === 'on_time' || att.checkInStatus === 'early') onTimeCount += 1;
+    if (isLate) lateCount += 1;
+    if (isEarlyOut) earlyCheckoutCount += 1;
+    if (hasGpsWarn) gpsWarningCount += 1;
+    totalWorkedMinutes += worked;
+
+    let entry = byUser.get(att.userId);
+    if (!entry) {
+      entry = {
+        userId: att.userId,
+        staffCode: staff?.staffCode || '',
+        staffName: staff?.internalName || att.userId,
+        department: staff?.department || '',
+        totalShifts: 0,
+        completedShifts: 0,
+        totalWorkedMinutes: 0,
+        lateCount: 0,
+        earlyCheckoutCount: 0,
+        gpsWarningCount: 0,
+      };
+      byUser.set(att.userId, entry);
+    }
+    entry.totalShifts += 1;
+    if (isCompleted) entry.completedShifts += 1;
+    entry.totalWorkedMinutes += worked;
+    if (isLate) entry.lateCount += 1;
+    if (isEarlyOut) entry.earlyCheckoutCount += 1;
+    if (hasGpsWarn) entry.gpsWarningCount += 1;
+  }
+
+  const staffSummaries = Array.from(byUser.values()).sort((a, b) =>
+    a.staffName.localeCompare(b.staffName, 'vi')
+  );
+
+  return {
+    totalRecords: attendances.length,
+    uniqueStaffCount: staffSummaries.length,
+    completedCount,
+    onTimeCount,
+    lateCount,
+    earlyCheckoutCount,
+    gpsWarningCount,
+    totalWorkedMinutes,
+    staffSummaries,
+  };
+}
+
+export interface PlannedClonedKioskShift {
+  sourceShiftId: string;
+  kioskId: string;
+  storeId: string;
+  kioskName: string;
+  userId: string;
+  assigneeUid: string;
+  userName: string;
+  workDate: string;
+  shiftTemplateId: string;
+  shiftName: string;
+  startTime: string;
+  endTime: string;
+  earlyCheckInMinutes: number;
+  lateGraceMinutes: number;
+  notes: string;
+}
+
+export interface WeeklyKioskShiftClonePlan {
+  sourceStartYMD: string;
+  targetStartYMD: string;
+  sourceDates: string[];
+  targetDates: string[];
+  sourceCount: number;
+  toCreate: PlannedClonedKioskShift[];
+  skippedCounts: Record<WeeklyCloneSkippedReason, number>;
+  skippedItems: WeeklyCloneSkippedItem[];
+}
+
+export type WeeklyCloneStaffLike = Pick<
+  UserProfile,
+  | 'id'
+  | 'internalName'
+  | 'role'
+  | 'storeId'
+  | 'department'
+  | 'isActive'
+  | 'linkedUid'
+  | 'assignedStoreIds'
+  | 'assignedKioskIds'
+>;
+
+export function planWeeklyKioskShiftClone<TStaff extends WeeklyCloneStaffLike>(params: {
+  sourceStartYMD: string;
+  targetStartYMD: string;
+  kioskIds: string[];
+  kiosks: TakeawayKiosk[];
+  shifts: KioskShift[];
+  users: TStaff[];
+  dayOffs: StaffDayOff[];
+  skipDayOffUsers: boolean;
+  copyNotes: boolean;
+  canManageShiftForTarget?: (args: { kiosk: TakeawayKiosk; staff: TStaff }) => boolean;
+}): WeeklyKioskShiftClonePlan {
+  const sourceDates = Array.from({ length: 7 }, (_, idx) => addDays(params.sourceStartYMD, idx));
+  const targetDates = Array.from({ length: 7 }, (_, idx) => addDays(params.targetStartYMD, idx));
+  const sourceToTargetDate = new Map<string, string>();
+  sourceDates.forEach((d, idx) => sourceToTargetDate.set(d, targetDates[idx]));
+
+  const skippedCounts: Record<WeeklyCloneSkippedReason, number> = {
+    day_off: 0,
+    duplicate_shift: 0,
+    inactive_user: 0,
+    no_permission: 0,
+    missing_template: 0,
+    inactive_kiosk: 0,
+  };
+  const skippedItems: WeeklyCloneSkippedItem[] = [];
+  const toCreate: PlannedClonedKioskShift[] = [];
+
+  const targetKioskSet = new Set(params.kioskIds.filter(Boolean));
+  const kioskMap = new Map(params.kiosks.map((k) => [k.id, k]));
+  const userMap = new Map(params.users.map((u) => [u.id, u]));
+
+  // Existing scheduled shifts index in target window (and overall) to prevent duplicate assignments
+  const existingKeys = new Set<string>();
+  for (const s of params.shifts) {
+    if (s.status !== 'scheduled') continue;
+    existingKeys.add(`${s.kioskId}__${s.workDate}__${s.userId}__${s.shiftTemplateId || s.shiftName}`);
+  }
+
+  const dayOffsByUserDate = new Map<string, StaffDayOff[]>();
+  for (const off of params.dayOffs) {
+    const key = `${off.userId}__${off.workDate}`;
+    const list = dayOffsByUserDate.get(key) || [];
+    list.push(off);
+    dayOffsByUserDate.set(key, list);
+  }
+
+  const sourceShifts = params.shifts
+    .filter(
+      (s) =>
+        s.status === 'scheduled' &&
+        targetKioskSet.has(s.kioskId) &&
+        sourceToTargetDate.has(s.workDate) &&
+        s.sourceType !== 'supplemental_request'
+    )
+    .sort((a, b) => {
+      const byDate = a.workDate.localeCompare(b.workDate);
+      if (byDate !== 0) return byDate;
+      const byKiosk = a.kioskId.localeCompare(b.kioskId);
+      if (byKiosk !== 0) return byKiosk;
+      return a.startTime.localeCompare(b.startTime);
+    });
+
+  const plannedKeys = new Set<string>();
+
+  for (const src of sourceShifts) {
+    const targetWorkDate = sourceToTargetDate.get(src.workDate);
+    if (!targetWorkDate) continue;
+
+    const kiosk = kioskMap.get(src.kioskId);
+    const staff = userMap.get(src.userId);
+    const userName = staff?.internalName || src.userId;
+    const kioskName = kiosk ? `${kiosk.code} · ${kiosk.name}` : src.kioskId;
+
+    const pushSkip = (reason: WeeklyCloneSkippedReason, detail: string) => {
+      skippedCounts[reason] += 1;
+      skippedItems.push({
+        userId: src.userId,
+        userName,
+        kioskId: src.kioskId,
+        kioskName,
+        sourceWorkDate: src.workDate,
+        targetWorkDate,
+        shiftName: src.shiftName,
+        reason,
+        detail,
+      });
+    };
+
+    if (!kiosk || !kiosk.isActive) {
+      pushSkip('inactive_kiosk', `Quầy "${kioskName}" đang tạm ngưng hoặc không còn tồn tại.`);
+      continue;
+    }
+
+    if (!staff || !staff.isActive) {
+      pushSkip('inactive_user', `Nhân sự "${userName}" đã ngưng hoạt động.`);
+      continue;
+    }
+
+    if (params.canManageShiftForTarget && !params.canManageShiftForTarget({ kiosk, staff })) {
+      pushSkip('no_permission', `Không thuộc phạm vi quản lý trực tiếp (${userName}).`);
+      continue;
+    }
+
+    const template =
+      kiosk.shiftTemplates.find((t) => t.id === src.shiftTemplateId) ||
+      kiosk.shiftTemplates.find(
+        (t) =>
+          t.name.trim().toLowerCase() === src.shiftName.trim().toLowerCase() &&
+          t.startTime === src.startTime &&
+          t.endTime === src.endTime
+      );
+    if (!template) {
+      pushSkip(
+        'missing_template',
+        `Khung ca "${src.shiftName}" (${src.startTime}–${src.endTime}) không còn trong cấu hình ${kioskName}.`
+      );
+      continue;
+    }
+
+    const dedupeKey = `${kiosk.id}__${targetWorkDate}__${staff.id}__${template.id}`;
+    if (existingKeys.has(dedupeKey) || plannedKeys.has(dedupeKey)) {
+      pushSkip(
+        'duplicate_shift',
+        `Đã có ${template.name} ngày ${formatDisplayDate(targetWorkDate)} tại ${kioskName}.`
+      );
+      continue;
+    }
+
+    if (params.skipDayOffUsers) {
+      const offs = dayOffsByUserDate.get(`${staff.id}__${targetWorkDate}`) || [];
+      const shiftSession = workSessionFromTimeRange(template.startTime, template.endTime);
+      const matchedOff = offs.find((off) => sessionsOverlap(off.session, shiftSession));
+      if (matchedOff) {
+        pushSkip(
+          'day_off',
+          `Đã báo lịch off ${sessionLabel(matchedOff.session)} ngày ${formatDisplayDate(targetWorkDate)}${
+            matchedOff.reason ? ` (${matchedOff.reason})` : ''
+          }.`
+        );
+        continue;
+      }
+    }
+
+    plannedKeys.add(dedupeKey);
+    toCreate.push({
+      sourceShiftId: src.id,
+      kioskId: kiosk.id,
+      storeId: kiosk.storeId || '',
+      kioskName,
+      userId: staff.id,
+      assigneeUid: staff.linkedUid || '',
+      userName,
+      workDate: targetWorkDate,
+      shiftTemplateId: template.id,
+      shiftName: template.name,
+      startTime: template.startTime,
+      endTime: template.endTime,
+      earlyCheckInMinutes: template.earlyCheckInMinutes,
+      lateGraceMinutes: template.lateGraceMinutes,
+      notes: params.copyNotes ? src.notes || '' : '',
+    });
+  }
+
+  return {
+    sourceStartYMD: params.sourceStartYMD,
+    targetStartYMD: params.targetStartYMD,
+    sourceDates,
+    targetDates,
+    sourceCount: sourceShifts.length,
+    toCreate,
+    skippedCounts,
+    skippedItems,
+  };
+}
+
+export function computeCheckInLateMinutes(
+  workDate: string,
+  expectedStartTime: string,
+  checkInAt: string | null | undefined,
+  lateGraceMinutes: number = 0
+): number {
+  if (!checkInAt || !workDate || !expectedStartTime) return 0;
+  const checkInMs = new Date(checkInAt).getTime();
+  if (!Number.isFinite(checkInMs)) return 0;
+  const expectedStartMs = timeMinutesOnDateMs(workDate, expectedStartTime);
+  if (!Number.isFinite(expectedStartMs)) return 0;
+  const diffMinutes = Math.round((checkInMs - expectedStartMs) / 60_000);
+  const grace = Math.max(0, Number.isFinite(lateGraceMinutes) ? lateGraceMinutes : 0);
+  return diffMinutes > grace ? diffMinutes : 0;
+}
+
+export type MonthlyPunctualityViolationKind =
+  | 'late'
+  | 'early_checkout'
+  | 'gps_warning'
+  | 'missing_checkout'
+  | 'missed_shift'
+  | 'time_anomaly';
+
+export interface MonthlyPunctualityViolationItem {
+  id: string;
+  kind: MonthlyPunctualityViolationKind;
+  workDate: string;
+  shiftId: string;
+  attendanceId?: string;
+  kioskId: string;
+  kioskLabel: string;
+  shiftName: string;
+  expectedStartTime: string;
+  expectedEndTime: string;
+  checkInAt: string | null;
+  checkOutAt: string | null;
+  lateMinutes: number;
+  detail: string;
+  shiftRef?: KioskShift;
+  attendanceRef?: KioskAttendance;
+}
+
+export interface MonthlyPunctualityStaffRow {
+  userId: string;
+  staffCode: string;
+  staffName: string;
+  department: string;
+  primaryStoreName: string;
+  scheduledFullMonthCount: number;
+  scheduledToDateCount: number;
+  checkedInCount: number;
+  completedCount: number;
+  onTimeCount: number;
+  lateCount: number;
+  totalLateMinutes: number;
+  earlyCheckoutCount: number;
+  gpsWarningCount: number;
+  missingCheckoutCount: number;
+  anomalyCount: number;
+  missedShiftCount: number;
+  workedMinutes: number;
+  punctualityRatePct: number | null;
+  totalIssuesCount: number;
+  violations: MonthlyPunctualityViolationItem[];
+}
+
+export interface MonthlyPunctualityKioskSummary {
+  kioskId: string;
+  kioskCode: string;
+  kioskName: string;
+  storeName: string;
+  scheduledToDateCount: number;
+  checkedInCount: number;
+  onTimeCount: number;
+  lateCount: number;
+  totalLateMinutes: number;
+  earlyCheckoutCount: number;
+  gpsWarningCount: number;
+  missingCheckoutCount: number;
+  missedShiftCount: number;
+  punctualityRatePct: number | null;
+}
+
+export interface MonthlyPunctualityReport {
+  monthYM: string;
+  staffCount: number;
+  totalScheduledFullMonth: number;
+  totalScheduledToDate: number;
+  totalCheckedIn: number;
+  totalCompleted: number;
+  totalOnTime: number;
+  totalLateCount: number;
+  totalLateMinutes: number;
+  totalEarlyCheckoutCount: number;
+  totalGpsWarningCount: number;
+  totalMissingCheckoutCount: number;
+  totalAnomalyCount: number;
+  totalMissedShiftCount: number;
+  totalWorkedMinutes: number;
+  overallPunctualityRatePct: number | null;
+  rows: MonthlyPunctualityStaffRow[];
+  kioskSummaries: MonthlyPunctualityKioskSummary[];
+}
+
+export function computeMonthlyPunctualityReport(params: {
+  monthYM: string;
+  shifts: KioskShift[];
+  attendances: KioskAttendance[];
+  users: UserProfile[];
+  kiosks: TakeawayKiosk[];
+  stores: TakeawayStore[];
+  storeIdFilter?: string;
+  kioskIdFilter?: string;
+  todayYMD?: string;
+  canIncludeRecord?: (args: {
+    userId: string;
+    kioskId: string;
+    storeId: string;
+    staff?: UserProfile;
+  }) => boolean;
+}): MonthlyPunctualityReport {
+  const monthPrefix = `${params.monthYM}-`;
+  const todayYMD = params.todayYMD || formatYMD(new Date());
+  const userMap = new Map(params.users.map((u) => [u.id, u]));
+  const kioskMap = new Map(params.kiosks.map((k) => [k.id, k]));
+  const storeMap = new Map(params.stores.map((s) => [s.id, s]));
+
+  const matchesUnitFilters = (kioskId: string): boolean => {
+    if (params.kioskIdFilter && params.kioskIdFilter !== 'all' && kioskId !== params.kioskIdFilter) {
+      return false;
+    }
+    const kiosk = kioskMap.get(kioskId);
+    const storeId = kiosk?.storeId || '';
+    if (params.storeIdFilter && params.storeIdFilter !== 'all') {
+      if (params.storeIdFilter === '__unassigned__') {
+        if (storeId && storeMap.has(storeId)) return false;
+      } else if (storeId !== params.storeIdFilter) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const monthAttendances = params.attendances.filter((att) =>
+    att.workDate.startsWith(monthPrefix)
+  );
+  const attendanceByShiftId = new Map<string, KioskAttendance>();
+  for (const att of monthAttendances) {
+    attendanceByShiftId.set(att.shiftId, att);
+  }
+
+  const monthScheduledShifts = params.shifts.filter(
+    (s) => s.status === 'scheduled' && s.workDate.startsWith(monthPrefix)
+  );
+  const shiftById = new Map(monthScheduledShifts.map((s) => [s.id, s]));
+
+  interface CombinedShiftRecord {
+    shift?: KioskShift;
+    attendance?: KioskAttendance;
+    userId: string;
+    kioskId: string;
+    workDate: string;
+    shiftId: string;
+    shiftName: string;
+    expectedStartTime: string;
+    expectedEndTime: string;
+    lateGraceMinutes: number;
+  }
+
+  const records: CombinedShiftRecord[] = [];
+  for (const s of monthScheduledShifts) {
+    if (!matchesUnitFilters(s.kioskId)) continue;
+    const kiosk = kioskMap.get(s.kioskId);
+    const storeId = kiosk?.storeId || '';
+    const staff = userMap.get(s.userId);
+    if (
+      params.canIncludeRecord &&
+      !params.canIncludeRecord({ userId: s.userId, kioskId: s.kioskId, storeId, staff })
+    ) {
+      continue;
+    }
+    records.push({
+      shift: s,
+      attendance: attendanceByShiftId.get(s.id),
+      userId: s.userId,
+      kioskId: s.kioskId,
+      workDate: s.workDate,
+      shiftId: s.id,
+      shiftName: s.shiftName,
+      expectedStartTime: s.startTime,
+      expectedEndTime: s.endTime,
+      lateGraceMinutes: s.lateGraceMinutes ?? 0,
+    });
+  }
+
+  // Include any orphan attendances whose shift is not in monthScheduledShifts
+  for (const att of monthAttendances) {
+    if (shiftById.has(att.shiftId)) continue;
+    if (!matchesUnitFilters(att.kioskId)) continue;
+    const kiosk = kioskMap.get(att.kioskId);
+    const storeId = kiosk?.storeId || '';
+    const staff = userMap.get(att.userId);
+    if (
+      params.canIncludeRecord &&
+      !params.canIncludeRecord({ userId: att.userId, kioskId: att.kioskId, storeId, staff })
+    ) {
+      continue;
+    }
+    records.push({
+      shift: undefined,
+      attendance: att,
+      userId: att.userId,
+      kioskId: att.kioskId,
+      workDate: att.workDate,
+      shiftId: att.shiftId,
+      shiftName: att.shiftName,
+      expectedStartTime: att.expectedStartTime,
+      expectedEndTime: att.expectedEndTime,
+      lateGraceMinutes: 0,
+    });
+  }
+
+  const byStaff = new Map<string, MonthlyPunctualityStaffRow>();
+  const byKiosk = new Map<string, MonthlyPunctualityKioskSummary>();
+
+  const ensureStaffRow = (userId: string): MonthlyPunctualityStaffRow => {
+    const existing = byStaff.get(userId);
+    if (existing) return existing;
+    const staff = userMap.get(userId);
+    const store = staff?.storeId ? storeMap.get(staff.storeId) : undefined;
+    const created: MonthlyPunctualityStaffRow = {
+      userId,
+      staffCode: staff?.staffCode || '',
+      staffName: staff?.internalName || userId,
+      department: staff?.department || '',
+      primaryStoreName: store ? `${store.code ? `${store.code} · ` : ''}${store.name}` : '—',
+      scheduledFullMonthCount: 0,
+      scheduledToDateCount: 0,
+      checkedInCount: 0,
+      completedCount: 0,
+      onTimeCount: 0,
+      lateCount: 0,
+      totalLateMinutes: 0,
+      earlyCheckoutCount: 0,
+      gpsWarningCount: 0,
+      missingCheckoutCount: 0,
+      anomalyCount: 0,
+      missedShiftCount: 0,
+      workedMinutes: 0,
+      punctualityRatePct: null,
+      totalIssuesCount: 0,
+      violations: [],
+    };
+    byStaff.set(userId, created);
+    return created;
+  };
+
+  const ensureKioskSummary = (kioskId: string): MonthlyPunctualityKioskSummary => {
+    const existing = byKiosk.get(kioskId);
+    if (existing) return existing;
+    const kiosk = kioskMap.get(kioskId);
+    const store = kiosk?.storeId ? storeMap.get(kiosk.storeId) : undefined;
+    const created: MonthlyPunctualityKioskSummary = {
+      kioskId,
+      kioskCode: kiosk?.code || kioskId,
+      kioskName: kiosk?.name || 'Quầy Takeaway',
+      storeName: store ? store.name : 'Chưa gắn cửa hàng',
+      scheduledToDateCount: 0,
+      checkedInCount: 0,
+      onTimeCount: 0,
+      lateCount: 0,
+      totalLateMinutes: 0,
+      earlyCheckoutCount: 0,
+      gpsWarningCount: 0,
+      missingCheckoutCount: 0,
+      missedShiftCount: 0,
+      punctualityRatePct: null,
+    };
+    byKiosk.set(kioskId, created);
+    return created;
+  };
+
+  for (const rec of records) {
+    const row = ensureStaffRow(rec.userId);
+    const kSum = ensureKioskSummary(rec.kioskId);
+    const kiosk = kioskMap.get(rec.kioskId);
+    const kioskLabel = kiosk ? `${kiosk.code} · ${kiosk.name}` : rec.kioskId;
+    const att = rec.attendance;
+    const isPastDate = rec.workDate < todayYMD;
+    const isToDate = rec.workDate <= todayYMD;
+
+    row.scheduledFullMonthCount += 1;
+    if (isToDate) {
+      row.scheduledToDateCount += 1;
+      kSum.scheduledToDateCount += 1;
+    }
+
+    const pushViolation = (
+      kind: MonthlyPunctualityViolationKind,
+      detail: string,
+      lateMinutes = 0
+    ) => {
+      row.violations.push({
+        id: `${kind}__${rec.shiftId}__${att?.id || 'noatt'}`,
+        kind,
+        workDate: rec.workDate,
+        shiftId: rec.shiftId,
+        attendanceId: att?.id,
+        kioskId: rec.kioskId,
+        kioskLabel,
+        shiftName: rec.shiftName,
+        expectedStartTime: rec.expectedStartTime,
+        expectedEndTime: rec.expectedEndTime,
+        checkInAt: att?.checkInAt || null,
+        checkOutAt: att?.checkOutAt || null,
+        lateMinutes,
+        detail,
+        shiftRef: rec.shift,
+        attendanceRef: att,
+      });
+    };
+
+    if (att?.checkInAt) {
+      row.checkedInCount += 1;
+      kSum.checkedInCount += 1;
+
+      const lateMins = computeCheckInLateMinutes(
+        rec.workDate,
+        rec.expectedStartTime,
+        att.checkInAt,
+        rec.lateGraceMinutes
+      );
+      const isLate = att.checkInStatus === 'late' || lateMins > 0;
+      if (isLate) {
+        const effectiveLateMins = lateMins > 0 ? lateMins : Math.max(1, computeCheckInLateMinutes(rec.workDate, rec.expectedStartTime, att.checkInAt, 0));
+        row.lateCount += 1;
+        row.totalLateMinutes += effectiveLateMins;
+        kSum.lateCount += 1;
+        kSum.totalLateMinutes += effectiveLateMins;
+        pushViolation(
+          'late',
+          effectiveLateMins > 0 ? `Đi muộn ${effectiveLateMins} phút` : 'Đi trễ giờ vào ca',
+          effectiveLateMins
+        );
+      } else {
+        row.onTimeCount += 1;
+        kSum.onTimeCount += 1;
+      }
+
+      if (att.checkOutAt) {
+        if (isValidCompletedAttendance(att.checkInAt, att.checkOutAt)) {
+          row.completedCount += 1;
+          row.workedMinutes += computeAttendanceWorkedMinutes(att.checkInAt, att.checkOutAt);
+          if (att.checkOutStatus === 'early_checkout') {
+            row.earlyCheckoutCount += 1;
+            kSum.earlyCheckoutCount += 1;
+            pushViolation('early_checkout', 'Ra ca sớm hơn giờ kết thúc');
+          }
+        } else {
+          row.anomalyCount += 1;
+          pushViolation('time_anomaly', 'Giờ check-out sớm hơn hoặc lỗi so với check-in');
+        }
+      } else if (isPastDate) {
+        row.missingCheckoutCount += 1;
+        kSum.missingCheckoutCount += 1;
+        pushViolation('missing_checkout', 'Thiếu dữ liệu check-out');
+      }
+
+      if (att.checkInGpsWarning || att.checkOutGpsWarning) {
+        row.gpsWarningCount += 1;
+        kSum.gpsWarningCount += 1;
+        const parts: string[] = [];
+        if (att.checkInGpsWarning) {
+          parts.push(
+            att.checkInDistanceMeters != null
+              ? `Vào ngoài bán kính (${Math.round(att.checkInDistanceMeters)}m)`
+              : 'Vào thiếu GPS'
+          );
+        }
+        if (att.checkOutGpsWarning) {
+          parts.push(
+            att.checkOutDistanceMeters != null
+              ? `Ra ngoài bán kính (${Math.round(att.checkOutDistanceMeters)}m)`
+              : 'Ra thiếu GPS'
+          );
+        }
+        pushViolation('gps_warning', parts.join(' · '));
+      }
+    } else if (isPastDate) {
+      row.missedShiftCount += 1;
+      kSum.missedShiftCount += 1;
+      pushViolation('missed_shift', 'Có lịch nhưng chưa ghi nhận check-in');
+    }
+  }
+
+  let totalScheduledFullMonth = 0;
+  let totalScheduledToDate = 0;
+  let totalCheckedIn = 0;
+  let totalCompleted = 0;
+  let totalOnTime = 0;
+  let totalLateCount = 0;
+  let totalLateMinutes = 0;
+  let totalEarlyCheckoutCount = 0;
+  let totalGpsWarningCount = 0;
+  let totalMissingCheckoutCount = 0;
+  let totalAnomalyCount = 0;
+  let totalMissedShiftCount = 0;
+  let totalWorkedMinutes = 0;
+
+  const rows = Array.from(byStaff.values())
+    .map((r) => {
+      r.punctualityRatePct =
+        r.checkedInCount > 0 ? Math.round((r.onTimeCount / r.checkedInCount) * 1000) / 10 : null;
+      r.totalIssuesCount =
+        r.lateCount +
+        r.earlyCheckoutCount +
+        r.gpsWarningCount +
+        r.missingCheckoutCount +
+        r.anomalyCount +
+        r.missedShiftCount;
+      r.violations.sort((a, b) => b.workDate.localeCompare(a.workDate));
+
+      totalScheduledFullMonth += r.scheduledFullMonthCount;
+      totalScheduledToDate += r.scheduledToDateCount;
+      totalCheckedIn += r.checkedInCount;
+      totalCompleted += r.completedCount;
+      totalOnTime += r.onTimeCount;
+      totalLateCount += r.lateCount;
+      totalLateMinutes += r.totalLateMinutes;
+      totalEarlyCheckoutCount += r.earlyCheckoutCount;
+      totalGpsWarningCount += r.gpsWarningCount;
+      totalMissingCheckoutCount += r.missingCheckoutCount;
+      totalAnomalyCount += r.anomalyCount;
+      totalMissedShiftCount += r.missedShiftCount;
+      totalWorkedMinutes += r.workedMinutes;
+      return r;
+    })
+    .sort((a, b) => {
+      if (b.totalIssuesCount !== a.totalIssuesCount) {
+        return b.totalIssuesCount - a.totalIssuesCount;
+      }
+      if (b.totalLateMinutes !== a.totalLateMinutes) {
+        return b.totalLateMinutes - a.totalLateMinutes;
+      }
+      return a.staffName.localeCompare(b.staffName, 'vi');
+    });
+
+  const kioskSummaries = Array.from(byKiosk.values())
+    .map((k) => ({
+      ...k,
+      punctualityRatePct:
+        k.checkedInCount > 0 ? Math.round((k.onTimeCount / k.checkedInCount) * 1000) / 10 : null,
+    }))
+    .sort((a, b) => a.kioskCode.localeCompare(b.kioskCode, 'vi'));
+
+  const overallPunctualityRatePct =
+    totalCheckedIn > 0 ? Math.round((totalOnTime / totalCheckedIn) * 1000) / 10 : null;
+
+  return {
+    monthYM: params.monthYM,
+    staffCount: rows.length,
+    totalScheduledFullMonth,
+    totalScheduledToDate,
+    totalCheckedIn,
+    totalCompleted,
+    totalOnTime,
+    totalLateCount,
+    totalLateMinutes,
+    totalEarlyCheckoutCount,
+    totalGpsWarningCount,
+    totalMissingCheckoutCount,
+    totalAnomalyCount,
+    totalMissedShiftCount,
+    totalWorkedMinutes,
+    overallPunctualityRatePct,
+    rows,
+    kioskSummaries,
+  };
+}
+
+export function computeKioskShiftEndMs(shift: Pick<KioskShift, 'workDate' | 'startTime' | 'endTime'>): number {
+  const startMs = timeMinutesOnDateMs(shift.workDate, shift.startTime);
+  let endMs = timeMinutesOnDateMs(shift.workDate, shift.endTime);
+  if (endMs <= startMs) {
+    endMs += 24 * 60 * 60 * 1000;
+  }
+  return endMs;
+}
+
+export function isKioskShiftEligibleForSwap(params: {
+  shift: KioskShift;
+  attendances: KioskAttendance[];
+  activeSwaps: KioskShiftSwapRequest[];
+  nowMs?: number;
+}): { eligible: boolean; reason?: string } {
+  const { shift } = params;
+  if (shift.status !== 'scheduled') {
+    return { eligible: false, reason: 'Ca làm đã bị hủy.' };
+  }
+  if (params.attendances.some((a) => a.shiftId === shift.id)) {
+    return { eligible: false, reason: 'Ca làm đã phát sinh chấm công.' };
+  }
+  const existingSwap = params.activeSwaps.find(
+    (sw) =>
+      (sw.status === 'pending_peer' || sw.status === 'pending_manager') &&
+      (sw.sourceShiftId === shift.id || sw.targetShiftId === shift.id)
+  );
+  if (existingSwap) {
+    return { eligible: false, reason: 'Ca này đang có phiếu đổi/nhường ca chờ xử lý.' };
+  }
+  const nowMs = params.nowMs ?? Date.now();
+  if (computeKioskShiftEndMs(shift) <= nowMs) {
+    return { eligible: false, reason: 'Ca làm đã kết thúc.' };
+  }
+  return { eligible: true };
+}
+
+export function checkUserAvailabilityForShift(params: {
+  userId: string;
+  targetShift: Pick<KioskShift, 'id' | 'kioskId' | 'workDate' | 'startTime' | 'endTime' | 'shiftName'>;
+  shifts: KioskShift[];
+  dayOffs: StaffDayOff[];
+  kiosks: TakeawayKiosk[];
+  ignoreShiftIds?: string[];
+}): { available: boolean; reason?: string } {
+  const ignoreSet = new Set(params.ignoreShiftIds || []);
+  const kioskMap = new Map(params.kiosks.map((k) => [k.id, k]));
+
+  for (const s of params.shifts) {
+    if (s.status !== 'scheduled') continue;
+    if (s.userId !== params.userId) continue;
+    if (ignoreSet.has(s.id)) continue;
+    if (s.workDate !== params.targetShift.workDate) continue;
+    if (shiftTimeRangesOverlap(s.startTime, s.endTime, params.targetShift.startTime, params.targetShift.endTime)) {
+      const kName = kioskMap.get(s.kioskId)?.name || s.kioskId;
+      return {
+        available: false,
+        reason: `Trùng ca "${s.shiftName}" (${s.startTime}–${s.endTime}) tại ${kName}`,
+      };
+    }
+  }
+
+  const approxSession = workSessionFromTimeRange(
+    params.targetShift.startTime,
+    params.targetShift.endTime
+  );
+  for (const off of params.dayOffs) {
+    if (off.userId !== params.userId) continue;
+    if (off.workDate !== params.targetShift.workDate) continue;
+    if (sessionsOverlap(off.session, approxSession)) {
+      return {
+        available: false,
+        reason: `Đã báo lịch off (${sessionLabel(off.session)}) ngày ${formatDisplayDate(off.workDate)}`,
+      };
+    }
+  }
+
+  return { available: true };
+}
+
+export interface EligibleShiftSwapPeer {
+  peer: UserProfile;
+  canGiveAway: boolean;
+  giveAwayBlockReason?: string;
+  twoWayShifts: KioskShift[];
+}
+
+export function findEligibleShiftSwapPeers(params: {
+  sourceShift: KioskShift;
+  requester: UserProfile;
+  users: UserProfile[];
+  kiosks: TakeawayKiosk[];
+  shifts: KioskShift[];
+  attendances: KioskAttendance[];
+  dayOffs: StaffDayOff[];
+  activeSwaps: KioskShiftSwapRequest[];
+  nowMs?: number;
+}): EligibleShiftSwapPeer[] {
+  const nowMs = params.nowMs ?? Date.now();
+  const kioskMap = new Map(params.kiosks.map((k) => [k.id, k]));
+  const sourceKiosk = kioskMap.get(params.sourceShift.kioskId);
+  const sourceStoreId = sourceKiosk?.storeId || '';
+  const attendanceShiftIds = new Set(params.attendances.map((a) => a.shiftId));
+  const lockedSwapShiftIds = new Set<string>();
+  for (const sw of params.activeSwaps) {
+    if (sw.status === 'pending_peer' || sw.status === 'pending_manager') {
+      lockedSwapShiftIds.add(sw.sourceShiftId);
+      if (sw.targetShiftId) lockedSwapShiftIds.add(sw.targetShiftId);
+    }
+  }
+
+  const candidates: EligibleShiftSwapPeer[] = [];
+  for (const peer of params.users) {
+    if (
+      !canUsersSwapInSameScope({
+        sourceKioskId: params.sourceShift.kioskId,
+        sourceStoreId,
+        requester: params.requester,
+        peer,
+        kiosks: params.kiosks,
+      })
+    ) {
+      continue;
+    }
+
+    const giveAwayCheck = checkUserAvailabilityForShift({
+      userId: peer.id,
+      targetShift: params.sourceShift,
+      shifts: params.shifts,
+      dayOffs: params.dayOffs,
+      kiosks: params.kiosks,
+    });
+
+    const peerFutureShifts = params.shifts
+      .filter((s) => {
+        if (s.status !== 'scheduled' || s.userId !== peer.id) return false;
+        if (s.id === params.sourceShift.id) return false;
+        if (attendanceShiftIds.has(s.id) || lockedSwapShiftIds.has(s.id)) return false;
+        if (computeKioskShiftEndMs(s) <= nowMs) return false;
+        const tKiosk = kioskMap.get(s.kioskId);
+        // If target shift is in another store, ensure requester also matches scope or same store
+        if (sourceStoreId && tKiosk?.storeId && tKiosk.storeId !== sourceStoreId) {
+          const reqStores = resolveEffectiveUserStoreIds({
+            assignedStoreIds: params.requester.assignedStoreIds,
+            storeId: params.requester.storeId,
+          });
+          if (!reqStores.includes(tKiosk.storeId)) return false;
+        }
+        // Peer can take sourceShift once s is swapped away
+        const peerTakesSource = checkUserAvailabilityForShift({
+          userId: peer.id,
+          targetShift: params.sourceShift,
+          shifts: params.shifts,
+          dayOffs: params.dayOffs,
+          kiosks: params.kiosks,
+          ignoreShiftIds: [s.id],
+        });
+        if (!peerTakesSource.available) return false;
+        // Requester can take s once sourceShift is swapped away
+        const requesterTakesTarget = checkUserAvailabilityForShift({
+          userId: params.requester.id,
+          targetShift: s,
+          shifts: params.shifts,
+          dayOffs: params.dayOffs,
+          kiosks: params.kiosks,
+          ignoreShiftIds: [params.sourceShift.id],
+        });
+        return requesterTakesTarget.available;
+      })
+      .sort((a, b) => a.workDate.localeCompare(b.workDate) || a.startTime.localeCompare(b.startTime));
+
+    candidates.push({
+      peer,
+      canGiveAway: giveAwayCheck.available,
+      ...(giveAwayCheck.reason ? { giveAwayBlockReason: giveAwayCheck.reason } : {}),
+      twoWayShifts: peerFutureShifts,
+    });
+  }
+
+  return candidates.sort((a, b) => {
+    const aScore = (a.canGiveAway ? 0 : 1) + (a.twoWayShifts.length > 0 ? 0 : 1);
+    const bScore = (b.canGiveAway ? 0 : 1) + (b.twoWayShifts.length > 0 ? 0 : 1);
+    if (aScore !== bScore) return aScore - bScore;
+    return a.peer.internalName.localeCompare(b.peer.internalName, 'vi');
+  });
+}
+
+export function evaluateSwapExecutionFeasibility(params: {
+  swap: Pick<
+    KioskShiftSwapRequest,
+    'swapMode' | 'sourceShiftId' | 'targetShiftId' | 'requesterUserId' | 'targetUserId'
+  >;
+  sourceShift?: KioskShift | null;
+  targetShift?: KioskShift | null;
+  shifts: KioskShift[];
+  attendances: KioskAttendance[];
+  dayOffs: StaffDayOff[];
+  kiosks: TakeawayKiosk[];
+}): { valid: boolean; reason?: string } {
+  const { swap, sourceShift, targetShift } = params;
+  if (!sourceShift || sourceShift.status !== 'scheduled') {
+    return { valid: false, reason: 'Ca gốc đã bị hủy hoặc không còn tồn tại.' };
+  }
+  if (sourceShift.userId !== swap.requesterUserId) {
+    return { valid: false, reason: 'Ca gốc đã thay đổi người phụ trách trước đó.' };
+  }
+  if (params.attendances.some((a) => a.shiftId === sourceShift.id)) {
+    return { valid: false, reason: 'Ca gốc đã phát sinh chấm công nên không thể hoán đổi.' };
+  }
+
+  if (swap.swapMode === 'two_way_swap') {
+    if (!swap.targetShiftId || !targetShift || targetShift.status !== 'scheduled') {
+      return { valid: false, reason: 'Ca đối ứng của đồng nghiệp đã bị hủy hoặc không còn tồn tại.' };
+    }
+    if (targetShift.userId !== swap.targetUserId) {
+      return { valid: false, reason: 'Ca đối ứng đã thay đổi người phụ trách trước đó.' };
+    }
+    if (params.attendances.some((a) => a.shiftId === targetShift.id)) {
+      return { valid: false, reason: 'Ca đối ứng đã phát sinh chấm công nên không thể hoán đổi.' };
+    }
+  }
+
+  const ignoreIds = [sourceShift.id, ...(targetShift ? [targetShift.id] : [])];
+  const peerCheck = checkUserAvailabilityForShift({
+    userId: swap.targetUserId,
+    targetShift: sourceShift,
+    shifts: params.shifts,
+    dayOffs: params.dayOffs,
+    kiosks: params.kiosks,
+    ignoreShiftIds: ignoreIds,
+  });
+  if (!peerCheck.available) {
+    return { valid: false, reason: `Người nhận ca bị trùng lịch: ${peerCheck.reason}` };
+  }
+
+  if (swap.swapMode === 'two_way_swap' && targetShift) {
+    const reqCheck = checkUserAvailabilityForShift({
+      userId: swap.requesterUserId,
+      targetShift,
+      shifts: params.shifts,
+      dayOffs: params.dayOffs,
+      kiosks: params.kiosks,
+      ignoreShiftIds: ignoreIds,
+    });
+    if (!reqCheck.available) {
+      return { valid: false, reason: `Người gửi đề nghị bị trùng lịch nhận ca đổi: ${reqCheck.reason}` };
+    }
+  }
+
+  return { valid: true };
+}
+
+
 

@@ -1,31 +1,20 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  BadgePercent,
-  Bell,
   BellRing,
-  Building2,
-  Calculator,
-  CalendarOff,
   CalendarRange,
   ChevronDown,
   ChevronRight,
   ClipboardCheck,
-  ClockAlert,
-  Database,
-  HelpCircle,
-  History,
   Home,
   LayoutGrid,
   LogOut,
-  Map as MapIcon,
-  MessageSquare,
+  MessagesSquare,
   Monitor,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
-  PlusCircle,
   RefreshCw,
   RotateCcw,
   Search,
@@ -35,11 +24,11 @@ import {
   Sun,
   User,
   UserCheck,
-  Users,
-  Wallet,
   X,
+  type LucideIcon,
 } from 'lucide-react';
 import type {
+  AppNotification,
   ConfirmationStatus,
   OpeningEvent,
   OpeningPayloadInput,
@@ -48,10 +37,36 @@ import type {
 } from './shared/types';
 import type { ConfigSectionId } from './components/ConfigWorkspaceView';
 import { APP_VERSION_DISPLAY_TAG } from './shared/appVersion';
+import { TASK_GROUP_VISUALS, TASK_VISUALS } from './shared/taskVisuals';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { useRealtimeSync } from './hooks/useRealtimeSync';
 import { usePushNotifications } from './hooks/usePushNotifications';
-import { collectUpcoming24hPendingReminders, computeConflicts, roleLabel } from './utils/scheduleUtils';
+import {
+  addDays,
+  collectUpcoming24hPendingReminders,
+  computeConflicts,
+  formatYMD,
+  roleLabel,
+} from './utils/scheduleUtils';
 import { filterScopedKiosks } from './utils/takeawayUtils';
+import {
+  buildChecklistComplianceRows,
+  summarizeChecklistCompliance,
+} from './utils/unifiedOpsUtils';
+import { summarizeMessagesHubCounts } from './utils/chatUtils';
+import {
+  countDisputedOfficialPayslips,
+  countPendingScopedFeedbacks,
+  countUnconfirmedOfficialPayslips,
+  resolveNotificationTakeawayRoute,
+  resolveSidebarPendingRoute,
+  type FeedbackViewTrigger,
+  type MySalaryTrigger,
+  type PayrollEstimateTrigger,
+  type SalaryAdvanceTrigger,
+  type TakeawayAttendanceTrigger,
+  type TakeawayAttendanceTriggerKind,
+} from './utils/taskNavigation';
 import {
   APP_MODULES,
   canAccessConfigTabRole,
@@ -59,7 +74,9 @@ import {
   canActorReviewSalaryAdvanceStep,
   canApproveSalaryAdvanceRole,
   canManagePayrollConfigRole,
+  canManagerReviewShiftSwap,
   getContextualHeaderTitle,
+  isSelfAttendanceRole,
   resolveAllowedWorkspaces,
   resolveDefaultWorkspace,
 } from './lib/firestoreValidation';
@@ -77,6 +94,7 @@ import { LoginView } from './components/LoginView';
 import { GanttTimelineView } from './components/GanttTimelineView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { UserAvatar } from './components/UserAvatar';
 import { FloatingBottomDock, type FloatingDockItemId } from './components/FloatingBottomDock';
 import {
   ConfigTabSkeleton,
@@ -89,8 +107,8 @@ import {
 const LocationMapView = lazy(() =>
   import('./components/LocationMapView').then((m) => ({ default: m.LocationMapView }))
 );
-const NotificationsView = lazy(() =>
-  import('./components/NotificationsView').then((m) => ({ default: m.NotificationsView }))
+const MessagesHubView = lazy(() =>
+  import('./components/MessagesHubView').then((m) => ({ default: m.MessagesHubView }))
 );
 const ConfigWorkspaceView = lazy(() =>
   import('./components/ConfigWorkspaceView').then((m) => ({ default: m.ConfigWorkspaceView }))
@@ -150,6 +168,12 @@ const EstimatedPayrollView = lazy(() =>
 const MySalaryView = lazy(() =>
   import('./components/MySalaryView').then((m) => ({ default: m.MySalaryView }))
 );
+const UnifiedScheduleView = lazy(() =>
+  import('./components/UnifiedScheduleView').then((m) => ({ default: m.UnifiedScheduleView }))
+);
+const ChecklistAuditView = lazy(() =>
+  import('./components/ChecklistAuditView').then((m) => ({ default: m.ChecklistAuditView }))
+);
 const UpcomingRemindersModal = lazy(() =>
   import('./components/UpcomingRemindersModal').then((m) => ({ default: m.UpcomingRemindersModal }))
 );
@@ -204,13 +228,26 @@ export default function App() {
     takeawayKiosks,
     kioskShifts,
     kioskAttendances,
+    openingAttendances,
     kioskFeedbacks,
+    kioskShiftSwaps,
+    kioskChecklistTemplates,
+    kioskChecklistSubmissions,
     staffCodeConfig,
     attendanceAdjustmentRequests,
     salaryAdvanceRequests,
     payrollStandardDays,
     staffPayrollRates,
     payrollEntries,
+    payrollPeriods,
+    officialPayslips,
+    chatUsers,
+    chatConversations,
+    chatMessages,
+    chatBroadcasts,
+    userChatStates,
+    activeChatConversationId,
+    setActiveChatConversationId,
     isBooting,
     wsConnected,
     toasts,
@@ -224,6 +261,7 @@ export default function App() {
     logout,
     fetchSnapshot,
     updateSelfDefaultWorkspace,
+    updateSelfProfile,
     createOpening,
     updateOpening,
     updateOpeningPic,
@@ -255,9 +293,17 @@ export default function App() {
     updateKiosk,
     toggleKioskActive,
     createKioskShifts,
+    cloneWeeklyKioskShifts,
     deleteKioskShift,
     checkInKioskShift,
     checkOutKioskShift,
+    checkInOpeningAssignment,
+    checkOutOpeningAssignment,
+    createKioskShiftSwap,
+    respondKioskShiftSwap,
+    cancelKioskShiftSwap,
+    reviewKioskShiftSwap,
+    saveKioskChecklistTemplate,
     createManualKioskAttendance,
     updateManualKioskAttendance,
     deleteManualKioskAttendance,
@@ -272,10 +318,31 @@ export default function App() {
     saveStaffPayrollRate,
     savePayrollEntry,
     deletePayrollEntry,
+    closePayrollPeriod,
+    reopenPayrollPeriod,
+    acknowledgeOfficialPayslip,
+    resolveOfficialPayslipDispute,
+    openOrCreateDirectConversation,
+    createGroupConversation,
+    updateGroupConversation,
+    sendChatMessage,
+    togglePinChatMessage,
+    recallChatMessage,
+    createChatBroadcast,
+    togglePinChatBroadcast,
+    markConversationRead,
+    toggleMuteConversation,
+    markBroadcastsRead,
+    acknowledgeBroadcast,
+    toggleMuteBroadcastInbox,
     createKioskFeedback,
     updateKioskFeedbackStatus,
     exportBackupJson,
     importBackupJson,
+    isFullHistoryLoaded,
+    historyCutoffYMD,
+    loadFullHistory,
+    ensureHistoryForDate,
   } = useRealtimeSync();
 
   const isRealAdmin = Boolean(
@@ -326,13 +393,27 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('schedule');
   const [takeawayTab, setTakeawayTab] = useState<TakeawayTab>('tk_attendance');
   const [hubMode, setHubMode] = useState<
-    'home' | 'tasks' | 'profile' | 'workspace' | 'payroll_config' | 'payroll_estimate' | 'my_salary'
+    | 'home'
+    | 'tasks'
+    | 'profile'
+    | 'workspace'
+    | 'payroll_config'
+    | 'payroll_estimate'
+    | 'my_salary'
+    | 'unified_schedule'
+    | 'checklist_audit'
   >('home');
   const [configSectionRequest, setConfigSectionRequest] = useState<{
     section: ConfigSectionId;
     token: number;
   } | null>(null);
   const [payrollEstimateStoreFilter, setPayrollEstimateStoreFilter] = useState<string>('all');
+  const [attendanceTrigger, setAttendanceTrigger] = useState<TakeawayAttendanceTrigger | null>(null);
+  const [salaryTrigger, setSalaryTrigger] = useState<SalaryAdvanceTrigger | null>(null);
+  const [feedbackTrigger, setFeedbackTrigger] = useState<FeedbackViewTrigger | null>(null);
+  const [payrollEstimateTrigger, setPayrollEstimateTrigger] =
+    useState<PayrollEstimateTrigger | null>(null);
+  const [mySalaryTrigger, setMySalaryTrigger] = useState<MySalaryTrigger | null>(null);
   const [remind24hOpen, setRemind24hOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -350,10 +431,6 @@ export default function App() {
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [quickSearchQuery, setQuickSearchQuery] = useState('');
   const quickSearchInputRef = useRef<HTMLInputElement | null>(null);
-  const [attendanceTrigger, setAttendanceTrigger] = useState<{
-    kind: 'supplemental_scheduled' | 'supplemental_unscheduled';
-    nonce: number;
-  } | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [dayOffOpen, setDayOffOpen] = useState(false);
   const [editingOpening, setEditingOpening] = useState<OpeningEvent | null>(null);
@@ -373,6 +450,34 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     return params.get('openingId') || null;
   });
+  const [externalMessageSelection, setExternalMessageSelection] = useState<{
+    nonce: number;
+    channel: 'operational' | 'broadcast' | 'conversation';
+    convId?: string;
+    broadcastId?: string;
+  } | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const tab = params.get('tab');
+    const convId = params.get('convId') || '';
+    const channel = params.get('channel') || '';
+    const broadcastId = params.get('broadcastId') || '';
+    if (convId) {
+      return { nonce: Date.now(), channel: 'conversation', convId };
+    }
+    if (channel === 'broadcast' || broadcastId) {
+      return {
+        nonce: Date.now(),
+        channel: 'broadcast',
+        broadcastId: broadcastId || undefined,
+      };
+    }
+    if (tab === 'messages') {
+      return { nonce: Date.now(), channel: 'operational' };
+    }
+    return null;
+  });
+  const initialMessageDeepLinkRef = useRef<boolean>(Boolean(externalMessageSelection));
 
   const [userGuideOpen, setUserGuideOpen] = useState(false);
   const [roleSwitcherOpen, setRoleSwitcherOpen] = useState(false);
@@ -487,16 +592,107 @@ export default function App() {
   );
 
   const openTakeawayAttendanceWithMode = useCallback(
-    (mode?: 'default' | 'supplemental_scheduled' | 'supplemental_unscheduled') => {
+    (mode?: TakeawayAttendanceTriggerKind, options?: { monthYM?: string }) => {
       if (!canAccessTakeaway) return;
       setHubMode('workspace');
       setActiveWorkspace('takeaway');
       setTakeawayTab('tk_attendance');
-      if (mode === 'supplemental_scheduled' || mode === 'supplemental_unscheduled') {
-        setAttendanceTrigger({ kind: mode, nonce: Date.now() });
-      }
+      const triggerKind = mode || 'default';
+      const now = new Date();
+      const currentMonthYM = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+      setAttendanceTrigger({
+        kind: triggerKind,
+        monthYM:
+          options?.monthYM || (triggerKind === 'monthly_punctuality' ? currentMonthYM : undefined),
+        nonce: Date.now(),
+      });
     },
     [canAccessTakeaway]
+  );
+
+  const openTakeawaySalaryWithMode = useCallback(
+    (mode: SalaryAdvanceTrigger['kind'] = 'default') => {
+      if (!canAccessTakeaway) return;
+      setHubMode('workspace');
+      setActiveWorkspace('takeaway');
+      setTakeawayTab('tk_salary');
+      setSalaryTrigger({
+        kind: mode,
+        nonce: Date.now(),
+      });
+    },
+    [canAccessTakeaway]
+  );
+
+  const openTakeawayFeedbackWithMode = useCallback(
+    (mode: FeedbackViewTrigger['kind'] = 'default', options?: { kioskId?: string }) => {
+      if (!canAccessTakeaway) return;
+      setHubMode('workspace');
+      setActiveWorkspace('takeaway');
+      setTakeawayTab('tk_feedback');
+      setFeedbackTrigger({
+        kind: mode,
+        kioskId: options?.kioskId,
+        nonce: Date.now(),
+      });
+    },
+    [canAccessTakeaway]
+  );
+
+  const openPayrollEstimateWithTrigger = useCallback(
+    (options?: {
+      storeFilter?: string;
+      monthYM?: string;
+      ackFilter?: 'all' | 'disputed';
+    }) => {
+      if (!canManagePayrollConfig) return;
+      const storeFilter = options?.storeFilter || 'all';
+      setPayrollEstimateStoreFilter(storeFilter);
+      setPayrollEstimateTrigger({
+        storeFilter,
+        monthYM: options?.monthYM,
+        ackFilter: options?.ackFilter || 'all',
+        nonce: Date.now(),
+      });
+      setHubMode('payroll_estimate');
+    },
+    [canManagePayrollConfig]
+  );
+
+  const openMySalaryWithTrigger = useCallback(
+    (options?: { monthYM?: string; focusOfficial?: boolean }) => {
+      setMySalaryTrigger({
+        monthYM: options?.monthYM,
+        focusOfficial: options?.focusOfficial,
+        nonce: Date.now(),
+      });
+      setHubMode('my_salary');
+    },
+    []
+  );
+
+  const openNotificationTakeawayRoute = useCallback(
+    (notif: AppNotification) => {
+      if (!canAccessTakeaway) return;
+      const route = resolveNotificationTakeawayRoute(notif);
+      if (!route) {
+        openTakeawayAttendanceWithMode('default');
+        return;
+      }
+      if (route.target === 'feedback') {
+        openTakeawayFeedbackWithMode(route.mode, { kioskId: route.kioskId });
+      } else if (route.target === 'salary') {
+        openTakeawaySalaryWithMode(route.mode);
+      } else {
+        openTakeawayAttendanceWithMode(route.mode);
+      }
+    },
+    [
+      canAccessTakeaway,
+      openTakeawayAttendanceWithMode,
+      openTakeawayFeedbackWithMode,
+      openTakeawaySalaryWithMode,
+    ]
   );
 
   const openUnifiedNotifications = useCallback(() => {
@@ -582,6 +778,18 @@ export default function App() {
           ? 'config'
           : 'opening';
       setActiveWorkspace(initialWorkspace);
+      if (initialMessageDeepLinkRef.current) {
+        initialMessageDeepLinkRef.current = false;
+        setHubMode('workspace');
+        if (canAccessTakeaway && (!canAccessOpening || initialWorkspace === 'takeaway')) {
+          setActiveWorkspace('takeaway');
+          setTakeawayTab('notifications');
+        } else if (canAccessOpening) {
+          setActiveWorkspace('opening');
+          setActiveTab('notifications');
+        }
+        return;
+      }
       const shouldStartAtHub = !selectedOpeningId;
       setHubMode(shouldStartAtHub ? 'home' : 'workspace');
       return;
@@ -630,7 +838,20 @@ export default function App() {
     if (hubMode === 'workspace' && activeWorkspace === 'config' && !canAccessConfigTab) {
       setHubMode('home');
     }
-  }, [hubMode, activeWorkspace, canManagePayrollConfig, canAccessConfigTab]);
+    if (hubMode === 'unified_schedule' && !canAccessOpening && !canAccessTakeaway) {
+      setHubMode('home');
+    }
+    if (hubMode === 'checklist_audit' && !canAccessTakeaway) {
+      setHubMode('home');
+    }
+  }, [
+    hubMode,
+    activeWorkspace,
+    canManagePayrollConfig,
+    canAccessConfigTab,
+    canAccessOpening,
+    canAccessTakeaway,
+  ]);
 
   useEffect(() => {
     if (formOpen && (!canAccessOpening || !sessionCapabilities.canScheduleOpenings)) {
@@ -645,8 +866,14 @@ export default function App() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
-    if (params.has('openingId')) {
-      params.delete('openingId');
+    let urlChanged = false;
+    for (const key of ['openingId', 'tab', 'convId', 'channel', 'broadcastId']) {
+      if (params.has(key)) {
+        params.delete(key);
+        urlChanged = true;
+      }
+    }
+    if (urlChanged) {
       const nextSearch = params.toString();
       window.history.replaceState(
         {},
@@ -661,14 +888,33 @@ export default function App() {
         | {
             type?: string;
             openingId?: string | null;
+            convId?: string | null;
+            channel?: string | null;
+            broadcastId?: string | null;
             title?: string;
             body?: string;
             requiresConfirmation?: boolean;
             tag?: string;
           }
         | undefined;
-      if (data?.type === 'HCN_OPEN_FROM_PUSH' && data.openingId) {
-        setSelectedOpeningId(data.openingId);
+      if (data?.type === 'HCN_OPEN_FROM_PUSH') {
+        if (data.convId) {
+          openUnifiedNotifications();
+          setExternalMessageSelection({
+            nonce: Date.now(),
+            channel: 'conversation',
+            convId: data.convId,
+          });
+        } else if (data.channel === 'broadcast' || data.broadcastId) {
+          openUnifiedNotifications();
+          setExternalMessageSelection({
+            nonce: Date.now(),
+            channel: 'broadcast',
+            broadcastId: data.broadcastId || undefined,
+          });
+        } else if (data.openingId) {
+          setSelectedOpeningId(data.openingId);
+        }
       } else if (data?.type === 'HCN_PUSH_RECEIVED' && data.tag === 'hcn-test-push') {
         void triggerDeviceNotificationAlert('assigned', Boolean(data.requiresConfirmation));
         enqueueTestPopup({
@@ -683,7 +929,7 @@ export default function App() {
     return () => {
       navigator.serviceWorker.removeEventListener('message', handleSwMessage);
     };
-  }, [enqueueTestPopup]);
+  }, [enqueueTestPopup, openUnifiedNotifications]);
 
   const { conflicts, conflictedAssignmentIds } = useMemo(
     () => computeConflicts(snapshot.assignments, snapshot.openings, snapshot.users),
@@ -695,10 +941,26 @@ export default function App() {
     [snapshot.openings, selectedOpeningId]
   );
 
-  const unreadCount = useMemo(
-    () => snapshot.notifications.filter((n) => !n.isRead).length,
-    [snapshot.notifications]
+  const messagesBadgeSummary = useMemo(
+    () =>
+      summarizeMessagesHubCounts({
+        notifications: snapshot.notifications,
+        broadcasts: chatBroadcasts,
+        conversations: chatConversations,
+        userChatStates,
+        currentUserId: currentUser?.id,
+        currentUid: firebaseUser?.uid,
+      }),
+    [
+      snapshot.notifications,
+      chatBroadcasts,
+      chatConversations,
+      userChatStates,
+      currentUser?.id,
+      firebaseUser?.uid,
+    ]
   );
+  const unreadCount = messagesBadgeSummary.totalBadge;
 
   const actorUidForApproval = firebaseUser?.uid || currentUser?.linkedUid || '';
   const attendancePendingCount = useMemo(() => {
@@ -763,6 +1025,142 @@ export default function App() {
     sessionCapabilities.assignedKioskIds,
   ]);
 
+  const shiftSwapPendingCount = useMemo(() => {
+    if (!currentUser || !canAccessTakeaway) return 0;
+    const userMap = new Map(snapshot.users.map((u) => [u.id, u]));
+    const kioskMap = new Map(takeawayKiosks.map((k) => [k.id, k]));
+    const isStaffRole = isSelfAttendanceRole(sessionCapabilities.role);
+    return kioskShiftSwaps.filter((sw) => {
+      if (
+        sw.status === 'pending_peer' &&
+        (isStaffRole || sw.targetUserId === currentUser.id) &&
+        (sw.targetUserId === currentUser.id ||
+          (Boolean(actorUidForApproval) && sw.targetUid === actorUidForApproval))
+      ) {
+        return true;
+      }
+      if (sw.status === 'pending_manager' && canApproveAdjustments && actorUidForApproval) {
+        const kiosk = kioskMap.get(sw.kioskId);
+        return canManagerReviewShiftSwap({
+          actorUserId: currentUser.id,
+          actorUid: actorUidForApproval,
+          actorRole: sessionCapabilities.role,
+          actorStoreId: currentUser.storeId,
+          actorDepartment: currentUser.department,
+          actorAssignedStoreIds: sessionCapabilities.assignedStoreIds,
+          actorAssignedKioskIds: sessionCapabilities.assignedKioskIds,
+          kioskStoreId: sw.storeId || kiosk?.storeId,
+          kiosks: takeawayKiosks,
+          requester: userMap.get(sw.requesterUserId) || null,
+          targetPeer: userMap.get(sw.targetUserId) || null,
+        });
+      }
+      return false;
+    }).length;
+  }, [
+    currentUser,
+    canAccessTakeaway,
+    canApproveAdjustments,
+    actorUidForApproval,
+    kioskShiftSwaps,
+    snapshot.users,
+    takeawayKiosks,
+    sessionCapabilities.role,
+    sessionCapabilities.assignedStoreIds,
+    sessionCapabilities.assignedKioskIds,
+  ]);
+
+  const feedbackPendingCount = useMemo(
+    () =>
+      countPendingScopedFeedbacks({
+        canManageAssignedKiosks: sessionCapabilities.canManageAssignedKiosks,
+        actorRole: sessionCapabilities.role,
+        assignedKioskIds: sessionCapabilities.assignedKioskIds,
+        assignedStoreIds: sessionCapabilities.assignedStoreIds,
+        feedbacks: kioskFeedbacks,
+        kiosks: takeawayKiosks,
+      }),
+    [
+      sessionCapabilities.canManageAssignedKiosks,
+      sessionCapabilities.role,
+      sessionCapabilities.assignedKioskIds,
+      sessionCapabilities.assignedStoreIds,
+      kioskFeedbacks,
+      takeawayKiosks,
+    ]
+  );
+
+  const unconfirmedPayslipSummary = useMemo(
+    () =>
+      countUnconfirmedOfficialPayslips({
+        userId: currentUser?.id || '',
+        userUid: actorUidForApproval || currentUser?.linkedUid,
+        officialPayslips,
+      }),
+    [currentUser?.id, currentUser?.linkedUid, actorUidForApproval, officialPayslips]
+  );
+
+  const disputedPayslipSummary = useMemo(
+    () =>
+      countDisputedOfficialPayslips({
+        canManagePayrollConfig,
+        actorRole: sessionCapabilities.role,
+        actorAssignedStoreIds: sessionCapabilities.assignedStoreIds,
+        actorAssignedKioskIds: sessionCapabilities.assignedKioskIds,
+        stores,
+        officialPayslips,
+      }),
+    [
+      canManagePayrollConfig,
+      sessionCapabilities.role,
+      sessionCapabilities.assignedStoreIds,
+      sessionCapabilities.assignedKioskIds,
+      stores,
+      officialPayslips,
+    ]
+  );
+
+  const checklistAlertCount = useMemo(() => {
+    if (!currentUser || !canAccessTakeaway || !sessionCapabilities.canManageAssignedKiosks) {
+      return 0;
+    }
+    const todayYMD = formatYMD(new Date());
+    const dateFrom = addDays(todayYMD, -6);
+    const rows = buildChecklistComplianceRows({
+      shifts: kioskShifts,
+      attendances: kioskAttendances,
+      submissions: kioskChecklistSubmissions,
+      templates: kioskChecklistTemplates,
+      feedbacks: kioskFeedbacks,
+      kiosks: takeawayKiosks,
+      stores,
+      users: snapshot.users,
+      currentUserId: currentUser.id,
+      actorRole: sessionCapabilities.role,
+      assignedStoreIds: sessionCapabilities.assignedStoreIds,
+      assignedKioskIds: sessionCapabilities.assignedKioskIds,
+      dateFrom,
+      dateTo: todayYMD,
+    });
+    const summary = summarizeChecklistCompliance(rows);
+    return summary.missingCount + summary.issueCount;
+  }, [
+    currentUser,
+    canAccessTakeaway,
+    sessionCapabilities.canManageAssignedKiosks,
+    sessionCapabilities.role,
+    sessionCapabilities.assignedStoreIds,
+    sessionCapabilities.assignedKioskIds,
+    kioskShifts,
+    kioskAttendances,
+    kioskChecklistSubmissions,
+    kioskChecklistTemplates,
+    kioskFeedbacks,
+    takeawayKiosks,
+    stores,
+    snapshot.users,
+  ]);
+
   const upcoming24hSummary = useMemo(
     () =>
       collectUpcoming24hPendingReminders({
@@ -772,16 +1170,6 @@ export default function App() {
       }),
     [snapshot.openings, snapshot.assignments, snapshot.users]
   );
-
-  const userInitials = useMemo(() => {
-    const parts = String(currentUser?.internalName || '')
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean);
-    if (parts.length === 0) return 'NV';
-    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-  }, [currentUser?.internalName]);
 
   const simulatedStoreSummary = useMemo(() => {
     if (!isRoleSimulationActive) return '';
@@ -946,36 +1334,41 @@ export default function App() {
   const openingNavItems: Array<{
     id: AppTab;
     label: string;
-    icon: typeof CalendarRange;
+    icon: LucideIcon;
     badge?: number;
   }> = [
-    { id: 'schedule', label: 'Lịch trình', icon: CalendarRange },
-    { id: 'map', label: 'Bản đồ', icon: MapIcon },
-    { id: 'notifications', label: 'Thông báo', icon: Bell, badge: unreadCount },
+    { id: 'schedule', label: 'Lịch trình', icon: TASK_VISUALS.op_schedule.icon },
+    { id: 'map', label: 'Bản đồ', icon: TASK_VISUALS.op_map.icon },
+    { id: 'notifications', label: 'Tin nhắn', icon: TASK_VISUALS.notifications.icon, badge: unreadCount },
   ];
 
   const desktopTakeawayNavItems: Array<{
     id: TakeawayTab;
     label: string;
-    icon: typeof CalendarRange;
+    icon: LucideIcon;
     badge?: number;
   }> = [
     {
       id: 'tk_attendance',
       label: 'Chấm công',
-      icon: ClipboardCheck,
+      icon: TASK_VISUALS.tk_checkin.icon,
       badge: attendancePendingCount,
     },
     {
       id: 'tk_salary',
       label: 'Ứng lương',
-      icon: Wallet,
+      icon: TASK_VISUALS.tk_salary.icon,
       badge: salaryPendingCount,
     },
-    { id: 'tk_kiosks', label: 'Quầy & Ca', icon: Store },
-    { id: 'tk_map', label: 'Bản đồ', icon: MapIcon },
-    { id: 'tk_feedback', label: 'Phản hồi', icon: MessageSquare },
-    { id: 'notifications', label: 'Thông báo', icon: Bell, badge: unreadCount },
+    { id: 'tk_kiosks', label: 'Quầy & Ca', icon: TASK_VISUALS.tk_kiosks.icon },
+    { id: 'tk_map', label: 'Bản đồ', icon: TASK_VISUALS.tk_map.icon },
+    {
+      id: 'tk_feedback',
+      label: 'Phản hồi',
+      icon: TASK_VISUALS.tk_feedback.icon,
+      badge: feedbackPendingCount,
+    },
+    { id: 'notifications', label: 'Tin nhắn', icon: TASK_VISUALS.notifications.icon, badge: unreadCount },
   ];
 
   const workspaceTabs = [
@@ -983,7 +1376,10 @@ export default function App() {
       id: mod.id as TopWorkspace,
       label: mod.id === 'opening' ? 'Khai Trương' : 'Takeaway',
       mobileLabel: mod.id === 'opening' ? 'Khai Trương' : 'Quầy Takeaway',
-      Icon: mod.id === 'opening' ? CalendarRange : Store,
+      Icon:
+        mod.id === 'opening'
+          ? TASK_GROUP_VISUALS.opening.icon
+          : TASK_GROUP_VISUALS.takeaway.icon,
       dataTour:
         mod.id === 'opening' ? 'workspace-opening-tab' : 'workspace-takeaway-tab',
       badge: undefined as number | undefined,
@@ -1027,7 +1423,9 @@ export default function App() {
       : hubMode === 'tasks' ||
         hubMode === 'payroll_config' ||
         hubMode === 'payroll_estimate' ||
-        hubMode === 'my_salary'
+        hubMode === 'my_salary' ||
+        hubMode === 'unified_schedule' ||
+        hubMode === 'checklist_audit'
       ? 'tasks'
       : hubMode === 'profile'
       ? 'profile'
@@ -1051,7 +1449,9 @@ export default function App() {
   type SidebarSubItem = {
     id: string;
     label: string;
-    Icon: typeof CalendarRange;
+    Icon: LucideIcon;
+    iconToneClass?: string;
+    toneClass?: string;
     active: boolean;
     badge?: number;
     dataTour?: string;
@@ -1061,7 +1461,7 @@ export default function App() {
   const sidebarGroups: Array<{
     id: string;
     label: string;
-    Icon: typeof CalendarRange;
+    Icon: LucideIcon;
     items: SidebarSubItem[];
   }> = [
     ...(canAccessOpening
@@ -1069,12 +1469,14 @@ export default function App() {
           {
             id: 'opening',
             label: 'Khai Trương',
-            Icon: CalendarRange,
+            Icon: TASK_GROUP_VISUALS.opening.icon,
             items: [
               {
                 id: 'sb_op_schedule',
                 label: 'Lịch Khai Trương',
-                Icon: CalendarRange,
+                Icon: TASK_VISUALS.op_schedule.icon,
+                iconToneClass: TASK_VISUALS.op_schedule.sidebarIconToneClass,
+                toneClass: TASK_VISUALS.op_schedule.toneClass,
                 dataTour: 'nav-schedule',
                 active: hubMode === 'workspace' && activeWorkspace === 'opening' && activeTab === 'schedule',
                 onSelect: () => {
@@ -1086,7 +1488,9 @@ export default function App() {
               {
                 id: 'sb_op_map',
                 label: 'Bản đồ Khai Trương',
-                Icon: MapIcon,
+                Icon: TASK_VISUALS.op_map.icon,
+                iconToneClass: TASK_VISUALS.op_map.sidebarIconToneClass,
+                toneClass: TASK_VISUALS.op_map.toneClass,
                 dataTour: 'nav-map',
                 active: hubMode === 'workspace' && activeWorkspace === 'opening' && activeTab === 'map',
                 onSelect: () => {
@@ -1100,7 +1504,9 @@ export default function App() {
                     {
                       id: 'sb_op_create',
                       label: 'Tạo lịch khai trương',
-                      Icon: PlusCircle,
+                      Icon: TASK_VISUALS.op_create.icon,
+                      iconToneClass: TASK_VISUALS.op_create.sidebarIconToneClass,
+                      toneClass: TASK_VISUALS.op_create.toneClass,
                       active: false,
                       onSelect: handleOpenCreate,
                     },
@@ -1109,7 +1515,9 @@ export default function App() {
               {
                 id: 'sb_op_dayoff',
                 label: 'Báo lịch off',
-                Icon: CalendarOff,
+                Icon: TASK_VISUALS.op_day_off.icon,
+                iconToneClass: TASK_VISUALS.op_day_off.sidebarIconToneClass,
+                toneClass: TASK_VISUALS.op_day_off.toneClass,
                 active: false,
                 onSelect: handleOpenDayOff,
               },
@@ -1118,10 +1526,26 @@ export default function App() {
                     {
                       id: 'sb_op_remind24h',
                       label: 'Nhắc xác nhận 24h',
-                      Icon: ClockAlert,
+                      Icon: TASK_VISUALS.op_remind_24h.icon,
+                      iconToneClass: TASK_VISUALS.op_remind_24h.sidebarIconToneClass,
+                      toneClass: TASK_VISUALS.op_remind_24h.toneClass,
                       active: false,
                       badge: upcoming24hSummary.totalNotifications,
                       onSelect: () => setRemind24hOpen(true),
+                    },
+                  ]
+                : []),
+              ...(!canAccessTakeaway
+                ? [
+                    {
+                      id: 'sb_unified_schedule',
+                      label: 'Lịch tổng hợp',
+                      Icon: TASK_VISUALS.unified_schedule.icon,
+                      iconToneClass: TASK_VISUALS.unified_schedule.sidebarIconToneClass,
+                      toneClass: TASK_VISUALS.unified_schedule.toneClass,
+                      dataTour: 'nav-unified_schedule',
+                      active: hubMode === 'unified_schedule',
+                      onSelect: () => setHubMode('unified_schedule'),
                     },
                   ]
                 : []),
@@ -1134,21 +1558,57 @@ export default function App() {
           {
             id: 'takeaway',
             label: 'Quầy & Chấm công',
-            Icon: Store,
+            Icon: TASK_GROUP_VISUALS.takeaway.icon,
             items: [
+              {
+                id: 'sb_unified_schedule',
+                label: 'Lịch tổng hợp',
+                Icon: TASK_VISUALS.unified_schedule.icon,
+                iconToneClass: TASK_VISUALS.unified_schedule.sidebarIconToneClass,
+                toneClass: TASK_VISUALS.unified_schedule.toneClass,
+                dataTour: 'nav-unified_schedule',
+                active: hubMode === 'unified_schedule',
+                onSelect: () => setHubMode('unified_schedule'),
+              },
               {
                 id: 'sb_tk_attendance',
                 label: 'Chấm công GPS',
-                Icon: ClipboardCheck,
+                Icon: TASK_VISUALS.tk_checkin.icon,
+                iconToneClass: TASK_VISUALS.tk_checkin.sidebarIconToneClass,
+                toneClass: TASK_VISUALS.tk_checkin.toneClass,
                 dataTour: 'nav-tk_attendance',
-                active: hubMode === 'workspace' && activeWorkspace === 'takeaway' && takeawayTab === 'tk_attendance',
+                active:
+                  hubMode === 'workspace' &&
+                  activeWorkspace === 'takeaway' &&
+                  takeawayTab === 'tk_attendance' &&
+                  attendanceTrigger?.kind !== 'shift_swap',
                 badge: attendancePendingCount,
-                onSelect: () => openTakeawayAttendanceWithMode('default'),
+                onSelect: () =>
+                  openTakeawayAttendanceWithMode(
+                    attendancePendingCount > 0 ? 'adjustment_queue' : 'default'
+                  ),
+              },
+              {
+                id: 'sb_tk_shift_swap',
+                label: 'Đổi / Nhường ca',
+                Icon: TASK_VISUALS.tk_shift_swap.icon,
+                iconToneClass: TASK_VISUALS.tk_shift_swap.sidebarIconToneClass,
+                toneClass: TASK_VISUALS.tk_shift_swap.toneClass,
+                dataTour: 'nav-tk_shift_swap',
+                active:
+                  hubMode === 'workspace' &&
+                  activeWorkspace === 'takeaway' &&
+                  takeawayTab === 'tk_attendance' &&
+                  attendanceTrigger?.kind === 'shift_swap',
+                badge: shiftSwapPendingCount,
+                onSelect: () => openTakeawayAttendanceWithMode('shift_swap'),
               },
               {
                 id: 'sb_tk_kiosks',
                 label: 'Quầy & Phân ca',
-                Icon: Store,
+                Icon: TASK_VISUALS.tk_kiosks.icon,
+                iconToneClass: TASK_VISUALS.tk_kiosks.sidebarIconToneClass,
+                toneClass: TASK_VISUALS.tk_kiosks.toneClass,
                 dataTour: 'nav-tk_kiosks',
                 active: hubMode === 'workspace' && activeWorkspace === 'takeaway' && takeawayTab === 'tk_kiosks',
                 onSelect: () => {
@@ -1160,7 +1620,9 @@ export default function App() {
               {
                 id: 'sb_tk_map',
                 label: 'Bản đồ Quầy',
-                Icon: MapIcon,
+                Icon: TASK_VISUALS.tk_map.icon,
+                iconToneClass: TASK_VISUALS.tk_map.sidebarIconToneClass,
+                toneClass: TASK_VISUALS.tk_map.toneClass,
                 dataTour: 'nav-tk_map',
                 active: hubMode === 'workspace' && activeWorkspace === 'takeaway' && takeawayTab === 'tk_map',
                 onSelect: () => {
@@ -1170,16 +1632,29 @@ export default function App() {
                 },
               },
               {
+                id: 'sb_tk_checklists',
+                label: 'Giám sát Checklist',
+                Icon: TASK_VISUALS.tk_checklists.icon,
+                iconToneClass: TASK_VISUALS.tk_checklists.sidebarIconToneClass,
+                toneClass: TASK_VISUALS.tk_checklists.toneClass,
+                dataTour: 'nav-tk_checklists',
+                active: hubMode === 'checklist_audit',
+                badge: checklistAlertCount,
+                onSelect: () => setHubMode('checklist_audit'),
+              },
+              {
                 id: 'sb_tk_feedback',
                 label: 'Phản hồi điểm bán',
-                Icon: MessageSquare,
+                Icon: TASK_VISUALS.tk_feedback.icon,
+                iconToneClass: TASK_VISUALS.tk_feedback.sidebarIconToneClass,
+                toneClass: TASK_VISUALS.tk_feedback.toneClass,
                 dataTour: 'nav-tk_feedback',
                 active: hubMode === 'workspace' && activeWorkspace === 'takeaway' && takeawayTab === 'tk_feedback',
-                onSelect: () => {
-                  setHubMode('workspace');
-                  setActiveWorkspace('takeaway');
-                  setTakeawayTab('tk_feedback');
-                },
+                badge: feedbackPendingCount,
+                onSelect: () =>
+                  openTakeawayFeedbackWithMode(
+                    feedbackPendingCount > 0 ? 'unresolved' : 'default'
+                  ),
               },
             ],
           },
@@ -1188,31 +1663,46 @@ export default function App() {
     {
       id: 'payroll',
       label: 'Lương & Tính lương',
-      Icon: Wallet,
+      Icon: TASK_GROUP_VISUALS.payroll.icon,
       items: [
         {
           id: 'sb_my_salary',
           label: 'Lương của tôi',
-          Icon: Wallet,
+          Icon: TASK_VISUALS.my_salary.icon,
+          iconToneClass: TASK_VISUALS.my_salary.sidebarIconToneClass,
+          toneClass: TASK_VISUALS.my_salary.toneClass,
+          dataTour: 'nav-my_salary',
           active: hubMode === 'my_salary',
-          onSelect: () => setHubMode('my_salary'),
+          badge: unconfirmedPayslipSummary.count,
+          onSelect: () =>
+            openMySalaryWithTrigger({
+              monthYM: unconfirmedPayslipSummary.latestMonthYM,
+              focusOfficial: unconfirmedPayslipSummary.count > 0,
+            }),
         },
         ...(canManagePayrollConfig
           ? [
               {
                 id: 'sb_payroll_estimate',
                 label: 'Bảng tính lương dự kiến',
-                Icon: Calculator,
+                Icon: TASK_VISUALS.payroll_estimate.icon,
+                iconToneClass: TASK_VISUALS.payroll_estimate.sidebarIconToneClass,
+                toneClass: TASK_VISUALS.payroll_estimate.toneClass,
+                dataTour: 'nav-payroll_estimate',
                 active: hubMode === 'payroll_estimate',
-                onSelect: () => {
-                  setPayrollEstimateStoreFilter('all');
-                  setHubMode('payroll_estimate');
-                },
+                badge: disputedPayslipSummary.count,
+                onSelect: () =>
+                  openPayrollEstimateWithTrigger({
+                    monthYM: disputedPayslipSummary.latestMonthYM,
+                    ackFilter: disputedPayslipSummary.count > 0 ? 'disputed' : 'all',
+                  }),
               },
               {
                 id: 'sb_payroll_config',
                 label: 'Cấu hình lương',
-                Icon: BadgePercent,
+                Icon: TASK_VISUALS.payroll_config.icon,
+                iconToneClass: TASK_VISUALS.payroll_config.sidebarIconToneClass,
+                toneClass: TASK_VISUALS.payroll_config.toneClass,
                 active: hubMode === 'payroll_config',
                 onSelect: () => setHubMode('payroll_config'),
               },
@@ -1223,15 +1713,14 @@ export default function App() {
               {
                 id: 'sb_tk_salary',
                 label: 'Đề xuất ứng lương',
-                Icon: Wallet,
+                Icon: TASK_VISUALS.tk_salary.icon,
+                iconToneClass: TASK_VISUALS.tk_salary.sidebarIconToneClass,
+                toneClass: TASK_VISUALS.tk_salary.toneClass,
                 dataTour: 'nav-tk_salary',
                 active: hubMode === 'workspace' && activeWorkspace === 'takeaway' && takeawayTab === 'tk_salary',
                 badge: salaryPendingCount,
-                onSelect: () => {
-                  setHubMode('workspace');
-                  setActiveWorkspace('takeaway');
-                  setTakeawayTab('tk_salary');
-                },
+                onSelect: () =>
+                  openTakeawaySalaryWithMode(salaryPendingCount > 0 ? 'pending_queue' : 'default'),
               },
             ]
           : []),
@@ -1244,7 +1733,8 @@ export default function App() {
     label: string;
     category: string;
     keywords: string;
-    Icon: typeof CalendarRange;
+    Icon: LucideIcon;
+    toneClass?: string;
     onSelect: () => void;
   }> = [
     {
@@ -1270,15 +1760,82 @@ export default function App() {
         category: grp.label,
         keywords: `${grp.label} ${it.label}`.toLowerCase(),
         Icon: it.Icon,
+        toneClass: it.toneClass,
         onSelect: it.onSelect,
       }))
     ),
+    ...(canAccessTakeaway
+      ? [
+          {
+            id: 'cmd_tk_adjust_req',
+            label: 'Đề xuất bổ sung công',
+            category: 'Quầy & Chấm công',
+            keywords: 'bo sung cong quen check in out ca phat sinh',
+            Icon: TASK_VISUALS.tk_adjust_req.icon,
+            toneClass: TASK_VISUALS.tk_adjust_req.toneClass,
+            onSelect: () => openTakeawayAttendanceWithMode('supplemental_scheduled'),
+          },
+          ...(canApproveAdjustments
+            ? [
+                {
+                  id: 'cmd_mgr_adj_queue',
+                  label: 'Duyệt bổ sung công',
+                  category: 'Hàng chờ phê duyệt',
+                  keywords: 'duyet bo sung cong quan ly cho duyet',
+                  Icon: TASK_VISUALS.mgr_adj_queue.icon,
+                  toneClass: TASK_VISUALS.mgr_adj_queue.toneClass,
+                  onSelect: () => openTakeawayAttendanceWithMode('adjustment_queue'),
+                },
+                {
+                  id: 'cmd_monthly_punctuality',
+                  label: 'Chuyên cần tháng (Excel / PDF)',
+                  category: 'Quầy & Chấm công',
+                  keywords: 'chuyen can thang bao cao di muon ve som excel pdf',
+                  Icon: TASK_VISUALS.tk_checkin.icon,
+                  toneClass: TASK_VISUALS.tk_checkin.toneClass,
+                  onSelect: () => openTakeawayAttendanceWithMode('monthly_punctuality'),
+                },
+              ]
+            : []),
+          ...(canApproveSalaryAdvances
+            ? [
+                {
+                  id: 'cmd_mgr_sal_queue',
+                  label: 'Duyệt ứng lương',
+                  category: 'Hàng chờ phê duyệt',
+                  keywords: 'duyet ung luong cap 1 cap 2 giai ngan',
+                  Icon: TASK_VISUALS.mgr_sal_queue.icon,
+                  toneClass: TASK_VISUALS.mgr_sal_queue.toneClass,
+                  onSelect: () => openTakeawaySalaryWithMode('pending_queue'),
+                },
+              ]
+            : []),
+        ]
+      : []),
+    ...(canManagePayrollConfig
+      ? [
+          {
+            id: 'cmd_payroll_lock',
+            label: 'Chốt kỳ lương & Phiếu lương chính thức',
+            category: 'Lương & Tính lương',
+            keywords: 'chot ky luong chinh thuc phieu luong mo khoa sai sot pdf',
+            Icon: TASK_VISUALS.payroll_estimate.icon,
+            toneClass: TASK_VISUALS.payroll_estimate.toneClass,
+            onSelect: () =>
+              openPayrollEstimateWithTrigger({
+                monthYM: disputedPayslipSummary.latestMonthYM,
+                ackFilter: disputedPayslipSummary.count > 0 ? 'disputed' : 'all',
+              }),
+          },
+        ]
+      : []),
     {
       id: 'cmd_notifications',
-      label: 'Thông báo hệ thống',
+      label: 'Tin nhắn & Thông báo',
       category: 'Thông tin & Tiện ích',
-      keywords: 'thong bao tin nhan bell notifications',
-      Icon: Bell,
+      keywords: 'tin nhan chat nhom thong bao he thong chi nhanh bell notifications',
+      Icon: TASK_VISUALS.notifications.icon,
+      toneClass: TASK_VISUALS.notifications.toneClass,
       onSelect: openUnifiedNotifications,
     },
     {
@@ -1296,7 +1853,8 @@ export default function App() {
             label: 'Nhân sự & Mã NV',
             category: 'Quản trị & Cấu hình',
             keywords: 'cau hinh admin nhan su ma nv phan quyen users',
-            Icon: Users,
+            Icon: TASK_VISUALS.cfg_users.icon,
+            toneClass: TASK_VISUALS.cfg_users.toneClass,
             onSelect: () => openConfigSection('users'),
           },
           ...(canConfigureUnits
@@ -1306,7 +1864,8 @@ export default function App() {
                   label: 'Cửa hàng & Đơn vị',
                   category: 'Quản trị & Cấu hình',
                   keywords: 'cau hinh cua hang don vi chi nhanh kho units',
-                  Icon: Building2,
+                  Icon: TASK_VISUALS.cfg_units.icon,
+                  toneClass: TASK_VISUALS.cfg_units.toneClass,
                   onSelect: () => openConfigSection('units'),
                 },
               ]
@@ -1316,7 +1875,8 @@ export default function App() {
             label: 'Duyệt Google & Nhật ký',
             category: 'Quản trị & Cấu hình',
             keywords: 'cau hinh duyet google nhat ky kiem toan approvals audit',
-            Icon: History,
+            Icon: TASK_VISUALS.cfg_approvals.icon,
+            toneClass: TASK_VISUALS.cfg_approvals.toneClass,
             onSelect: () => openConfigSection('approvals'),
           },
           ...(canAccessSystemConfig
@@ -1326,7 +1886,8 @@ export default function App() {
                   label: 'Hệ thống & Sao lưu',
                   category: 'Quản trị & Cấu hình',
                   keywords: 'cau hinh he thong sao luu json dong bo system backup',
-                  Icon: Database,
+                  Icon: TASK_VISUALS.cfg_system.icon,
+                  toneClass: TASK_VISUALS.cfg_system.toneClass,
                   onSelect: () => openConfigSection('system'),
                 },
               ]
@@ -1338,7 +1899,8 @@ export default function App() {
       label: 'Cẩm nang hướng dẫn sử dụng',
       category: 'Trợ giúp',
       keywords: 'huong dan cam nang vai tro tips help',
-      Icon: HelpCircle,
+      Icon: TASK_VISUALS.help_guide.icon,
+      toneClass: TASK_VISUALS.help_guide.toneClass,
       onSelect: () => setUserGuideOpen(true),
     },
     ...(isRealAdmin
@@ -1377,7 +1939,17 @@ export default function App() {
       )
     : commandSearchItems;
 
-  const totalPendingSidebarBadge = attendancePendingCount + salaryPendingCount;
+  const totalPendingSidebarBadge =
+    attendancePendingCount +
+    salaryPendingCount +
+    shiftSwapPendingCount +
+    feedbackPendingCount +
+    disputedPayslipSummary.count;
+  const totalTasksDockBadge =
+    totalPendingSidebarBadge +
+    unconfirmedPayslipSummary.count +
+    (canScheduleOpenings ? upcoming24hSummary.totalNotifications : 0) +
+    (sessionCapabilities.canApproveGoogleLink ? joinRequests.length : 0);
   const joinBadge =
     sessionCapabilities.canApproveGoogleLink && joinRequests.length > 0
       ? joinRequests.length
@@ -1414,13 +1986,8 @@ export default function App() {
               )}
             </div>
             {!sidebarCollapsed && (
-              <span className="inline-flex flex-col leading-tight min-w-0">
-                <span className="text-base font-bold tracking-tight text-white whitespace-nowrap">
-                  HCN Staff
-                </span>
-                <span className="self-end text-[10px] font-mono font-normal text-zinc-400/85 tabular-nums leading-none mt-0.5 select-none whitespace-nowrap">
-                  {APP_VERSION_DISPLAY_TAG}
-                </span>
+              <span className="text-base font-bold tracking-tight text-white whitespace-nowrap truncate">
+                HCN Staff
               </span>
             )}
           </div>
@@ -1450,7 +2017,10 @@ export default function App() {
                   badge: undefined as number | undefined,
                   onClick: () => setHubMode('tasks'),
                 },
-                ...(canApproveAdjustments || canApproveSalaryAdvances
+                ...(canApproveAdjustments ||
+                canApproveSalaryAdvances ||
+                sessionCapabilities.canManageAssignedKiosks ||
+                canManagePayrollConfig
                   ? [
                       {
                         id: 'sb_top_pending',
@@ -1460,12 +2030,31 @@ export default function App() {
                         active: false,
                         badge: totalPendingSidebarBadge,
                         onClick: () => {
-                          if (salaryPendingCount > 0 && attendancePendingCount === 0 && canAccessTakeaway) {
-                            setHubMode('workspace');
-                            setActiveWorkspace('takeaway');
-                            setTakeawayTab('tk_salary');
-                          } else if (canAccessTakeaway) {
-                            openTakeawayAttendanceWithMode('default');
+                          const destination = resolveSidebarPendingRoute({
+                            attendancePendingCount,
+                            salaryPendingCount,
+                            shiftSwapPendingCount,
+                            feedbackPendingCount,
+                            disputedPayslipCount: disputedPayslipSummary.count,
+                            canAccessTakeaway,
+                            canManagePayrollConfig,
+                            canApproveAdjustments,
+                            canApproveSalaryAdvances,
+                          });
+                          if (destination === 'attendance_adjustment_queue') {
+                            openTakeawayAttendanceWithMode('adjustment_queue');
+                          } else if (destination === 'salary_pending_queue') {
+                            openTakeawaySalaryWithMode('pending_queue');
+                          } else if (destination === 'attendance_shift_swap') {
+                            openTakeawayAttendanceWithMode('shift_swap');
+                          } else if (destination === 'feedback_unresolved') {
+                            openTakeawayFeedbackWithMode('unresolved');
+                          } else if (destination === 'payroll_disputed') {
+                            openPayrollEstimateWithTrigger({
+                              monthYM: disputedPayslipSummary.latestMonthYM,
+                              ackFilter:
+                                disputedPayslipSummary.count > 0 ? 'disputed' : 'all',
+                            });
                           } else {
                             setHubMode('tasks');
                           }
@@ -1473,7 +2062,26 @@ export default function App() {
                       },
                     ]
                   : []),
-              ]
+                {
+                  id: 'sb_top_notifications',
+                  label: 'Tin nhắn',
+                  Icon: MessagesSquare,
+                  dataTour: 'nav-notifications',
+                  active: activeDockItem === 'notifications',
+                  badge: unreadCount,
+                  badgeClassName: 'bg-red-600',
+                  onClick: openUnifiedNotifications,
+                },
+              ] as Array<{
+                id: string;
+                label: string;
+                Icon: LucideIcon;
+                dataTour?: string;
+                active: boolean;
+                badge?: number;
+                badgeClassName?: string;
+                onClick: () => void;
+              }>
             ).map((topItem) => {
               const Icon = topItem.Icon;
               return (
@@ -1496,7 +2104,11 @@ export default function App() {
                     {!sidebarCollapsed && <span className="truncate">{topItem.label}</span>}
                   </span>
                   {!sidebarCollapsed && topItem.badge !== undefined && topItem.badge > 0 && (
-                    <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-orange-600 text-white text-[11px] font-mono font-bold tabular-nums inline-flex items-center justify-center shrink-0">
+                    <span
+                      className={`min-w-[20px] h-5 px-1.5 rounded-full ${
+                        topItem.badgeClassName || 'bg-orange-600'
+                      } text-white text-[11px] font-mono font-bold tabular-nums inline-flex items-center justify-center shrink-0`}
+                    >
                       {topItem.badge}
                     </span>
                   )}
@@ -1572,7 +2184,11 @@ export default function App() {
                             }`}
                           >
                             <span className="flex items-center gap-2 min-w-0">
-                              <ItemIcon className="w-3.5 h-3.5 shrink-0" />
+                              <ItemIcon
+                                className={`w-3.5 h-3.5 shrink-0 ${
+                                  item.active ? '' : item.iconToneClass || ''
+                                }`}
+                              />
                               <span className="truncate">{item.label}</span>
                             </span>
                             {item.badge !== undefined && item.badge > 0 && (
@@ -1589,34 +2205,10 @@ export default function App() {
               );
             })}
 
-            <div className="my-2 border-t border-[#eee6d9] dark:border-zinc-800" />
-
-            <button
-              type="button"
-              title={sidebarCollapsed ? 'Thông báo' : undefined}
-              data-tour="nav-notifications"
-              onClick={openUnifiedNotifications}
-              className={`w-full h-9 px-2.5 rounded-xl flex items-center text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                sidebarCollapsed ? 'justify-center' : 'justify-between'
-              } ${
-                activeDockItem === 'notifications'
-                  ? 'bg-orange-50 dark:bg-orange-500/15 text-[#c2410c] dark:text-orange-300 font-semibold'
-                  : 'text-zinc-700 dark:text-zinc-300 hover:bg-[#f6f4ef] dark:hover:bg-zinc-800/70'
-              }`}
-            >
-              <span className="flex items-center gap-2.5 min-w-0">
-                <Bell className="w-4 h-4 shrink-0" />
-                {!sidebarCollapsed && <span className="truncate">Thông báo</span>}
-              </span>
-              {!sidebarCollapsed && unreadCount > 0 && (
-                <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-red-600 text-white text-[11px] font-mono font-bold tabular-nums inline-flex items-center justify-center shrink-0">
-                  {unreadCount}
-                </span>
-              )}
-            </button>
-
             {canAccessConfigTab && (
-              <button
+              <>
+                <div className="my-2 border-t border-[#eee6d9] dark:border-zinc-800" />
+                <button
                 type="button"
                 title={sidebarCollapsed ? 'Cấu hình' : undefined}
                 data-tour="workspace-config-tab"
@@ -1639,6 +2231,7 @@ export default function App() {
                   </span>
                 )}
               </button>
+              </>
             )}
           </nav>
         </div>
@@ -1709,18 +2302,26 @@ export default function App() {
                 type="button"
                 data-tour="hub-profile-tab"
                 onClick={() => setHubMode('profile')}
-                className={`w-full px-2.5 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
+                className={`w-full px-2.5 py-2 rounded-xl border text-left transition-colors cursor-pointer flex items-center gap-2.5 ${
                   hubMode === 'profile'
                     ? 'bg-orange-50 dark:bg-orange-500/15 border-orange-200 dark:border-orange-500/30'
                     : 'bg-[#f6f4ef] dark:bg-zinc-950/60 border-[#e6dfd3] dark:border-zinc-800 hover:border-orange-400'
                 }`}
               >
-                <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-                  {currentUser.internalName}
-                </div>
-                <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 truncate">
-                  {roleLabel(sessionCapabilities.role)}
-                  {currentUser.staffCode ? ` · ${currentUser.staffCode}` : ''}
+                <UserAvatar
+                  name={currentUser.internalName}
+                  avatarDataUrl={currentUser.avatarDataUrl}
+                  size="sm"
+                  toneClassName="bg-gradient-to-br from-[#ea580c] to-[#9a3412] text-white"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                    {currentUser.internalName}
+                  </div>
+                  <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 truncate">
+                    {roleLabel(sessionCapabilities.role)}
+                    {currentUser.staffCode ? ` · ${currentUser.staffCode}` : ''}
+                  </div>
                 </div>
               </button>
 
@@ -1764,7 +2365,11 @@ export default function App() {
                 <span>Đăng xuất</span>
               </button>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400 text-center pt-0.5">
-                Ứng dụng đang trong quá trình thử nghiệm.
+                Ứng dụng đang trong quá trình thử nghiệm.{' '}
+                <span aria-hidden="true">·</span>{' '}
+                <span className="font-mono tabular-nums text-[10.5px] whitespace-nowrap">
+                  {APP_VERSION_DISPLAY_TAG}
+                </span>
               </p>
             </>
           ) : (
@@ -1792,9 +2397,14 @@ export default function App() {
                 title="Hồ sơ cá nhân"
                 data-tour="hub-profile-tab"
                 onClick={() => setHubMode('profile')}
-                className="w-10 h-10 rounded-xl bg-[#f6f4ef] dark:bg-zinc-800 hover:bg-orange-50 dark:hover:bg-zinc-700 flex items-center justify-center text-xs font-bold text-[#c2410c] dark:text-orange-400 cursor-pointer"
+                className="w-10 h-10 rounded-xl bg-[#f6f4ef] dark:bg-zinc-800 hover:bg-orange-50 dark:hover:bg-zinc-700 flex items-center justify-center cursor-pointer"
               >
-                {userInitials}
+                <UserAvatar
+                  name={currentUser.internalName}
+                  avatarDataUrl={currentUser.avatarDataUrl}
+                  size="sm"
+                  toneClassName="bg-gradient-to-br from-[#ea580c] to-[#9a3412] text-white"
+                />
               </button>
               <button
                 type="button"
@@ -1832,7 +2442,9 @@ export default function App() {
               {(hubMode === 'workspace' ||
                 hubMode === 'payroll_config' ||
                 hubMode === 'payroll_estimate' ||
-                hubMode === 'my_salary') && (
+                hubMode === 'my_salary' ||
+                hubMode === 'unified_schedule' ||
+                hubMode === 'checklist_audit') && (
                 <button
                   type="button"
                   onClick={() => setHubMode('tasks')}
@@ -1867,9 +2479,11 @@ export default function App() {
                 <h1 className="text-[13px] sm:text-sm lg:text-base font-bold tracking-tight text-white dark:text-zinc-100 truncate">
                   <span className="lg:hidden inline-flex items-baseline gap-1.5 leading-tight">
                     <span className="whitespace-nowrap truncate">{brandTitle}</span>
-                    <span className="text-[9.5px] font-mono font-normal text-zinc-400/85 tabular-nums select-none whitespace-nowrap">
-                      {APP_VERSION_DISPLAY_TAG}
-                    </span>
+                    {hubMode === 'home' && (
+                      <span className="text-[9.5px] font-mono font-normal text-zinc-400/85 tabular-nums select-none whitespace-nowrap">
+                        {APP_VERSION_DISPLAY_TAG}
+                      </span>
+                    )}
                   </span>
                   <span className="hidden lg:inline">{pageTitle}</span>
                 </h1>
@@ -1902,6 +2516,7 @@ export default function App() {
 
               {hubMode === 'workspace' &&
                 activeWorkspace === 'opening' &&
+                (activeTab === 'schedule' || activeTab === 'map') &&
                 canAccessOpening &&
                 canScheduleOpenings && (
                   <button
@@ -1948,18 +2563,18 @@ export default function App() {
                 title="Cẩm nang hướng dẫn sử dụng theo vai trò"
                 className="min-h-[38px] h-9 px-2.5 lg:px-3 rounded-xl border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 flex items-center justify-center gap-1.5 text-zinc-200 hover:text-white text-xs font-semibold cursor-pointer touch-manipulation shrink-0 whitespace-nowrap"
               >
-                <HelpCircle className="w-4 h-4 text-orange-400 shrink-0" />
+                <TASK_VISUALS.help_guide.icon className="w-4 h-4 text-orange-400 shrink-0" />
                 <span className="hidden lg:inline">Hướng dẫn</span>
               </button>
 
               <button
                 type="button"
                 onClick={openUnifiedNotifications}
-                aria-label="Mở thông báo"
-                title="Thông báo"
+                aria-label="Mở tin nhắn"
+                title="Tin nhắn"
                 className="hidden lg:inline-flex relative w-9 h-9 rounded-xl border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 items-center justify-center text-zinc-200 hover:text-white cursor-pointer shrink-0"
               >
-                <Bell className="w-4 h-4" />
+                <MessagesSquare className="w-4 h-4" />
                 {unreadCount > 0 && (
                   <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-mono font-bold tabular-nums flex items-center justify-center">
                     {unreadCount > 99 ? '99+' : unreadCount}
@@ -1972,9 +2587,15 @@ export default function App() {
                 onClick={() => setHubMode('profile')}
                 aria-label="Mở hồ sơ cá nhân"
                 title={currentUser.internalName}
-                className="hidden lg:inline-flex w-9 h-9 rounded-full bg-gradient-to-br from-[#ea580c] to-[#9a3412] text-white text-xs font-bold items-center justify-center ring-1 ring-white/20 cursor-pointer shrink-0"
+                className="hidden lg:inline-flex w-9 h-9 rounded-full items-center justify-center ring-1 ring-white/20 cursor-pointer shrink-0 overflow-hidden"
               >
-                {userInitials}
+                <UserAvatar
+                  name={currentUser.internalName}
+                  avatarDataUrl={currentUser.avatarDataUrl}
+                  size="md"
+                  toneClassName="bg-gradient-to-br from-[#ea580c] to-[#9a3412] text-white"
+                  className="border-0"
+                />
               </button>
 
               {(() => {
@@ -2041,6 +2662,11 @@ export default function App() {
 
         {/* Viewport Content */}
         <main className="flex-1 p-3.5 sm:p-4 lg:p-6 pb-24 lg:pb-8 max-w-[1600px] w-full mx-auto space-y-4">
+          <ErrorBoundary
+            key={`${hubMode}:${activeWorkspace}:${activeTab}:${takeawayTab}`}
+            scope="section"
+            onNavigateHome={() => setHubMode('home')}
+          >
           {!pushBannerDismissed &&
             !pushState.isSubscribed &&
             (pushState.isSupported || pushState.isIOSNeedsInstall) && (
@@ -2057,7 +2683,7 @@ export default function App() {
                     </div>
                     <div className="text-[11px] text-zinc-400">
                       {pushState.isIOSNeedsInstall
-                        ? 'Nhấn Chia sẻ → Thêm vào Màn hình chính, sau đó bật thông báo trong tab Thông báo.'
+                        ? 'Nhấn Chia sẻ → Thêm vào Màn hình chính, sau đó bật thông báo trong mục Tin nhắn -> Tin nhắn vận hành.'
                         : 'Nhận thông báo lịch mới và nhắc lịch lúc 18:00 ngay cả khi đóng app.'}
                     </div>
                   </div>
@@ -2119,28 +2745,33 @@ export default function App() {
                 kiosks={takeawayKiosks}
                 shifts={kioskShifts}
                 attendances={kioskAttendances}
+                kioskChecklistTemplates={kioskChecklistTemplates}
+                kioskShiftSwaps={kioskShiftSwaps}
                 adjustmentRequests={attendanceAdjustmentRequests}
                 salaryAdvanceRequests={salaryAdvanceRequests}
                 openings={snapshot.openings}
                 assignments={snapshot.assignments}
+                openingAttendances={openingAttendances}
                 dayOffs={snapshot.dayOffs}
                 users={snapshot.users}
                 unreadNotificationsCount={unreadCount}
+                feedbackPendingCount={feedbackPendingCount}
+                unconfirmedPayslipCount={unconfirmedPayslipSummary.count}
+                disputedPayslipCount={disputedPayslipSummary.count}
                 onCheckIn={checkInKioskShift}
                 onCheckOut={checkOutKioskShift}
+                onCheckInOpeningAssignment={checkInOpeningAssignment}
+                onCheckOutOpeningAssignment={checkOutOpeningAssignment}
                 onReviewAdjustment={reviewAttendanceAdjustment}
                 onReviewAdvance={reviewSalaryAdvance}
                 onOpenTakeawayAttendance={(mode) => openTakeawayAttendanceWithMode(mode)}
-                onOpenTakeawaySalary={() => {
-                  setHubMode('workspace');
-                  setActiveWorkspace('takeaway');
-                  setTakeawayTab('tk_salary');
-                }}
+                onOpenTakeawaySalary={(mode) => openTakeawaySalaryWithMode(mode)}
                 onOpenTakeawayKiosks={() => {
                   setHubMode('workspace');
                   setActiveWorkspace('takeaway');
                   setTakeawayTab('tk_kiosks');
                 }}
+                onOpenTakeawayFeedback={(mode) => openTakeawayFeedbackWithMode(mode)}
                 onOpenOpeningSchedule={() => {
                   setHubMode('workspace');
                   setActiveWorkspace('opening');
@@ -2157,19 +2788,41 @@ export default function App() {
                 }
                 onOpenPayrollEstimate={
                   canManagePayrollConfig
-                    ? (storeFilter) => {
-                        setPayrollEstimateStoreFilter(storeFilter || 'all');
-                        setHubMode('payroll_estimate');
-                      }
+                    ? (storeFilter, opts) =>
+                        openPayrollEstimateWithTrigger({
+                          storeFilter: storeFilter || 'all',
+                          monthYM:
+                            opts?.ackFilter === 'disputed'
+                              ? disputedPayslipSummary.latestMonthYM
+                              : undefined,
+                          ackFilter: opts?.ackFilter || 'all',
+                        })
                     : undefined
                 }
-                onOpenMySalary={() => setHubMode('my_salary')}
+                onOpenMySalary={(opts) =>
+                  openMySalaryWithTrigger({
+                    monthYM: opts?.focusOfficial
+                      ? unconfirmedPayslipSummary.latestMonthYM
+                      : undefined,
+                    focusOfficial: opts?.focusOfficial,
+                  })
+                }
                 onRefreshData={() => fetchSnapshot()}
                 payrollStandardDays={payrollStandardDays}
                 staffPayrollRates={staffPayrollRates}
                 payrollEntries={payrollEntries}
+                payrollPeriods={payrollPeriods}
                 onOpenNotifications={openUnifiedNotifications}
                 onOpenTasks={() => setHubMode('tasks')}
+                onOpenUnifiedSchedule={
+                  canAccessOpening || canAccessTakeaway
+                    ? () => setHubMode('unified_schedule')
+                    : undefined
+                }
+                onOpenChecklistAudit={
+                  canAccessTakeaway ? () => setHubMode('checklist_audit') : undefined
+                }
+                checklistAlertCount={checklistAlertCount}
               />
             </Suspense>
           )}
@@ -2187,16 +2840,25 @@ export default function App() {
                 canApproveSalaryAdvances={canApproveSalaryAdvances}
                 canManagePayrollConfig={canManagePayrollConfig}
                 attendancePendingCount={attendancePendingCount}
+                shiftSwapPendingCount={shiftSwapPendingCount}
                 salaryPendingCount={salaryPendingCount}
+                feedbackPendingCount={feedbackPendingCount}
+                unconfirmedPayslipCount={unconfirmedPayslipSummary.count}
+                disputedPayslipCount={disputedPayslipSummary.count}
                 unreadNotificationsCount={unreadCount}
                 joinRequestsCount={sessionCapabilities.canApproveGoogleLink ? joinRequests.length : 0}
                 upcoming24hPendingCount={upcoming24hSummary.totalNotifications}
+                checklistAlertCount={checklistAlertCount}
+                onOpenUnifiedSchedule={
+                  canAccessOpening || canAccessTakeaway
+                    ? () => setHubMode('unified_schedule')
+                    : undefined
+                }
+                onOpenChecklistAudit={
+                  canAccessTakeaway ? () => setHubMode('checklist_audit') : undefined
+                }
                 onOpenTakeawayAttendance={(mode) => openTakeawayAttendanceWithMode(mode)}
-                onOpenTakeawaySalary={() => {
-                  setHubMode('workspace');
-                  setActiveWorkspace('takeaway');
-                  setTakeawayTab('tk_salary');
-                }}
+                onOpenTakeawaySalary={(mode) => openTakeawaySalaryWithMode(mode)}
                 onOpenTakeawayKiosks={() => {
                   setHubMode('workspace');
                   setActiveWorkspace('takeaway');
@@ -2207,11 +2869,7 @@ export default function App() {
                   setActiveWorkspace('takeaway');
                   setTakeawayTab('tk_map');
                 }}
-                onOpenTakeawayFeedback={() => {
-                  setHubMode('workspace');
-                  setActiveWorkspace('takeaway');
-                  setTakeawayTab('tk_feedback');
-                }}
+                onOpenTakeawayFeedback={(mode) => openTakeawayFeedbackWithMode(mode)}
                 onOpenOpeningSchedule={() => {
                   setHubMode('workspace');
                   setActiveWorkspace('opening');
@@ -2237,12 +2895,25 @@ export default function App() {
                   if (!canManagePayrollConfig) return;
                   setHubMode('payroll_config');
                 }}
-                onOpenPayrollEstimate={() => {
+                onOpenPayrollEstimate={(opts) => {
                   if (!canManagePayrollConfig) return;
-                  setPayrollEstimateStoreFilter('all');
-                  setHubMode('payroll_estimate');
+                  openPayrollEstimateWithTrigger({
+                    storeFilter: 'all',
+                    monthYM:
+                      opts?.ackFilter === 'disputed'
+                        ? disputedPayslipSummary.latestMonthYM
+                        : undefined,
+                    ackFilter: opts?.ackFilter || 'all',
+                  });
                 }}
-                onOpenMySalary={() => setHubMode('my_salary')}
+                onOpenMySalary={(opts) =>
+                  openMySalaryWithTrigger({
+                    monthYM: opts?.focusOfficial
+                      ? unconfirmedPayslipSummary.latestMonthYM
+                      : undefined,
+                    focusOfficial: opts?.focusOfficial,
+                  })
+                }
                 onOpenUserGuide={() => setUserGuideOpen(true)}
                 onBackHome={() => setHubMode('home')}
               />
@@ -2262,14 +2933,18 @@ export default function App() {
                 standardDaysConfigs={payrollStandardDays}
                 staffPayrollRates={staffPayrollRates}
                 payrollEntries={payrollEntries}
+                payrollPeriods={payrollPeriods}
                 onSaveStandardDays={savePayrollStandardDays}
                 onSaveStaffRate={saveStaffPayrollRate}
                 onSavePayrollEntry={savePayrollEntry}
                 onDeletePayrollEntry={deletePayrollEntry}
-                onOpenPayrollEstimate={() => {
-                  setPayrollEstimateStoreFilter('all');
-                  setHubMode('payroll_estimate');
-                }}
+                onOpenPayrollEstimate={() =>
+                  openPayrollEstimateWithTrigger({
+                    storeFilter: 'all',
+                    monthYM: disputedPayslipSummary.latestMonthYM,
+                    ackFilter: disputedPayslipSummary.count > 0 ? 'disputed' : 'all',
+                  })
+                }
                 onBack={() => setHubMode('tasks')}
               />
             </Suspense>
@@ -2287,11 +2962,24 @@ export default function App() {
                 users={snapshot.users}
                 shifts={kioskShifts}
                 attendances={kioskAttendances}
+                openings={snapshot.openings}
+                assignments={snapshot.assignments}
+                openingAttendances={openingAttendances}
                 standardDaysConfigs={payrollStandardDays}
                 staffPayrollRates={staffPayrollRates}
                 payrollEntries={payrollEntries}
                 salaryAdvanceRequests={salaryAdvanceRequests}
+                payrollPeriods={payrollPeriods}
+                officialPayslips={officialPayslips}
                 initialStoreFilter={payrollEstimateStoreFilter}
+                initialTrigger={payrollEstimateTrigger}
+                isFullHistoryLoaded={isFullHistoryLoaded}
+                historyCutoffYMD={historyCutoffYMD}
+                onEnsureHistoryForDate={ensureHistoryForDate}
+                onLoadFullHistory={loadFullHistory}
+                onClosePayrollPeriod={closePayrollPeriod}
+                onReopenPayrollPeriod={reopenPayrollPeriod}
+                onResolveOfficialPayslipDispute={resolveOfficialPayslipDispute}
                 onOpenPayrollConfig={() => setHubMode('payroll_config')}
                 onBack={() => setHubMode('home')}
               />
@@ -2306,18 +2994,82 @@ export default function App() {
                 kiosks={takeawayKiosks}
                 shifts={kioskShifts}
                 attendances={kioskAttendances}
+                openings={snapshot.openings}
+                assignments={snapshot.assignments}
+                openingAttendances={openingAttendances}
                 standardDaysConfigs={payrollStandardDays}
                 staffPayrollRates={staffPayrollRates}
                 payrollEntries={payrollEntries}
                 salaryAdvanceRequests={salaryAdvanceRequests}
+                payrollPeriods={payrollPeriods}
+                officialPayslips={officialPayslips}
+                initialTrigger={mySalaryTrigger}
+                onAcknowledgeOfficialPayslip={acknowledgeOfficialPayslip}
                 onOpenSalaryAdvances={
-                  canAccessTakeaway
+                  canAccessTakeaway ? () => openTakeawaySalaryWithMode('default') : undefined
+                }
+                onBack={() => setHubMode('tasks')}
+              />
+            </Suspense>
+          )}
+
+          {hubMode === 'unified_schedule' && (canAccessOpening || canAccessTakeaway) && (
+            <Suspense fallback={<TakeawayTabSkeleton />}>
+              <UnifiedScheduleView
+                currentUser={currentUser}
+                sessionRole={sessionCapabilities.role}
+                canAccessOpening={canAccessOpening}
+                canAccessTakeaway={canAccessTakeaway}
+                assignedStoreIds={sessionCapabilities.assignedStoreIds || []}
+                assignedKioskIds={sessionCapabilities.assignedKioskIds}
+                stores={stores}
+                kiosks={takeawayKiosks}
+                openings={snapshot.openings}
+                assignments={snapshot.assignments}
+                dayOffs={snapshot.dayOffs}
+                shifts={kioskShifts}
+                attendances={kioskAttendances}
+                openingAttendances={openingAttendances}
+                users={snapshot.users}
+                onOpenOpeningSchedule={
+                  canAccessOpening
                     ? () => {
                         setHubMode('workspace');
-                        setActiveWorkspace('takeaway');
-                        setTakeawayTab('tk_salary');
+                        setActiveWorkspace('opening');
+                        setActiveTab('schedule');
                       }
                     : undefined
+                }
+                onOpenTakeawayAttendance={
+                  canAccessTakeaway ? () => openTakeawayAttendanceWithMode('default') : undefined
+                }
+                onOpenOpeningDayOff={canAccessOpening ? handleOpenDayOff : undefined}
+                onBack={() => setHubMode('tasks')}
+              />
+            </Suspense>
+          )}
+
+          {hubMode === 'checklist_audit' && canAccessTakeaway && (
+            <Suspense fallback={<TakeawayTabSkeleton />}>
+              <ChecklistAuditView
+                currentUser={currentUser}
+                sessionRole={sessionCapabilities.role}
+                canManageAssignedKiosks={sessionCapabilities.canManageAssignedKiosks}
+                assignedStoreIds={sessionCapabilities.assignedStoreIds || []}
+                assignedKioskIds={sessionCapabilities.assignedKioskIds}
+                stores={stores}
+                kiosks={takeawayKiosks}
+                shifts={kioskShifts}
+                attendances={kioskAttendances}
+                submissions={kioskChecklistSubmissions}
+                templates={kioskChecklistTemplates}
+                feedbacks={kioskFeedbacks}
+                users={snapshot.users}
+                onSaveChecklistTemplate={
+                  sessionCapabilities.canManageAssignedKiosks ? saveKioskChecklistTemplate : undefined
+                }
+                onOpenFeedbackUnresolved={(kioskId) =>
+                  openTakeawayFeedbackWithMode('unresolved', kioskId ? { kioskId } : undefined)
                 }
                 onBack={() => setHubMode('tasks')}
               />
@@ -2335,6 +3087,7 @@ export default function App() {
                 themePreference={themePreference}
                 onChangeTheme={setThemePreference}
                 onUpdateSelfDefaultWorkspace={updateSelfDefaultWorkspace}
+                onUpdateSelfProfile={updateSelfProfile}
                 onReplayOnboardingTips={handleReplayOnboardingTips}
                 onRefreshData={() => void fetchSnapshot()}
                 onLogout={logout}
@@ -2393,10 +3146,21 @@ export default function App() {
                   kiosks={takeawayKiosks}
                   shifts={kioskShifts}
                   attendances={kioskAttendances}
+                  openings={snapshot.openings}
+                  assignments={snapshot.assignments}
+                  openingAttendances={openingAttendances}
                   adjustmentRequests={attendanceAdjustmentRequests}
+                  kioskShiftSwaps={kioskShiftSwaps}
+                  kioskChecklistTemplates={kioskChecklistTemplates}
+                  kioskChecklistSubmissions={kioskChecklistSubmissions}
+                  payrollPeriods={payrollPeriods}
                   users={snapshot.users}
                   salaryPendingCount={salaryPendingCount}
-                  onOpenSalaryAdvances={() => setTakeawayTab('tk_salary')}
+                  isFullHistoryLoaded={isFullHistoryLoaded}
+                  historyCutoffYMD={historyCutoffYMD}
+                  onEnsureHistoryForDate={ensureHistoryForDate}
+                  onLoadFullHistory={loadFullHistory}
+                  onOpenSalaryAdvances={() => openTakeawaySalaryWithMode('default')}
                   onCheckIn={checkInKioskShift}
                   onCheckOut={checkOutKioskShift}
                   onCreateManualAttendance={createManualKioskAttendance}
@@ -2405,6 +3169,10 @@ export default function App() {
                   onSubmitAdjustment={submitAttendanceAdjustment}
                   onReviewAdjustment={reviewAttendanceAdjustment}
                   onCancelAdjustment={cancelAttendanceAdjustment}
+                  onCreateShiftSwap={createKioskShiftSwap}
+                  onRespondShiftSwap={respondKioskShiftSwap}
+                  onCancelShiftSwap={cancelKioskShiftSwap}
+                  onReviewShiftSwap={reviewKioskShiftSwap}
                   onOpenScheduleModal={() => setTakeawayTab('tk_kiosks')}
                   initialAdjustmentTrigger={attendanceTrigger}
                 />
@@ -2424,9 +3192,15 @@ export default function App() {
                   stores={stores}
                   kiosks={takeawayKiosks}
                   requests={salaryAdvanceRequests}
+                  payrollPeriods={payrollPeriods}
                   canApprove={canApproveSalaryAdvances}
                   attendancePendingCount={attendancePendingCount}
-                  onOpenAttendance={() => setTakeawayTab('tk_attendance')}
+                  initialTrigger={salaryTrigger}
+                  onOpenAttendance={() =>
+                    openTakeawayAttendanceWithMode(
+                      attendancePendingCount > 0 ? 'adjustment_queue' : 'default'
+                    )
+                  }
                   onSubmitAdvance={submitSalaryAdvance}
                   onReviewAdvance={reviewSalaryAdvance}
                   onMarkDisbursed={markSalaryAdvanceDisbursed}
@@ -2446,6 +3220,8 @@ export default function App() {
                   stores={stores}
                   kiosks={takeawayKiosks}
                   shifts={kioskShifts}
+                  kioskChecklistTemplates={kioskChecklistTemplates}
+                  payrollPeriods={payrollPeriods}
                   users={snapshot.users}
                   openings={snapshot.openings}
                   assignments={snapshot.assignments}
@@ -2458,7 +3234,10 @@ export default function App() {
                   onCreateKiosk={createKiosk}
                   onUpdateKiosk={updateKiosk}
                   onToggleKioskActive={toggleKioskActive}
+                  onSaveChecklistTemplate={saveKioskChecklistTemplate}
+                  onOpenChecklistAudit={() => setHubMode('checklist_audit')}
                   onCreateShifts={createKioskShifts}
+                  onCloneWeeklyShifts={cloneWeeklyKioskShifts}
                   onDeleteShift={deleteKioskShift}
                   onCreateStore={createStore}
                   onUpdateStore={updateStore}
@@ -2503,6 +3282,7 @@ export default function App() {
                   )}
                   feedbacks={kioskFeedbacks}
                   users={snapshot.users}
+                  initialTrigger={feedbackTrigger}
                   onCreateFeedback={createKioskFeedback}
                   onUpdateFeedbackStatus={updateKioskFeedbackStatus}
                 />
@@ -2515,13 +3295,26 @@ export default function App() {
                 canAccessTakeaway &&
                 takeawayTab === 'notifications')) && (
               <Suspense fallback={<NotificationsTabSkeleton />}>
-                <NotificationsView
+                <MessagesHubView
                   currentUser={currentUser}
+                  currentUid={firebaseUser?.uid || currentUser.linkedUid || ''}
+                  actorRole={sessionCapabilities.role}
+                  actorAssignedStoreIds={sessionCapabilities.assignedStoreIds || []}
+                  actorAssignedKioskIds={sessionCapabilities.assignedKioskIds || []}
                   notifications={snapshot.notifications}
                   openings={snapshot.openings}
                   assignments={snapshot.assignments}
+                  stores={stores}
                   kiosks={takeawayKiosks}
                   pushState={pushState}
+                  chatUsers={chatUsers}
+                  chatConversations={chatConversations}
+                  chatMessages={chatMessages}
+                  chatBroadcasts={chatBroadcasts}
+                  userChatStates={userChatStates}
+                  activeChatConversationId={activeChatConversationId}
+                  onSetActiveChatConversationId={setActiveChatConversationId}
+                  externalSelectionRequest={externalMessageSelection}
                   onMarkAllRead={markAllNotificationsRead}
                   onMarkRead={markNotificationRead}
                   onRespond={handleQuickRespond}
@@ -2541,7 +3334,34 @@ export default function App() {
                         }
                       : undefined
                   }
+                  onOpenTakeawayRoute={
+                    canAccessTakeaway ? openNotificationTakeawayRoute : undefined
+                  }
+                  onOpenMySalary={(opts) => openMySalaryWithTrigger(opts)}
+                  onOpenPayrollEstimate={
+                    canManagePayrollConfig
+                      ? (opts) =>
+                          openPayrollEstimateWithTrigger({
+                            storeFilter: 'all',
+                            monthYM: opts?.monthYM,
+                            ackFilter: opts?.ackFilter || 'all',
+                          })
+                      : undefined
+                  }
                   onTestSoundAndPopup={handleTestSoundAndPopup}
+                  onOpenOrCreateDirectConversation={openOrCreateDirectConversation}
+                  onCreateGroupConversation={createGroupConversation}
+                  onUpdateGroupConversation={updateGroupConversation}
+                  onSendChatMessage={sendChatMessage}
+                  onTogglePinChatMessage={togglePinChatMessage}
+                  onRecallChatMessage={recallChatMessage}
+                  onCreateChatBroadcast={createChatBroadcast}
+                  onTogglePinChatBroadcast={togglePinChatBroadcast}
+                  onMarkConversationRead={markConversationRead}
+                  onToggleMuteConversation={toggleMuteConversation}
+                  onMarkBroadcastsRead={markBroadcastsRead}
+                  onAcknowledgeBroadcast={acknowledgeBroadcast}
+                  onToggleMuteBroadcastInbox={toggleMuteBroadcastInbox}
                 />
               </Suspense>
             )}
@@ -2587,8 +3407,13 @@ export default function App() {
           )}
 
           <footer className="lg:hidden pt-1 text-center text-[11px] text-zinc-500 dark:text-zinc-400">
-            Ứng dụng đang trong quá trình thử nghiệm.
+            Ứng dụng đang trong quá trình thử nghiệm.{' '}
+            <span aria-hidden="true">·</span>{' '}
+            <span className="font-mono tabular-nums text-[10.5px] whitespace-nowrap">
+              {APP_VERSION_DISPLAY_TAG}
+            </span>
           </footer>
+          </ErrorBoundary>
         </main>
       </div>
 
@@ -2596,7 +3421,7 @@ export default function App() {
       <FloatingBottomDock
         activeItem={activeDockItem}
         unreadCount={unreadCount}
-        tasksBadgeCount={attendancePendingCount + salaryPendingCount}
+        tasksBadgeCount={totalTasksDockBadge}
         onSelect={handleDockSelect}
       />
 
@@ -2688,6 +3513,7 @@ export default function App() {
             users={snapshot.users}
             allOpenings={snapshot.openings}
             assignments={snapshot.assignments}
+            openingAttendances={openingAttendances}
             dayOffs={snapshot.dayOffs}
             conflicts={conflicts}
             auditLogs={auditLogs}
@@ -2695,6 +3521,8 @@ export default function App() {
               fetchScopedAuditLogs({ openingId, limit: 100 })
             }
             onUpdatePic={updateOpeningPic}
+            onCheckInOpeningAssignment={checkInOpeningAssignment}
+            onCheckOutOpeningAssignment={checkOutOpeningAssignment}
             onClose={() => setSelectedOpeningId(null)}
             onEdit={(op) => {
               setSelectedOpeningId(null);
@@ -2820,7 +3648,12 @@ export default function App() {
                       className="w-full px-4 py-3 text-left hover:bg-orange-50/70 dark:hover:bg-zinc-800/70 flex items-center justify-between gap-3 cursor-pointer transition-colors"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-8 h-8 rounded-lg bg-[#f6f4ef] dark:bg-zinc-800 text-[#c2410c] dark:text-orange-400 flex items-center justify-center shrink-0">
+                        <div
+                          className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                            cmd.toneClass ||
+                            'bg-[#f6f4ef] dark:bg-zinc-800 border border-[#e6dfd3] dark:border-zinc-700 text-[#c2410c] dark:text-orange-400'
+                          }`}
+                        >
                           <Icon className="w-4 h-4" />
                         </div>
                         <div className="min-w-0">

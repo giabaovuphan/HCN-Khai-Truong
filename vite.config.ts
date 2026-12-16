@@ -1,12 +1,38 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
+import {execFileSync} from 'node:child_process';
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 const ROOT_DIR = import.meta.dirname;
+let didSyncVersionThisProcess = false;
+
+function syncAppVersionBeforeBuild(command: 'build' | 'serve'): void {
+  const lifecycle = process.env.npm_lifecycle_event || '';
+  if (
+    command !== 'build' ||
+    didSyncVersionThisProcess ||
+    process.env.SKIP_AUTO_VERSION === '1' ||
+    lifecycle === 'build' ||
+    lifecycle === 'prebuild'
+  ) {
+    return;
+  }
+  didSyncVersionThisProcess = true;
+  const scriptPath = path.resolve(ROOT_DIR, 'scripts/version-sync.ts');
+  const tsxBin = path.resolve(ROOT_DIR, 'node_modules/.bin/tsx');
+  if (!fs.existsSync(scriptPath) || !fs.existsSync(tsxBin)) {
+    return;
+  }
+  try {
+    execFileSync(tsxBin, [scriptPath], {cwd: ROOT_DIR, stdio: 'inherit'});
+  } catch (err) {
+    console.warn('[version-sync] Bỏ qua tự động đồng bộ phiên bản khi build:', err);
+  }
+}
 
 function readPackageVersion(): string {
   try {
@@ -91,7 +117,8 @@ function readFirebaseClientConfig(): Record<string, string> {
   }
 }
 
-export default defineConfig(() => {
+export default defineConfig(({command}) => {
+  syncAppVersionBeforeBuild(command);
   const appVersion = readPackageVersion();
   return {
     define: {
@@ -175,6 +202,7 @@ export default defineConfig(() => {
         injectManifest: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/assets/aistudio/!(Logo_HCN_Coffee_94717708.png)'],
         },
         devOptions: {
           enabled: true,

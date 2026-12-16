@@ -36,6 +36,10 @@ import {
   isUserPendingOpeningNoteConfirmation,
 } from '../utils/scheduleUtils';
 import { unlockNotificationAudio, useDeviceNotificationPrefs } from '../utils/notificationSound';
+import {
+  extractYearMonthFromNotificationText,
+  resolveNotificationTakeawayRoute,
+} from '../utils/taskNavigation';
 import { ClearableInput } from './ClearableFields';
 
 export interface PushNotificationControls {
@@ -77,6 +81,12 @@ interface NotificationsViewProps {
   ) => Promise<void>;
   onOpenOpening?: (opening: OpeningEvent) => void;
   onOpenTakeaway?: (tab?: 'tk_attendance' | 'tk_salary' | 'tk_kiosks' | 'tk_feedback') => void;
+  onOpenTakeawayRoute?: (notif: AppNotification) => void;
+  onOpenMySalary?: (options?: { monthYM?: string; focusOfficial?: boolean }) => void;
+  onOpenPayrollEstimate?: (options?: {
+    monthYM?: string;
+    ackFilter?: 'all' | 'disputed';
+  }) => void;
   onTestSoundAndPopup: () => Promise<void> | void;
 }
 
@@ -92,6 +102,9 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   onRespond,
   onOpenOpening,
   onOpenTakeaway,
+  onOpenTakeawayRoute,
+  onOpenMySalary,
+  onOpenPayrollEstimate,
   onTestSoundAndPopup,
 }) => {
   const [filter, setFilter] = useState<'all' | 'unread' | 'action'>('all');
@@ -687,6 +700,8 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                   notif.type === 'updated' ||
                   notif.type === 'confirmation_requested')
             );
+            const takeawayRoute = !linkedOpening ? resolveNotificationTakeawayRoute(notif) : null;
+            const notifMonthYM = extractYearMonthFromNotificationText(notif.title, notif.message);
 
             return (
               <div
@@ -736,33 +751,57 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                         <ExternalLink className="w-3 h-3" />
                       </button>
                     )}
+                    {takeawayRoute && (onOpenTakeawayRoute || onOpenTakeaway) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (onOpenTakeawayRoute) {
+                            onOpenTakeawayRoute(notif);
+                          } else if (onOpenTakeaway) {
+                            onOpenTakeaway(
+                              takeawayRoute.target === 'feedback'
+                                ? 'tk_feedback'
+                                : takeawayRoute.target === 'salary'
+                                ? 'tk_salary'
+                                : 'tk_attendance'
+                            );
+                          }
+                        }}
+                        className="min-h-[44px] px-3 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-medium rounded-lg inline-flex items-center gap-1 cursor-pointer touch-manipulation whitespace-nowrap"
+                      >
+                        <span>{takeawayRoute.label}</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </button>
+                    )}
                     {!linkedOpening &&
-                      onOpenTakeaway &&
-                      (notif.kioskId ||
-                        notif.type === 'attendance_adjustment_request' ||
-                        notif.type === 'attendance_adjustment_result' ||
-                        notif.type === 'salary_advance_request' ||
-                        notif.type === 'salary_advance_result') && (
+                      onOpenMySalary &&
+                      (notif.type === 'payroll_period_closed' ||
+                        notif.type === 'official_payslip_resolved') && (
                         <button
                           type="button"
                           onClick={() =>
-                            onOpenTakeaway(
-                              notif.type === 'kiosk_feedback'
-                                ? 'tk_feedback'
-                                : notif.type === 'salary_advance_request' ||
-                                  notif.type === 'salary_advance_result'
-                                ? 'tk_salary'
-                                : 'tk_attendance'
-                            )
+                            onOpenMySalary({ monthYM: notifMonthYM, focusOfficial: true })
                           }
-                          className="min-h-[44px] px-3 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-medium rounded-lg inline-flex items-center gap-1 cursor-pointer touch-manipulation"
+                          className="min-h-[44px] px-3 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-medium rounded-lg inline-flex items-center gap-1 cursor-pointer touch-manipulation whitespace-nowrap"
                         >
-                          <span>
-                            {notif.type === 'salary_advance_request' ||
-                            notif.type === 'salary_advance_result'
-                              ? 'Mở Ứng lương'
-                              : 'Mở Quầy Takeaway'}
-                          </span>
+                          <span>Mở Lương của tôi</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </button>
+                      )}
+                    {!linkedOpening &&
+                      onOpenPayrollEstimate &&
+                      notif.type === 'official_payslip_disputed' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenPayrollEstimate({
+                              monthYM: notifMonthYM,
+                              ackFilter: 'disputed',
+                            })
+                          }
+                          className="min-h-[44px] px-3 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-medium rounded-lg inline-flex items-center gap-1 cursor-pointer touch-manipulation whitespace-nowrap"
+                        >
+                          <span>Mở Bảng tính lương</span>
                           <ExternalLink className="w-3 h-3" />
                         </button>
                       )}

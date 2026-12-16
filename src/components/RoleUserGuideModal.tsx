@@ -11,7 +11,6 @@ import {
   X,
 } from 'lucide-react';
 import type { AppModuleId, TopWorkspace, UserRole } from '../shared/types';
-import { APP_VERSION_DISPLAY_TAG } from '../shared/appVersion';
 import { normalizeUserRole } from '../lib/firestoreValidation';
 import {
   defaultGuideFilterForWorkspace,
@@ -112,10 +111,6 @@ export const RoleUserGuideModal: React.FC<RoleUserGuideModalProps> = ({
               </h2>
               <div className="text-[11px] text-zinc-400 flex items-center gap-1.5 flex-wrap">
                 <span>Đủ 6 vai trò · 3 phân hệ</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums text-orange-400">
-                  {APP_VERSION_DISPLAY_TAG}
-                </span>
               </div>
             </div>
           </div>
