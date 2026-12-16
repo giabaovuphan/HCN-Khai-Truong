@@ -1,6 +1,8 @@
 /// <reference types="vite/client" />
 /// <reference types="vite-plugin-pwa/client" />
 
+declare const __ICON_REVISION__: string;
+
 declare module 'virtual:firebase-client-config' {
   export interface FirebaseClientConfig {
     projectId: string;

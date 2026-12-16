@@ -73,14 +73,14 @@ export const LoginView: React.FC<LoginViewProps> = ({
     <div className="min-h-[100dvh] pt-safe pb-safe bg-zinc-50 dark:bg-zinc-950 flex flex-col justify-center items-center px-4 py-10 transition-colors">
       <div className="w-full max-w-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden shadow-sm">
         <div className="bg-zinc-950 dark:bg-[#232427] px-6 py-5 flex items-center gap-3.5 border-b border-zinc-800">
-          <div className="w-12 h-12 rounded-full bg-white ring-2 ring-orange-500/40 shadow-sm overflow-hidden flex items-center justify-center shrink-0">
+          <div className="w-12 h-12 rounded-full bg-transparent ring-2 ring-orange-500/40 shadow-sm overflow-hidden flex items-center justify-center shrink-0">
             {!logoFailed ? (
               <img
                 src="/assets/aistudio/Logo_HCN_Coffee_94717708.png"
                 alt="Logo Hương Cao Nguyên Coffee"
                 referrerPolicy="no-referrer"
                 onError={() => setLogoFailed(true)}
-                className="w-full h-full object-cover"
+                className="w-full h-full object-contain"
               />
             ) : (
               <div className="w-full h-full bg-orange-600 text-white flex items-center justify-center">

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BellRing,
@@ -64,7 +64,10 @@ import {
 import { computeVirtualWindow } from '../utils/virtualScroll';
 import { ClearableInput } from './ClearableFields';
 import { DayOffCellModal, type SelectedDayOffCell } from './DayOffCellModal';
-import { UpcomingRemindersModal } from './UpcomingRemindersModal';
+
+const UpcomingRemindersModal = lazy(() =>
+  import('./UpcomingRemindersModal').then((m) => ({ default: m.UpcomingRemindersModal }))
+);
 
 const EMPTY_ASSIGNMENTS: Assignment[] = [];
 
@@ -2561,11 +2564,13 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
 
       {/* Upcoming 24h Push Reminder Preview Modal */}
       {reminderModalOpen && canCreateOpenings && onRemindUpcoming24h && upcoming24hSummary && (
-        <UpcomingRemindersModal
-          summary={upcoming24hSummary}
-          onClose={() => setReminderModalOpen(false)}
-          onConfirmSend={onRemindUpcoming24h}
-        />
+        <Suspense fallback={null}>
+          <UpcomingRemindersModal
+            summary={upcoming24hSummary}
+            onClose={() => setReminderModalOpen(false)}
+            onConfirmSend={onRemindUpcoming24h}
+          />
+        </Suspense>
       )}
     </div>
   );

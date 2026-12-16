@@ -1,7 +1,7 @@
 # Quy chuẩn Tự động Đánh giá & Cập nhật Phiên bản — HCN Staff
 
 ## 1. Chuẩn đánh số & Nguồn dữ liệu duy nhất
-- Ứng dụng sử dụng **Semantic Versioning (`MAJOR.MINOR.PATCH`)**, mốc chuẩn hiện tại là **`3.22.6`** (`v3.22.6 Beta`).
+- Ứng dụng sử dụng **Semantic Versioning (`MAJOR.MINOR.PATCH`)**, mốc chuẩn hiện tại là **`3.22.8`** (`v3.22.8 Beta`).
 - **Nguồn dữ liệu duy nhất (Single Source of Truth)**: trường `"version"` trong `package.json`.
 - Khi đóng gói/chạy phát triển (`vite.config.ts`), giá trị này tự động truyền qua `__APP_VERSION__` để hiển thị bên dưới tiêu đề **HCN Staff** và cập nhật gói PWA/Service Worker.
 
@@ -101,3 +101,5 @@ Trước khi hoàn tất bất kỳ đợt cập nhật mã nguồn nào cho ứ
 - **`v3.22.4`** (2026-12-16): Bảo trì & tinh chỉnh: bổ sung public/assets/aistudio/image_ab7b7710.png; cập nhật server.ts, src/components/MessagesHubView.tsx, src/hooks/useRealtimeSync.ts, src/sw.ts.
 - **`v3.22.5`** (2026-12-16): Bảo trì & tinh chỉnh: bổ sung public/assets/aistudio/image_2127c807.png, public/assets/aistudio/image_8741a49c.png; cập nhật firestore.rules, server.ts, src/components/MessagesHubView.tsx, src/hooks/useAppVersionSync.ts (+4 tệp).
 - **`v3.22.6`** (2026-12-16): Bảo trì & tinh chỉnh: cập nhật server.ts, src/components/NotificationsView.tsx, src/hooks/usePushNotifications.ts, src/server/pushConfig.ts.
+- **`v3.22.7`** (2026-12-16): Bảo trì & tinh chỉnh: bổ sung public/assets/aistudio/image_3b963545.png, public/assets/aistudio/image_61fe8375.png, public/assets/aistudio/image_f7d3d6e5.png; cập nhật public/favicon.ico, server.ts, src/App.tsx, src/components/GanttTimelineView.tsx (+2 tệp).
+- **`v3.22.8`** (2026-12-16): Bảo trì & tinh chỉnh: cập nhật src/App.tsx.

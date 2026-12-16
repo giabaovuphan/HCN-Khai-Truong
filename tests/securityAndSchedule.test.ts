@@ -334,7 +334,6 @@ import {
   workSessionFromTimeRange,
   computeKioskShiftEndMs,
   isKioskShiftEligibleForSwap,
-  checkUserAvailabilityForShift,
   findEligibleShiftSwapPeers,
   evaluateSwapExecutionFeasibility,
   formatActionError,
@@ -2890,9 +2889,10 @@ test('v2.8.10 Full Audit Hardening: SW auto-unregister, anti-loop guard preserva
 
   const versionHookSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useAppVersionSync.ts'), 'utf8');
   assert.equal(
-    versionHookSrc.includes('unregisterAllServiceWorkers'),
+    versionHookSrc.includes('triggerServiceWorkerUpdates()') &&
+      !versionHookSrc.includes('unregisterAllServiceWorkers'),
     true,
-    'useAppVersionSync must unregister stuck Service Workers on server version mismatch'
+    'useAppVersionSync must update Service Workers in-place via triggerServiceWorkerUpdates() without unregistering Web Push subscriptions'
   );
 
   const swSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/sw.ts'), 'utf8');
@@ -12529,11 +12529,128 @@ test('Test 108: Delayed 15-second server-side test push & countdown UI for close
   assert.equal(notifViewSrc.includes('hãy đóng hoàn toàn tác vụ app ngay'), true);
 });
 
+test('Test 109: Double-encoded sensitive path blocking, lazy modal alignment & strict build hygiene', () => {
+  // 1. Block single-, double-, and triple-URL-encoded sensitive server paths while allowing normal routes
+  assert.equal(isSensitiveServerPath('/.env'), true);
+  assert.equal(isSensitiveServerPath('/%2eenv'), true);
+  assert.equal(isSensitiveServerPath('/%252eenv'), true);
+  assert.equal(isSensitiveServerPath('/%25252eenv'), true);
+  assert.equal(isSensitiveServerPath('/%252eenv.local'), true);
+  assert.equal(isSensitiveServerPath('/%252e%252e/server.ts'), true);
+  assert.equal(isSensitiveServerPath('/data/%2561pp.db'), true);
+  assert.equal(isSensitiveServerPath('/%ZZbad'), true);
+  assert.equal(isSensitiveServerPath('/'), false);
+  assert.equal(isSensitiveServerPath('/api/health'), false);
+  assert.equal(isSensitiveServerPath('/pwa-192x192.png'), false);
 
+  // 2. GanttTimelineView lazy-loads UpcomingRemindersModal to avoid Vite INEFFECTIVE_DYNAMIC_IMPORT warning
+  const ganttSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/GanttTimelineView.tsx'), 'utf8');
+  assert.equal(ganttSrc.includes("import { UpcomingRemindersModal } from './UpcomingRemindersModal'"), false);
+  assert.equal(ganttSrc.includes("import('./UpcomingRemindersModal')"), true);
+  assert.equal(ganttSrc.includes('<Suspense fallback={null}>'), true);
 
+  // 3. package.json declares Node engines >=22.12.0 & compatible esbuild, tsconfig enables strict + noUnusedLocals
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as {
+    engines?: { node?: string };
+    devDependencies?: Record<string, string>;
+  };
+  assert.equal(pkg.engines?.node, '>=22.12.0');
+  assert.equal(pkg.devDependencies?.esbuild !== '^0.25.0', true);
 
+  const tsconfig = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'tsconfig.json'), 'utf8')) as {
+    compilerOptions?: { strict?: boolean; noUnusedLocals?: boolean };
+  };
+  assert.equal(tsconfig.compilerOptions?.strict, true);
+  assert.equal(tsconfig.compilerOptions?.noUnusedLocals, true);
+});
 
+test('Test 110: Unified circular transparent HCN brand logo across UI, PWA icons, favicon & push badges', () => {
+  const publicDir = path.resolve(process.cwd(), 'public');
+  const expectedIcons: Array<{ file: string; width: number; height: number }> = [
+    { file: 'pwa-192x192.png', width: 192, height: 192 },
+    { file: 'pwa-512x512.png', width: 512, height: 512 },
+    { file: 'pwa-maskable-512x512.png', width: 512, height: 512 },
+    { file: 'apple-touch-icon.png', width: 180, height: 180 },
+    { file: 'pwa-badge-96x96.png', width: 96, height: 96 },
+  ];
 
+  const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  for (const { file, width, height } of expectedIcons) {
+    const buf = fs.readFileSync(path.join(publicDir, file));
+    assert.equal(buf.subarray(0, 8).equals(pngSig), true, `${file} must have valid PNG signature`);
+    assert.equal(buf.readUInt32BE(16), width, `${file} width must be ${width}`);
+    assert.equal(buf.readUInt32BE(20), height, `${file} height must be ${height}`);
+    assert.equal(buf[24], 8, `${file} must be 8-bit`);
+    assert.equal(buf[25], 6, `${file} must be RGBA (colorType=6) for transparent background`);
+  }
 
+  // Multi-frame compact favicon.ico (16x16, 32x32, 48x48) < 50KB
+  const icoBuf = fs.readFileSync(path.join(publicDir, 'favicon.ico'));
+  assert.equal(icoBuf.readUInt16LE(0), 0);
+  assert.equal(icoBuf.readUInt16LE(2), 1);
+  assert.equal(icoBuf.readUInt16LE(4), 3, 'favicon.ico must contain 3 frames (16/32/48)');
+  assert.equal(icoBuf.length < 50_000, true, `favicon.ico must be compact (<50KB), got ${icoBuf.length}`);
 
+  // index.html wires favicon, apple-touch-icon, 192px icon & og:image
+  const htmlSrc = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+  assert.equal(htmlSrc.includes('property="og:image" content="/pwa-512x512.png"'), true);
+  assert.equal(htmlSrc.includes('href="/favicon.ico"'), true);
+  assert.equal(htmlSrc.includes('href="/apple-touch-icon.png"'), true);
+
+  // Notification badge consistently uses /pwa-badge-96x96.png (never /pwa-192x192.png as badge)
+  const syncSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useRealtimeSync.ts'), 'utf8');
+  assert.equal(syncSrc.includes("badge: '/pwa-192x192.png'"), false);
+
+  // App UI logo containers use transparent circular framing with object-contain
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  const loginSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/LoginView.tsx'), 'utf8');
+  assert.equal(appSrc.includes('className="w-full h-full object-contain"'), true);
+  assert.equal(loginSrc.includes('className="w-full h-full object-contain"'), true);
+});
+
+test('Test 111: Automatic Android WebAPK icon refresh & iOS icon cache-busting via content hash', () => {
+  const viteSrc = fs.readFileSync(path.resolve(process.cwd(), 'vite.config.ts'), 'utf8');
+  assert.equal(viteSrc.includes('computeBrandIconRevision'), true);
+  assert.equal(viteSrc.includes('__ICON_REVISION__'), true);
+  assert.equal(viteSrc.includes('brand-icon-cache-bust'), true);
+  assert.equal(viteSrc.includes('/pwa-192x192.png?v=${iconRevision}'), true);
+  assert.equal(viteSrc.includes('/pwa-512x512.png?v=${iconRevision}'), true);
+  assert.equal(viteSrc.includes('/pwa-maskable-512x512.png?v=${iconRevision}'), true);
+
+  const swSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/sw.ts'), 'utf8');
+  assert.equal(swSrc.includes('BRAND_ICON_PATHS'), true);
+  assert.equal(swSrc.includes("cacheName: 'app-brand-icons'"), true);
+  assert.equal(swSrc.includes('matchPrecache(options.url.pathname)'), true);
+  assert.equal(swSrc.includes('__ICON_REVISION__'), true);
+
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.equal(serverSrc.includes('isBrandIconAssetPath'), true);
+  assert.equal(serverSrc.includes("res.setHeader('Cache-Control', 'no-cache, must-revalidate')"), true);
+
+  const distManifestPath = path.resolve(process.cwd(), 'dist/manifest.webmanifest');
+  const distHtmlPath = path.resolve(process.cwd(), 'dist/index.html');
+  if (fs.existsSync(distManifestPath) && fs.existsSync(distHtmlPath)) {
+    const manifest = JSON.parse(fs.readFileSync(distManifestPath, 'utf8')) as {
+      icons?: Array<{ src?: string }>;
+    };
+    const icons = manifest.icons || [];
+    assert.ok(icons.length >= 3, 'Built manifest must list at least 3 icons');
+    const firstMatch = icons[0]?.src?.match(/\?v=([a-f0-9]{8})$/);
+    assert.ok(firstMatch, `Expected 8-char hex ?v= hash on built manifest icon, got: ${icons[0]?.src}`);
+    const rev = firstMatch[1];
+    for (const icon of icons) {
+      assert.equal(
+        icon.src?.endsWith(`?v=${rev}`),
+        true,
+        `Every built manifest icon must share hash ?v=${rev}, got ${icon.src}`
+      );
+    }
+
+    const builtHtml = fs.readFileSync(distHtmlPath, 'utf8');
+    assert.equal(builtHtml.includes(`/favicon.ico?v=${rev}`), true);
+    assert.equal(builtHtml.includes(`/pwa-192x192.png?v=${rev}`), true);
+    assert.equal(builtHtml.includes(`/apple-touch-icon.png?v=${rev}`), true);
+    assert.equal(builtHtml.includes(`/pwa-512x512.png?v=${rev}`), true);
+  }
+});
 

@@ -2,13 +2,51 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import {execFileSync} from 'node:child_process';
+import crypto from 'node:crypto';
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 const ROOT_DIR = import.meta.dirname;
+const BRAND_ICON_FILES = [
+  'pwa-192x192.png',
+  'pwa-512x512.png',
+  'pwa-maskable-512x512.png',
+  'apple-touch-icon.png',
+  'pwa-badge-96x96.png',
+  'favicon.ico',
+] as const;
 let didSyncVersionThisProcess = false;
+
+function computeBrandIconRevision(): string {
+  const hash = crypto.createHash('sha256');
+  let hashedCount = 0;
+  for (const fileName of BRAND_ICON_FILES) {
+    const filePath = path.resolve(ROOT_DIR, 'public', fileName);
+    try {
+      if (fs.existsSync(filePath)) {
+        hash.update(fileName);
+        hash.update(fs.readFileSync(filePath));
+        hashedCount++;
+      }
+    } catch {
+      // Skip unreadable file safely
+    }
+  }
+  return hashedCount > 0 ? hash.digest('hex').slice(0, 8) : 'v1';
+}
+
+function isBrandIconPath(cleanPath: string): boolean {
+  return (
+    cleanPath === '/favicon.ico' ||
+    cleanPath === '/apple-touch-icon.png' ||
+    cleanPath === '/pwa-192x192.png' ||
+    cleanPath === '/pwa-512x512.png' ||
+    cleanPath === '/pwa-maskable-512x512.png' ||
+    cleanPath === '/pwa-badge-96x96.png'
+  );
+}
 
 function syncAppVersionBeforeBuild(command: 'build' | 'serve'): void {
   const lifecycle = process.env.npm_lifecycle_event || '';
@@ -78,7 +116,9 @@ function attachNoStoreMiddleware(
       res.end(JSON.stringify({version: readPackageVersion()}));
       return;
     }
-    if (shouldDisableHttpCache(req)) {
+    if (isBrandIconPath(cleanPath)) {
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+    } else if (shouldDisableHttpCache(req)) {
       applyNoStoreHeaders(res);
       const originalWriteHead = res.writeHead.bind(res);
       res.writeHead = ((...args: Parameters<ServerResponse['writeHead']>) => {
@@ -120,11 +160,23 @@ function readFirebaseClientConfig(): Record<string, string> {
 export default defineConfig(({command}) => {
   syncAppVersionBeforeBuild(command);
   const appVersion = readPackageVersion();
+  const iconRevision = computeBrandIconRevision();
   return {
     define: {
       __APP_VERSION__: JSON.stringify(appVersion),
+      __ICON_REVISION__: JSON.stringify(iconRevision),
     },
     plugins: [
+      {
+        name: 'brand-icon-cache-bust',
+        transformIndexHtml(html: string) {
+          return html
+            .replace(/href="\/favicon\.ico"/g, `href="/favicon.ico?v=${iconRevision}"`)
+            .replace(/href="\/pwa-192x192\.png"/g, `href="/pwa-192x192.png?v=${iconRevision}"`)
+            .replace(/href="\/apple-touch-icon\.png"/g, `href="/apple-touch-icon.png?v=${iconRevision}"`)
+            .replace(/content="\/pwa-512x512\.png"/g, `content="/pwa-512x512.png?v=${iconRevision}"`);
+        },
+      },
       {
         name: 'firebase-client-config-virtual-module',
         resolveId(id: string) {
@@ -180,19 +232,19 @@ export default defineConfig(({command}) => {
           lang: 'vi',
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: `/pwa-192x192.png?v=${iconRevision}`,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: `/pwa-512x512.png?v=${iconRevision}`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: `/pwa-maskable-512x512.png?v=${iconRevision}`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',

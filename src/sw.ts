@@ -141,6 +141,42 @@ registerRoute(
   })
 );
 
+const BRAND_ICON_PATHS = new Set([
+  '/favicon.ico',
+  '/apple-touch-icon.png',
+  '/pwa-192x192.png',
+  '/pwa-512x512.png',
+  '/pwa-maskable-512x512.png',
+  '/pwa-badge-96x96.png',
+]);
+
+const brandIconStrategy = new NetworkFirst({
+  cacheName: 'app-brand-icons',
+  networkTimeoutSeconds: 3,
+  fetchOptions: {
+    cache: 'no-cache',
+  },
+  plugins: [
+    new CacheableResponsePlugin({
+      statuses: [0, 200],
+    }),
+  ],
+});
+
+// Always revalidate brand icons from the network when online so Android WebAPK / browsers refresh logos promptly, falling back to precache offline
+registerRoute(
+  ({ url }) => url.origin === sw.location.origin && BRAND_ICON_PATHS.has(url.pathname),
+  async (options) => {
+    try {
+      const response = await brandIconStrategy.handle(options);
+      if (response) return response;
+    } catch {
+      // Fall back to precached icon when offline
+    }
+    return (await matchPrecache(options.url.pathname)) || Response.error();
+  }
+);
+
 // Never cache server API calls or version handshake endpoints
 registerRoute(
   ({ url }) =>
@@ -246,8 +282,12 @@ registerRoute(
 
 // Background Web Push notification handler (runs even when app tab is closed or screen is locked)
 sw.addEventListener('push', (event) => {
-  const defaultIconUrl = new URL('/pwa-192x192.png', sw.location.origin).href;
-  const defaultBadgeUrl = new URL('/pwa-badge-96x96.png', sw.location.origin).href;
+  const iconQuery =
+    typeof __ICON_REVISION__ === 'string' && __ICON_REVISION__.trim()
+      ? `?v=${encodeURIComponent(__ICON_REVISION__.trim())}`
+      : '';
+  const defaultIconUrl = new URL(`/pwa-192x192.png${iconQuery}`, sw.location.origin).href;
+  const defaultBadgeUrl = new URL(`/pwa-badge-96x96.png${iconQuery}`, sw.location.origin).href;
 
   let payload: {
     title?: string;

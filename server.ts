@@ -905,6 +905,7 @@ async function startServer(): Promise<void> {
     // Permanent audit log retention policy: keep all audit_logs rows indefinitely
     // without time-based or row-count auto-pruning.
   }
+  pruneAuditLogsRetention();
 
   function getOrCreateVapidKeys(): { publicKey: string; privateKey: string } {
     const envPub = (process.env.VAPID_PUBLIC_KEY || '').trim();
@@ -3675,6 +3676,14 @@ async function startServer(): Promise<void> {
   });
 
   // --- VITE / STATIC SERVING ---
+  const isBrandIconAssetPath = (p: string): boolean =>
+    p.endsWith('/favicon.ico') ||
+    p.endsWith('/apple-touch-icon.png') ||
+    p.endsWith('/pwa-192x192.png') ||
+    p.endsWith('/pwa-512x512.png') ||
+    p.endsWith('/pwa-maskable-512x512.png') ||
+    p.endsWith('/pwa-badge-96x96.png');
+
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(
@@ -3690,6 +3699,8 @@ async function startServer(): Promise<void> {
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
             res.setHeader('Pragma', 'no-cache');
             res.setHeader('Expires', '0');
+          } else if (isBrandIconAssetPath(normalized)) {
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
           } else if (normalized.includes('/assets/') || normalized.includes('/fonts/')) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           }
@@ -3720,6 +3731,8 @@ async function startServer(): Promise<void> {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Pragma', 'no-cache');
         res.setHeader('Expires', '0');
+      } else if (isBrandIconAssetPath(reqPath)) {
+        res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       }
       next();
     });

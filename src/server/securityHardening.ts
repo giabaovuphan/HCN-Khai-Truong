@@ -75,7 +75,11 @@ export function isSensitiveServerPath(
   const withoutQuery = String(rawUrlPath || '').split('?')[0].split('#')[0];
   let decoded = withoutQuery;
   try {
-    decoded = decodeURIComponent(withoutQuery);
+    for (let i = 0; i < 3; i += 1) {
+      const next = decodeURIComponent(decoded);
+      if (next === decoded) break;
+      decoded = next;
+    }
   } catch {
     return true;
   }

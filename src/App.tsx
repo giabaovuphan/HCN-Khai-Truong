@@ -68,7 +68,6 @@ import {
   type TakeawayAttendanceTriggerKind,
 } from './utils/taskNavigation';
 import {
-  APP_MODULES,
   canAccessConfigTabRole,
   canActorInterveneAttendance,
   canActorReviewSalaryAdvanceStep,
@@ -1274,14 +1273,14 @@ export default function App() {
               aria-hidden="true"
               className="hcn-logo-halo-breathe absolute inset-2 rounded-full bg-orange-500/15 dark:bg-orange-400/15 pointer-events-none"
             />
-            <div className="relative w-24 h-24 rounded-full bg-white shadow-md ring-2 ring-orange-500/30 dark:ring-orange-400/35 overflow-hidden flex items-center justify-center">
+            <div className="relative w-24 h-24 rounded-full bg-transparent shadow-md ring-2 ring-orange-500/30 dark:ring-orange-400/35 overflow-hidden flex items-center justify-center">
               {!bootLogoFailed ? (
                 <img
                   src="/assets/aistudio/Logo_HCN_Coffee_94717708.png"
                   alt="Logo Hương Cao Nguyên Coffee"
                   referrerPolicy="no-referrer"
                   onError={() => setBootLogoFailed(true)}
-                  className="w-full h-full object-cover"
+                  className="w-full h-full object-contain"
                 />
               ) : (
                 <div className="w-full h-full bg-orange-50 flex items-center justify-center text-orange-600">
@@ -1377,83 +1376,6 @@ export default function App() {
   }
 
   const canScheduleOpenings = sessionCapabilities.canScheduleOpenings;
-
-  const openingNavItems: Array<{
-    id: AppTab;
-    label: string;
-    icon: LucideIcon;
-    badge?: number;
-  }> = [
-    { id: 'schedule', label: 'Lịch trình', icon: TASK_VISUALS.op_schedule.icon },
-    { id: 'map', label: 'Bản đồ', icon: TASK_VISUALS.op_map.icon },
-    { id: 'notifications', label: 'Tin nhắn', icon: TASK_VISUALS.notifications.icon, badge: unreadCount },
-  ];
-
-  const desktopTakeawayNavItems: Array<{
-    id: TakeawayTab;
-    label: string;
-    icon: LucideIcon;
-    badge?: number;
-  }> = [
-    {
-      id: 'tk_attendance',
-      label: 'Chấm công',
-      icon: TASK_VISUALS.tk_checkin.icon,
-      badge: attendancePendingCount,
-    },
-    {
-      id: 'tk_salary',
-      label: 'Ứng lương',
-      icon: TASK_VISUALS.tk_salary.icon,
-      badge: salaryPendingCount,
-    },
-    { id: 'tk_kiosks', label: 'Quầy & Ca', icon: TASK_VISUALS.tk_kiosks.icon },
-    { id: 'tk_map', label: 'Bản đồ', icon: TASK_VISUALS.tk_map.icon },
-    {
-      id: 'tk_feedback',
-      label: 'Phản hồi',
-      icon: TASK_VISUALS.tk_feedback.icon,
-      badge: feedbackPendingCount,
-    },
-    { id: 'notifications', label: 'Tin nhắn', icon: TASK_VISUALS.notifications.icon, badge: unreadCount },
-  ];
-
-  const workspaceTabs = [
-    ...APP_MODULES.filter((mod) => allowedWorkspaces.includes(mod.id)).map((mod) => ({
-      id: mod.id as TopWorkspace,
-      label: mod.id === 'opening' ? 'Khai Trương' : 'Takeaway',
-      mobileLabel: mod.id === 'opening' ? 'Khai Trương' : 'Quầy Takeaway',
-      Icon:
-        mod.id === 'opening'
-          ? TASK_GROUP_VISUALS.opening.icon
-          : TASK_GROUP_VISUALS.takeaway.icon,
-      dataTour:
-        mod.id === 'opening' ? 'workspace-opening-tab' : 'workspace-takeaway-tab',
-      badge: undefined as number | undefined,
-    })),
-    ...(canAccessConfigTab
-      ? [
-          {
-            id: 'config' as TopWorkspace,
-            label: 'Cấu hình',
-            mobileLabel: 'Cấu hình',
-            Icon: Settings,
-            dataTour: 'workspace-config-tab',
-            badge:
-              sessionCapabilities.canApproveGoogleLink && joinRequests.length > 0
-                ? joinRequests.length
-                : undefined,
-          },
-        ]
-      : []),
-  ];
-
-  const workspaceGridClass =
-    workspaceTabs.length >= 3
-      ? 'grid-cols-3'
-      : workspaceTabs.length === 2
-      ? 'grid-cols-2'
-      : 'grid-cols-1';
 
   const contextualTitle = getContextualHeaderTitle({
     hubMode,
@@ -2017,14 +1939,14 @@ export default function App() {
               sidebarCollapsed ? 'justify-center px-2' : 'px-4 gap-2.5'
             }`}
           >
-            <div className="w-8 h-8 rounded-full bg-white ring-1 ring-orange-500/40 overflow-hidden flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-full bg-transparent ring-1 ring-orange-500/40 overflow-hidden flex items-center justify-center shrink-0">
               {!bootLogoFailed ? (
                 <img
                   src="/assets/aistudio/Logo_HCN_Coffee_94717708.png"
                   alt="Logo Hương Cao Nguyên Coffee"
                   referrerPolicy="no-referrer"
                   onError={() => setBootLogoFailed(true)}
-                  className="w-full h-full object-cover"
+                  className="w-full h-full object-contain"
                 />
               ) : (
                 <div className="w-full h-full bg-orange-600 text-white flex items-center justify-center">
@@ -2501,14 +2423,14 @@ export default function App() {
                   <ArrowLeft className="w-4 h-4" />
                 </button>
               )}
-              <div className="lg:hidden w-7 h-7 rounded-full bg-white ring-1 ring-orange-500/40 overflow-hidden flex items-center justify-center shrink-0">
+              <div className="lg:hidden w-7 h-7 rounded-full bg-transparent ring-1 ring-orange-500/40 overflow-hidden flex items-center justify-center shrink-0">
                 {!bootLogoFailed ? (
                   <img
                     src="/assets/aistudio/Logo_HCN_Coffee_94717708.png"
                     alt="Logo Hương Cao Nguyên Coffee"
                     referrerPolicy="no-referrer"
                     onError={() => setBootLogoFailed(true)}
-                    className="w-full h-full object-cover"
+                    className="w-full h-full object-contain"
                   />
                 ) : (
                   <div className="w-full h-full bg-orange-600 text-white flex items-center justify-center">
