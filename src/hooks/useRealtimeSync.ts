@@ -4,6 +4,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getDoc,
   getDocs,
   limit,
@@ -20,8 +21,39 @@ import {
   writeBatch,
   type DocumentData,
   type Query,
+  type QueryDocumentSnapshot,
   type WriteBatch,
 } from 'firebase/firestore';
+
+export interface ActiveSyncScopes {
+  payroll: boolean;
+  salaryAdvance: boolean;
+  feedback: boolean;
+  checklistSubs: boolean;
+  shiftSwaps: boolean;
+  officialPayslips: boolean;
+  auditLogs: boolean;
+}
+
+const DEFAULT_SYNC_SCOPES: ActiveSyncScopes = {
+  payroll: false,
+  salaryAdvance: false,
+  feedback: false,
+  checklistSubs: false,
+  shiftSwaps: false,
+  officialPayslips: false,
+  auditLogs: false,
+};
+
+const CHAT_MESSAGES_PAGE_SIZE = 50;
+const NOTIFICATIONS_PAGE_SIZE = 60;
+const AUDIT_LOGS_PAGE_SIZE = 100;
+
+function isIndexMissingError(err: unknown): boolean {
+  const code = (err as { code?: string })?.code || '';
+  const msg = String((err as { message?: string })?.message || '').toLowerCase();
+  return code === 'failed-precondition' || msg.includes('requires an index');
+}
 import {
   computeHistoryWindowCutoffMonth,
   computeHistoryWindowCutoffYMD,
@@ -546,6 +578,25 @@ export function useRealtimeSync() {
   }, [setRoleSimulation]);
 
   const [adminDirectoryActive, setAdminDirectoryActive] = useState<boolean>(false);
+  const [activeSyncScopes, setActiveSyncScopesState] =
+    useState<ActiveSyncScopes>(DEFAULT_SYNC_SCOPES);
+  const setActiveSyncScopes = useCallback((next: Partial<ActiveSyncScopes>) => {
+    setActiveSyncScopesState((prev) => {
+      const merged: ActiveSyncScopes = { ...prev, ...next };
+      if (
+        merged.payroll === prev.payroll &&
+        merged.salaryAdvance === prev.salaryAdvance &&
+        merged.feedback === prev.feedback &&
+        merged.checklistSubs === prev.checklistSubs &&
+        merged.shiftSwaps === prev.shiftSwaps &&
+        merged.officialPayslips === prev.officialPayslips &&
+        merged.auditLogs === prev.auditLogs
+      ) {
+        return prev;
+      }
+      return merged;
+    });
+  }, []);
   const [joinRequestStatus, setJoinRequestStatus] = useState<'none' | 'pending'>('none');
 
   const [staffProfilesRaw, setStaffProfilesRaw] = useState<RawStaffProfile[]>([]);
@@ -557,7 +608,35 @@ export function useRealtimeSync() {
   assignmentsRef.current = assignments;
   const [openingsLoaded, setOpeningsLoaded] = useState<boolean>(false);
   const [assignmentsLoaded, setAssignmentsLoaded] = useState<boolean>(false);
-  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [liveNotifications, setLiveNotifications] = useState<AppNotification[]>([]);
+  const [olderNotifications, setOlderNotifications] = useState<AppNotification[]>([]);
+  const [notificationsHasMore, setNotificationsHasMore] = useState<boolean>(false);
+  const [notificationsLoadingMore, setNotificationsLoadingMore] = useState<boolean>(false);
+  const lastNotifDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const notifsIndexedRef = useRef<boolean>(true);
+  const notifications = useMemo(() => {
+    if (olderNotifications.length === 0) return liveNotifications;
+    const byId = new Map<string, AppNotification>();
+    for (const item of olderNotifications) byId.set(item.id, item);
+    for (const item of liveNotifications) byId.set(item.id, item);
+    return sortNotificationsList(Array.from(byId.values()));
+  }, [liveNotifications, olderNotifications]);
+  const setNotifications = useCallback(
+    (updater: AppNotification[] | ((prev: AppNotification[]) => AppNotification[])) => {
+      if (typeof updater === 'function') {
+        setLiveNotifications((prev) => updater(prev));
+        setOlderNotifications((prev) => (prev.length > 0 ? updater(prev) : prev));
+      } else {
+        setLiveNotifications(updater);
+        if (updater.length === 0) {
+          setOlderNotifications([]);
+          lastNotifDocRef.current = null;
+          setNotificationsHasMore(false);
+        }
+      }
+    },
+    []
+  );
   const notificationsRef = useRef<AppNotification[]>([]);
   notificationsRef.current = notifications;
   const respondInFlightKeysRef = useRef<Set<string>>(new Set());
@@ -566,6 +645,7 @@ export function useRealtimeSync() {
   const [serverAuditLogs, setServerAuditLogs] = useState<AuditLogEntry[]>([]);
   const [legacyAuditLogs, setLegacyAuditLogs] = useState<AuditLogEntry[]>([]);
   const [olderFirestoreAuditLogs, setOlderFirestoreAuditLogs] = useState<AuditLogEntry[]>([]);
+  const lastAuditDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
   const [auditTimeframe, setAuditTimeframe] = useState<AuditLogTimeframePreset>('90d');
   const [serverAuditHasMore, setServerAuditHasMore] = useState<boolean>(false);
   const [firestoreAuditHasMore, setFirestoreAuditHasMore] = useState<boolean>(false);
@@ -604,7 +684,27 @@ export function useRealtimeSync() {
   const [payrollPeriods, setPayrollPeriods] = useState<PayrollPeriod[]>([]);
   const [officialPayslips, setOfficialPayslips] = useState<OfficialPayslip[]>([]);
   const [chatConversations, setChatConversations] = useState<ChatConversation[]>([]);
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [liveChatMessages, setLiveChatMessages] = useState<ChatMessage[]>([]);
+  const [olderChatMessages, setOlderChatMessages] = useState<ChatMessage[]>([]);
+  const [chatMessagesHasMore, setChatMessagesHasMore] = useState<boolean>(false);
+  const [chatMessagesLoadingMore, setChatMessagesLoadingMore] = useState<boolean>(false);
+  const lastChatMsgDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const chatMsgsIndexedRef = useRef<boolean>(true);
+  const chatMessages = useMemo(() => {
+    if (olderChatMessages.length === 0) return liveChatMessages;
+    const byId = new Map<string, ChatMessage>();
+    for (const item of olderChatMessages) byId.set(item.id, item);
+    for (const item of liveChatMessages) byId.set(item.id, item);
+    return sortChatMessagesList(Array.from(byId.values()));
+  }, [liveChatMessages, olderChatMessages]);
+  const setChatMessages = useCallback((next: ChatMessage[]) => {
+    setLiveChatMessages(next);
+    if (next.length === 0) {
+      setOlderChatMessages([]);
+      lastChatMsgDocRef.current = null;
+      setChatMessagesHasMore(false);
+    }
+  }, []);
   const [chatBroadcasts, setChatBroadcasts] = useState<ChatBroadcast[]>([]);
   const [userChatStates, setUserChatStates] = useState<UserChatState[]>([]);
   const [activeChatConversationId, setActiveChatConversationId] = useState<string | null>(null);
@@ -1982,10 +2082,15 @@ export function useRealtimeSync() {
           }
         );
 
-    // Best-effort one-time claim of any notifications addressed to myStaffId whose recipientUid was still ''
+    // Best-effort one-time claim of legacy notifications addressed to myStaffId whose recipientUid is still ''
     if (!realSessionCapabilities.canManageSchedule && myStaffId) {
       void getDocs(
-        query(collection(db, 'notifications'), where('recipientUserId', '==', myStaffId))
+        query(
+          collection(db, 'notifications'),
+          where('recipientUserId', '==', myStaffId),
+          where('recipientUid', '==', ''),
+          limit(50)
+        )
       )
         .then(async (snap) => {
           if (isDisposed || snap.empty) return;
@@ -2002,116 +2107,156 @@ export function useRealtimeSync() {
         .catch(() => {});
     }
 
-    const notifsQuery = query(collection(db, 'notifications'), where('recipientUid', '==', uid));
-    const unsubNotifs = onSnapshot(
-      notifsQuery,
-      (snap) => {
-        const list = sortNotificationsList(snap.docs.map(mapNotificationDoc));
+    // Paginated real-time notifications listener (latest 60, deterministic orderBy + documentId with graceful fallback)
+    setOlderNotifications([]);
+    lastNotifDocRef.current = null;
+    notifsIndexedRef.current = true;
+    let activeNotifUnsub = () => {};
 
-        if (!initialNotifLoadedRef.current) {
-          for (const item of list) {
-            seenNotifIdsRef.current.add(item.id);
-          }
-          initialNotifLoadedRef.current = true;
-        } else {
-          for (const item of list) {
-            if (!seenNotifIdsRef.current.has(item.id)) {
+    const attachNotifsListener = (useIndexedOrder: boolean) => {
+      if (isDisposed) return;
+      notifsIndexedRef.current = useIndexedOrder;
+      const notifsQuery = useIndexedOrder
+        ? query(
+            collection(db, 'notifications'),
+            where('recipientUid', '==', uid),
+            orderBy('createdAt', 'desc'),
+            orderBy(documentId(), 'desc'),
+            limit(NOTIFICATIONS_PAGE_SIZE)
+          )
+        : query(
+            collection(db, 'notifications'),
+            where('recipientUid', '==', uid),
+            limit(NOTIFICATIONS_PAGE_SIZE)
+          );
+
+      activeNotifUnsub = onSnapshot(
+        notifsQuery,
+        (snap) => {
+          const list = sortNotificationsList(snap.docs.map(mapNotificationDoc));
+          lastNotifDocRef.current = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+          setNotificationsHasMore(useIndexedOrder && snap.docs.length >= NOTIFICATIONS_PAGE_SIZE);
+
+          if (!initialNotifLoadedRef.current) {
+            for (const item of list) {
               seenNotifIdsRef.current.add(item.id);
-              if (!item.isRead) {
-                void triggerDeviceNotificationAlert(item.type, item.requiresConfirmation);
+            }
+            initialNotifLoadedRef.current = true;
+          } else {
+            for (const item of list) {
+              if (!seenNotifIdsRef.current.has(item.id)) {
+                seenNotifIdsRef.current.add(item.id);
+                if (!item.isRead) {
+                  void triggerDeviceNotificationAlert(item.type, item.requiresConfirmation);
 
-                const prefs = getDeviceNotificationPrefs();
-                if (prefs.popupEnabled) {
-                  enqueuePopup({
-                    id: item.id,
-                    notificationId: item.id,
-                    type: item.type,
+                  const prefs = getDeviceNotificationPrefs();
+                  if (prefs.popupEnabled) {
+                    enqueuePopup({
+                      id: item.id,
+                      notificationId: item.id,
+                      type: item.type,
+                      title: item.title,
+                      message: item.message,
+                      openingId: item.openingId,
+                      requiresConfirmation: item.requiresConfirmation,
+                      createdAt: item.createdAt,
+                    });
+                  }
+
+                  pushToast({
                     title: item.title,
                     message: item.message,
+                    tone:
+                      item.type === 'cancelled'
+                        ? 'error'
+                        : item.requiresConfirmation
+                        ? 'warning'
+                        : 'info',
                     openingId: item.openingId,
                     requiresConfirmation: item.requiresConfirmation,
-                    createdAt: item.createdAt,
                   });
-                }
 
-                pushToast({
-                  title: item.title,
-                  message: item.message,
-                  tone:
-                    item.type === 'cancelled'
-                      ? 'error'
-                      : item.requiresConfirmation
-                      ? 'warning'
-                      : 'info',
-                  openingId: item.openingId,
-                  requiresConfirmation: item.requiresConfirmation,
-                });
+                  if (
+                    typeof Notification !== 'undefined' &&
+                    Notification.permission === 'granted' &&
+                    typeof document !== 'undefined' &&
+                    document.visibilityState === 'hidden'
+                  ) {
+                    const tag = item.openingId
+                      ? `hcn-${item.openingId}`
+                      : item.kioskId
+                      ? `hcn-kiosk-${item.kioskId}`
+                      : `hcn-${item.id}`;
+                    const tone = resolveNotificationTone(item.type, item.requiresConfirmation);
+                    const notifOptions = {
+                      body: item.message,
+                      icon: '/pwa-192x192.png',
+                      badge: '/pwa-192x192.png',
+                      tag,
+                      renotify: true,
+                      silent: false,
+                      requireInteraction: item.requiresConfirmation,
+                      vibrate: getVibrationPattern(tone),
+                      data: {
+                        url: '/',
+                        openingId: item.openingId || null,
+                      },
+                    } as NotificationOptions & { vibrate?: number[]; renotify?: boolean };
 
-                if (
-                  typeof Notification !== 'undefined' &&
-                  Notification.permission === 'granted' &&
-                  typeof document !== 'undefined' &&
-                  document.visibilityState === 'hidden'
-                ) {
-                  const tag = item.openingId
-                    ? `hcn-${item.openingId}`
-                    : item.kioskId
-                    ? `hcn-kiosk-${item.kioskId}`
-                    : `hcn-${item.id}`;
-                  const tone = resolveNotificationTone(item.type, item.requiresConfirmation);
-                  const notifOptions = {
-                    body: item.message,
-                    icon: '/pwa-192x192.png',
-                    badge: '/pwa-192x192.png',
-                    tag,
-                    renotify: true,
-                    silent: false,
-                    requireInteraction: item.requiresConfirmation,
-                    vibrate: getVibrationPattern(tone),
-                    data: {
-                      url: '/',
-                      openingId: item.openingId || null,
-                    },
-                  } as NotificationOptions & { vibrate?: number[]; renotify?: boolean };
-
-                  if ('serviceWorker' in navigator) {
-                    void navigator.serviceWorker.ready
-                      .then((reg) => reg.showNotification(item.title, notifOptions))
-                      .catch(() => {
-                        try {
-                          new Notification(item.title, { body: item.message, tag });
-                        } catch {
-                          // Ignore browser notification limits
-                        }
-                      });
-                  } else {
-                    try {
-                      new Notification(item.title, { body: item.message, tag });
-                    } catch {
-                      // Ignore iframe notification limits
+                    if ('serviceWorker' in navigator) {
+                      void navigator.serviceWorker.ready
+                        .then((reg) => reg.showNotification(item.title, notifOptions))
+                        .catch(() => {
+                          try {
+                            new Notification(item.title, { body: item.message, tag });
+                          } catch {
+                            // Ignore browser notification limits
+                          }
+                        });
+                    } else {
+                      try {
+                        new Notification(item.title, { body: item.message, tag });
+                      } catch {
+                        // Ignore iframe notification limits
+                      }
                     }
                   }
                 }
               }
             }
           }
+          setLiveNotifications(list);
+        },
+        (err) => {
+          if (useIndexedOrder && isIndexMissingError(err)) {
+            activeNotifUnsub();
+            attachNotifsListener(false);
+            return;
+          }
+          try {
+            handleFirestoreError(err, OperationType.LIST, 'notifications');
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
+          }
         }
-        setNotifications(list);
-      },
-      (err) => {
-        try {
-          handleFirestoreError(err, OperationType.LIST, 'notifications');
-        } catch (wrapped) {
-          setFatalError(wrapped as Error);
-        }
-      }
-    );
+      );
+    };
 
+    attachNotifsListener(true);
+    const unsubNotifs = () => {
+      activeNotifUnsub();
+    };
+
+    // Staff only read their own day-offs (matches hardened Firestore rules); managers/schedulers read team day-offs
     const dayOffsQuery = realSessionCapabilities.canManageSchedule
       ? isFullHistoryLoaded
         ? collection(db, 'staffDayOffs')
         : query(collection(db, 'staffDayOffs'), where('workDate', '>=', historyCutoffYMD))
-      : query(collection(db, 'staffDayOffs'), where('teamUids', 'array-contains', uid));
+      : query(
+          collection(db, 'staffDayOffs'),
+          where('userId', '==', myStaffId),
+          ...(isFullHistoryLoaded ? [] : [limit(150)])
+        );
 
     const unsubDayOffs = onSnapshot(
       dayOffsQuery,
@@ -2127,12 +2272,8 @@ export function useRealtimeSync() {
       }
     );
 
-    // Takeaway Stores, Kiosks, Shifts, Attendances & Feedbacks listeners scoped by role & module permission
+    // Core Takeaway Stores, Kiosks, Shifts & Attendances listeners scoped by role & module permission
     const isChainTakeaway = realSessionCapabilities.canManageTakeawayChain;
-    const isScopedTakeawayMgr =
-      !isChainTakeaway &&
-      (realSessionCapabilities.role === 'chain_manager' ||
-        realSessionCapabilities.role === 'store_manager');
     const isScopedAttendanceMgr =
       !isChainTakeaway && canManageAttendanceRecordsRole(realSessionCapabilities.role);
     const shouldSyncTakeaway = Boolean(
@@ -2152,7 +2293,6 @@ export function useRealtimeSync() {
         setStoresLoaded(true);
       },
       () => {
-        // Keep ready state resilient if stores index/permission lags transiently
         setStoresLoaded(true);
       }
     );
@@ -2162,20 +2302,9 @@ export function useRealtimeSync() {
     let unsubKioskShiftsOwn = () => {};
     let unsubKioskAttendancesPrimary = () => {};
     let unsubKioskAttendancesOwn = () => {};
-    let unsubKioskFeedbacksPrimary = () => {};
-    let unsubKioskFeedbacksOwn = () => {};
-    let unsubKioskShiftSwapsPrimary = () => {};
-    let unsubKioskShiftSwapsMgr = () => {};
-    let unsubKioskChecklistTemplates = () => {};
-    let unsubKioskChecklistSubsPrimary = () => {};
-    let unsubKioskChecklistSubsOwn = () => {};
-    let unsubPayrollPeriods = () => {};
-    let unsubOfficialPayslipsPrimary = () => {};
-    let unsubOfficialPayslipsOwn = () => {};
 
-    // Always sync openingAttendances & attendanceAdjustmentRequests regardless of workspace so Opening-only staff/managers can clock in/out & request adjustments
+    // Always sync openingAttendances & attendanceAdjustmentRequests regardless of workspace
     const isGlobalTakeawayViewer = isChainTakeaway;
-    const isScopedUnitMgr = !isGlobalTakeawayViewer && canManagePayrollConfigRole(realSessionCapabilities.role);
 
     const mgrOpeningAttMap = new Map<string, OpeningAttendance>();
     const ownOpeningAttMap = new Map<string, OpeningAttendance>();
@@ -2191,8 +2320,16 @@ export function useRealtimeSync() {
           ? collection(db, 'openingAttendances')
           : query(collection(db, 'openingAttendances'), where('workDate', '>=', historyCutoffYMD))
         : isScopedAttendanceMgr
-        ? query(collection(db, 'openingAttendances'), where('managerUids', 'array-contains', uid))
-        : query(collection(db, 'openingAttendances'), where('userId', '==', myStaffId));
+        ? query(
+            collection(db, 'openingAttendances'),
+            where('managerUids', 'array-contains', uid),
+            ...(isFullHistoryLoaded ? [] : [limit(250)])
+          )
+        : query(
+            collection(db, 'openingAttendances'),
+            where('userId', '==', myStaffId),
+            ...(isFullHistoryLoaded ? [] : [limit(200)])
+          );
 
     const unsubOpeningAttendancesPrimary = onSnapshot(
       primaryOpeningAttQuery,
@@ -2204,21 +2341,16 @@ export function useRealtimeSync() {
       () => {}
     );
 
+    // Removed redundant duplicate userUid listener for regular staff (userId == myStaffId already covers all own records)
     const unsubOpeningAttendancesOwn =
-      isGlobalTakeawayViewer || realSessionCapabilities.canManageSchedule
+      isGlobalTakeawayViewer || realSessionCapabilities.canManageSchedule || !isScopedAttendanceMgr
         ? () => {}
-        : isScopedAttendanceMgr
-        ? onSnapshot(
-            query(collection(db, 'openingAttendances'), where('userId', '==', myStaffId)),
-            (snap) => {
-              ownOpeningAttMap.clear();
-              for (const d of snap.docs) ownOpeningAttMap.set(d.id, mapOpeningAttendanceDoc(d));
-              emitOpeningAttendances();
-            },
-            () => {}
-          )
         : onSnapshot(
-            query(collection(db, 'openingAttendances'), where('userUid', '==', uid)),
+            query(
+              collection(db, 'openingAttendances'),
+              where('userId', '==', myStaffId),
+              ...(isFullHistoryLoaded ? [] : [limit(200)])
+            ),
             (snap) => {
               ownOpeningAttMap.clear();
               for (const d of snap.docs) ownOpeningAttMap.set(d.id, mapOpeningAttendanceDoc(d));
@@ -2236,10 +2368,20 @@ export function useRealtimeSync() {
     };
 
     const primaryAdjQuery = isGlobalTakeawayViewer
-      ? collection(db, 'attendanceAdjustmentRequests')
+      ? isFullHistoryLoaded
+        ? collection(db, 'attendanceAdjustmentRequests')
+        : query(collection(db, 'attendanceAdjustmentRequests'), limit(200))
       : isScopedAttendanceMgr
-      ? query(collection(db, 'attendanceAdjustmentRequests'), where('managerUids', 'array-contains', uid))
-      : query(collection(db, 'attendanceAdjustmentRequests'), where('userId', '==', myStaffId));
+      ? query(
+          collection(db, 'attendanceAdjustmentRequests'),
+          where('managerUids', 'array-contains', uid),
+          ...(isFullHistoryLoaded ? [] : [limit(150)])
+        )
+      : query(
+          collection(db, 'attendanceAdjustmentRequests'),
+          where('userId', '==', myStaffId),
+          ...(isFullHistoryLoaded ? [] : [limit(100)])
+        );
 
     const unsubAdjustmentsPrimary = onSnapshot(
       primaryAdjQuery,
@@ -2253,7 +2395,11 @@ export function useRealtimeSync() {
 
     const unsubAdjustmentsOwn = isScopedAttendanceMgr
       ? onSnapshot(
-          query(collection(db, 'attendanceAdjustmentRequests'), where('userId', '==', myStaffId)),
+          query(
+            collection(db, 'attendanceAdjustmentRequests'),
+            where('userId', '==', myStaffId),
+            ...(isFullHistoryLoaded ? [] : [limit(100)])
+          ),
           (snap) => {
             ownAdjMap.clear();
             for (const d of snap.docs) ownAdjMap.set(d.id, mapAttendanceAdjustmentDoc(d));
@@ -2263,32 +2409,37 @@ export function useRealtimeSync() {
         )
       : () => {};
 
-    const unsubStaffCodeConfig = onSnapshot(
-      doc(db, 'appConfig', 'staffCode'),
-      (snap) => {
+    // One-time read for rarely changing appConfig/staffCode instead of permanent listener
+    void getDoc(doc(db, 'appConfig', 'staffCode'))
+      .then((snap) => {
+        if (isDisposed) return;
         if (snap.exists()) {
           setStaffCodeConfig(mapStaffCodeConfigDoc(snap));
         } else {
           setStaffCodeConfig({ ...DEFAULT_STAFF_CODE_CONFIG });
         }
-      },
-      () => {
-        // Fallback silently to default config if read lags transiently
-      }
-    );
+      })
+      .catch(() => {});
 
-    const shouldSyncSalaryAdvance = Boolean(
-      shouldSyncTakeaway || canApproveSalaryAdvanceRole(realSessionCapabilities.role)
-    );
+    // One-time read for own staffPayrollRates/{myStaffId} so Home quick pay estimate works without opening a permanent collection listener
+    void getDoc(doc(db, 'staffPayrollRates', myStaffId))
+      .then((snap) => {
+        if (isDisposed || !snap.exists()) return;
+        const ownRate = mapStaffPayrollRateDoc(snap);
+        setStaffPayrollRates((prev) => {
+          if (prev.some((r) => r.id === ownRate.id)) return prev;
+          return [...prev, ownRate];
+        });
+      })
+      .catch(() => {});
+
+    // Initial payrollPeriods scoped fetch is handled in its own lightweight effect keyed on currentUser?.storeId
 
     if (!shouldSyncTakeaway) {
       setTakeawayKiosks([]);
       setKioskShifts([]);
       setKioskAttendances([]);
-      setKioskFeedbacks([]);
-      setKioskShiftSwaps([]);
       setKioskChecklistTemplates([]);
-      setKioskChecklistSubmissions([]);
     } else {
       const kiosksQuery = isChainTakeaway
         ? collection(db, 'takeawayKiosks')
@@ -2310,6 +2461,14 @@ export function useRealtimeSync() {
         }
       );
 
+      // One-time read for rarely changing kioskChecklistTemplates instead of permanent listener
+      void getDocs(collection(db, 'kioskChecklistTemplates'))
+        .then((snap) => {
+          if (isDisposed) return;
+          setKioskChecklistTemplates(snap.docs.map(mapKioskChecklistTemplateDoc));
+        })
+        .catch(() => {});
+
       const mgrShiftsMap = new Map<string, KioskShift>();
       const ownShiftsMap = new Map<string, KioskShift>();
       const emitKioskShifts = () => {
@@ -2323,8 +2482,16 @@ export function useRealtimeSync() {
           ? collection(db, 'kioskShifts')
           : query(collection(db, 'kioskShifts'), where('workDate', '>=', historyCutoffYMD))
         : isScopedAttendanceMgr
-        ? query(collection(db, 'kioskShifts'), where('managerUids', 'array-contains', uid))
-        : query(collection(db, 'kioskShifts'), where('userId', '==', myStaffId));
+        ? query(
+            collection(db, 'kioskShifts'),
+            where('managerUids', 'array-contains', uid),
+            ...(isFullHistoryLoaded ? [] : [limit(250)])
+          )
+        : query(
+            collection(db, 'kioskShifts'),
+            where('userId', '==', myStaffId),
+            ...(isFullHistoryLoaded ? [] : [limit(200)])
+          );
 
       unsubKioskShiftsPrimary = onSnapshot(
         primaryShiftsQuery,
@@ -2344,7 +2511,11 @@ export function useRealtimeSync() {
 
       unsubKioskShiftsOwn = isScopedAttendanceMgr
         ? onSnapshot(
-            query(collection(db, 'kioskShifts'), where('userId', '==', myStaffId)),
+            query(
+              collection(db, 'kioskShifts'),
+              where('userId', '==', myStaffId),
+              ...(isFullHistoryLoaded ? [] : [limit(200)])
+            ),
             (snap) => {
               ownShiftsMap.clear();
               for (const d of snap.docs) ownShiftsMap.set(d.id, mapKioskShiftDoc(d));
@@ -2367,8 +2538,16 @@ export function useRealtimeSync() {
           ? collection(db, 'kioskAttendances')
           : query(collection(db, 'kioskAttendances'), where('workDate', '>=', historyCutoffYMD))
         : isScopedAttendanceMgr
-        ? query(collection(db, 'kioskAttendances'), where('managerUids', 'array-contains', uid))
-        : query(collection(db, 'kioskAttendances'), where('userId', '==', myStaffId));
+        ? query(
+            collection(db, 'kioskAttendances'),
+            where('managerUids', 'array-contains', uid),
+            ...(isFullHistoryLoaded ? [] : [limit(250)])
+          )
+        : query(
+            collection(db, 'kioskAttendances'),
+            where('userId', '==', myStaffId),
+            ...(isFullHistoryLoaded ? [] : [limit(200)])
+          );
 
       unsubKioskAttendancesPrimary = onSnapshot(
         primaryAttQuery,
@@ -2388,7 +2567,11 @@ export function useRealtimeSync() {
 
       unsubKioskAttendancesOwn = isScopedAttendanceMgr
         ? onSnapshot(
-            query(collection(db, 'kioskAttendances'), where('userId', '==', myStaffId)),
+            query(
+              collection(db, 'kioskAttendances'),
+              where('userId', '==', myStaffId),
+              ...(isFullHistoryLoaded ? [] : [limit(200)])
+            ),
             (snap) => {
               ownAttMap.clear();
               for (const d of snap.docs) ownAttMap.set(d.id, mapKioskAttendanceDoc(d));
@@ -2397,299 +2580,7 @@ export function useRealtimeSync() {
             () => {}
           )
         : () => {};
-
-      const mgrFbMap = new Map<string, KioskFeedback>();
-      const ownFbMap = new Map<string, KioskFeedback>();
-      const emitKioskFeedbacks = () => {
-        const merged = new Map<string, KioskFeedback>(ownFbMap);
-        for (const [id, fb] of mgrFbMap.entries()) merged.set(id, fb);
-        setKioskFeedbacks(sortKioskFeedbacksList(Array.from(merged.values())));
-      };
-
-      const primaryFbQuery = isChainTakeaway
-        ? collection(db, 'kioskFeedbacks')
-        : isScopedTakeawayMgr
-        ? query(collection(db, 'kioskFeedbacks'), where('managerUids', 'array-contains', uid))
-        : query(collection(db, 'kioskFeedbacks'), where('userId', '==', myStaffId));
-
-      unsubKioskFeedbacksPrimary = onSnapshot(
-        primaryFbQuery,
-        (snap) => {
-          mgrFbMap.clear();
-          for (const d of snap.docs) mgrFbMap.set(d.id, mapKioskFeedbackDoc(d));
-          emitKioskFeedbacks();
-        },
-        () => {}
-      );
-
-      unsubKioskFeedbacksOwn = isScopedTakeawayMgr
-        ? onSnapshot(
-            query(collection(db, 'kioskFeedbacks'), where('userId', '==', myStaffId)),
-            (snap) => {
-              ownFbMap.clear();
-              for (const d of snap.docs) ownFbMap.set(d.id, mapKioskFeedbackDoc(d));
-              emitKioskFeedbacks();
-            },
-            () => {}
-          )
-        : () => {};
-
-      unsubKioskChecklistTemplates = onSnapshot(
-        collection(db, 'kioskChecklistTemplates'),
-        (snap) => {
-          setKioskChecklistTemplates(snap.docs.map(mapKioskChecklistTemplateDoc));
-        },
-        () => {}
-      );
-
-      const partSwapMap = new Map<string, KioskShiftSwapRequest>();
-      const mgrSwapMap = new Map<string, KioskShiftSwapRequest>();
-      const emitShiftSwaps = () => {
-        const merged = new Map<string, KioskShiftSwapRequest>(partSwapMap);
-        for (const [id, sw] of mgrSwapMap.entries()) merged.set(id, sw);
-        setKioskShiftSwaps(sortKioskShiftSwapsList(Array.from(merged.values())));
-      };
-
-      const primarySwapQuery = isGlobalTakeawayViewer
-        ? isFullHistoryLoaded
-          ? collection(db, 'kioskShiftSwaps')
-          : query(collection(db, 'kioskShiftSwaps'), where('workDate', '>=', historyCutoffYMD))
-        : query(collection(db, 'kioskShiftSwaps'), where('participantUids', 'array-contains', uid));
-
-      unsubKioskShiftSwapsPrimary = onSnapshot(
-        primarySwapQuery,
-        (snap) => {
-          partSwapMap.clear();
-          for (const d of snap.docs) partSwapMap.set(d.id, mapKioskShiftSwapDoc(d));
-          emitShiftSwaps();
-        },
-        () => {}
-      );
-
-      unsubKioskShiftSwapsMgr =
-        !isGlobalTakeawayViewer && isScopedAttendanceMgr
-          ? onSnapshot(
-              query(collection(db, 'kioskShiftSwaps'), where('managerUids', 'array-contains', uid)),
-              (snap) => {
-                mgrSwapMap.clear();
-                for (const d of snap.docs) mgrSwapMap.set(d.id, mapKioskShiftSwapDoc(d));
-                emitShiftSwaps();
-              },
-              () => {}
-            )
-          : () => {};
-
-      const mgrChecklistSubMap = new Map<string, KioskChecklistSubmission>();
-      const ownChecklistSubMap = new Map<string, KioskChecklistSubmission>();
-      const emitChecklistSubmissions = () => {
-        const merged = new Map<string, KioskChecklistSubmission>(ownChecklistSubMap);
-        for (const [id, sub] of mgrChecklistSubMap.entries()) merged.set(id, sub);
-        setKioskChecklistSubmissions(
-          Array.from(merged.values()).sort(
-            (a, b) => b.workDate.localeCompare(a.workDate) || b.submittedAt.localeCompare(a.submittedAt)
-          )
-        );
-      };
-
-      const primaryChecklistSubQuery = isGlobalTakeawayViewer
-        ? isFullHistoryLoaded
-          ? collection(db, 'kioskChecklistSubmissions')
-          : query(collection(db, 'kioskChecklistSubmissions'), where('workDate', '>=', historyCutoffYMD))
-        : isScopedAttendanceMgr
-        ? query(collection(db, 'kioskChecklistSubmissions'), where('managerUids', 'array-contains', uid))
-        : query(collection(db, 'kioskChecklistSubmissions'), where('userId', '==', myStaffId));
-
-      unsubKioskChecklistSubsPrimary = onSnapshot(
-        primaryChecklistSubQuery,
-        (snap) => {
-          mgrChecklistSubMap.clear();
-          for (const d of snap.docs) mgrChecklistSubMap.set(d.id, mapKioskChecklistSubmissionDoc(d));
-          emitChecklistSubmissions();
-        },
-        () => {}
-      );
-
-      unsubKioskChecklistSubsOwn = isScopedAttendanceMgr
-        ? onSnapshot(
-            query(collection(db, 'kioskChecklistSubmissions'), where('userId', '==', myStaffId)),
-            (snap) => {
-              ownChecklistSubMap.clear();
-              for (const d of snap.docs) ownChecklistSubMap.set(d.id, mapKioskChecklistSubmissionDoc(d));
-              emitChecklistSubmissions();
-            },
-            () => {}
-          )
-        : () => {};
     }
-
-    if (!shouldSyncSalaryAdvance) {
-      setSalaryAdvanceRequests([]);
-    } else {
-      const mgrAdvMap = new Map<string, SalaryAdvanceRequest>();
-      const ownAdvMap = new Map<string, SalaryAdvanceRequest>();
-      const emitSalaryAdvances = () => {
-        const merged = new Map<string, SalaryAdvanceRequest>(ownAdvMap);
-        for (const [id, adv] of mgrAdvMap.entries()) merged.set(id, adv);
-        setSalaryAdvanceRequests(sortSalaryAdvancesList(Array.from(merged.values())));
-      };
-
-      const primaryAdvQuery = isGlobalTakeawayViewer
-        ? isFullHistoryLoaded
-          ? collection(db, 'salaryAdvanceRequests')
-          : query(collection(db, 'salaryAdvanceRequests'), where('targetMonth', '>=', historyCutoffMonth))
-        : isScopedTakeawayMgr
-        ? query(collection(db, 'salaryAdvanceRequests'), where('managerUids', 'array-contains', uid))
-        : query(collection(db, 'salaryAdvanceRequests'), where('userId', '==', myStaffId));
-
-      unsubSalaryAdvancesPrimary = onSnapshot(
-        primaryAdvQuery,
-        (snap) => {
-          mgrAdvMap.clear();
-          for (const d of snap.docs) mgrAdvMap.set(d.id, mapSalaryAdvanceDoc(d));
-          emitSalaryAdvances();
-        },
-        () => {}
-      );
-
-      unsubSalaryAdvancesOwn = isScopedTakeawayMgr
-        ? onSnapshot(
-            query(collection(db, 'salaryAdvanceRequests'), where('userId', '==', myStaffId)),
-            (snap) => {
-              ownAdvMap.clear();
-              for (const d of snap.docs) ownAdvMap.set(d.id, mapSalaryAdvanceDoc(d));
-              emitSalaryAdvances();
-            },
-            () => {}
-          )
-        : () => {};
-    }
-
-    // Payroll Config listeners (standard working days, per-shift rates, allowances/bonuses/deductions)
-    unsubPayrollStdDays = onSnapshot(
-      collection(db, 'payrollStandardDays'),
-      (snap) => {
-        setPayrollStandardDays(
-          snap.docs.map(mapPayrollStandardDaysDoc).sort((a, b) => b.year - a.year || a.scopeKey.localeCompare(b.scopeKey))
-        );
-      },
-      () => {}
-    );
-
-    const mgrRatesMap = new Map<string, StaffPayrollRateConfig>();
-    const ownRatesMap = new Map<string, StaffPayrollRateConfig>();
-    const emitPayrollRates = () => {
-      const merged = new Map<string, StaffPayrollRateConfig>(ownRatesMap);
-      for (const [id, item] of mgrRatesMap.entries()) merged.set(id, item);
-      setStaffPayrollRates(Array.from(merged.values()));
-    };
-
-    const primaryRatesQuery = isGlobalTakeawayViewer
-      ? collection(db, 'staffPayrollRates')
-      : isScopedUnitMgr
-      ? query(collection(db, 'staffPayrollRates'), where('managerUids', 'array-contains', uid))
-      : query(collection(db, 'staffPayrollRates'), where('userId', '==', myStaffId));
-
-    unsubPayrollRatesPrimary = onSnapshot(
-      primaryRatesQuery,
-      (snap) => {
-        mgrRatesMap.clear();
-        for (const d of snap.docs) mgrRatesMap.set(d.id, mapStaffPayrollRateDoc(d));
-        emitPayrollRates();
-      },
-      () => {}
-    );
-
-    unsubPayrollRatesOwn = isScopedUnitMgr
-      ? onSnapshot(
-          query(collection(db, 'staffPayrollRates'), where('userId', '==', myStaffId)),
-          (snap) => {
-            ownRatesMap.clear();
-            for (const d of snap.docs) ownRatesMap.set(d.id, mapStaffPayrollRateDoc(d));
-            emitPayrollRates();
-          },
-          () => {}
-        )
-      : () => {};
-
-    const mgrEntriesMap = new Map<string, PayrollAdjustmentEntry>();
-    const ownEntriesMap = new Map<string, PayrollAdjustmentEntry>();
-    const emitPayrollEntries = () => {
-      const merged = new Map<string, PayrollAdjustmentEntry>(ownEntriesMap);
-      for (const [id, item] of mgrEntriesMap.entries()) merged.set(id, item);
-      setPayrollEntries(sortPayrollEntriesList(Array.from(merged.values())));
-    };
-
-    const primaryEntriesQuery = isGlobalTakeawayViewer
-      ? collection(db, 'payrollEntries')
-      : isScopedUnitMgr
-      ? query(collection(db, 'payrollEntries'), where('managerUids', 'array-contains', uid))
-      : query(collection(db, 'payrollEntries'), where('userId', '==', myStaffId));
-
-    unsubPayrollEntriesPrimary = onSnapshot(
-      primaryEntriesQuery,
-      (snap) => {
-        mgrEntriesMap.clear();
-        for (const d of snap.docs) mgrEntriesMap.set(d.id, mapPayrollEntryDoc(d));
-        emitPayrollEntries();
-      },
-      () => {}
-    );
-
-    unsubPayrollEntriesOwn = isScopedUnitMgr
-      ? onSnapshot(
-          query(collection(db, 'payrollEntries'), where('userId', '==', myStaffId)),
-          (snap) => {
-            ownEntriesMap.clear();
-            for (const d of snap.docs) ownEntriesMap.set(d.id, mapPayrollEntryDoc(d));
-            emitPayrollEntries();
-          },
-          () => {}
-        )
-      : () => {};
-
-    unsubPayrollPeriods = onSnapshot(
-      collection(db, 'payrollPeriods'),
-      (snap) => {
-        setPayrollPeriods(sortPayrollPeriodsList(snap.docs.map(mapPayrollPeriodDoc)));
-      },
-      () => {}
-    );
-
-    const mgrPayslipsMap = new Map<string, OfficialPayslip>();
-    const ownPayslipsMap = new Map<string, OfficialPayslip>();
-    const emitOfficialPayslips = () => {
-      const merged = new Map<string, OfficialPayslip>(ownPayslipsMap);
-      for (const [id, item] of mgrPayslipsMap.entries()) merged.set(id, item);
-      setOfficialPayslips(sortOfficialPayslipsList(Array.from(merged.values())));
-    };
-
-    const primaryPayslipsQuery = isGlobalTakeawayViewer
-      ? collection(db, 'officialPayslips')
-      : isScopedUnitMgr
-      ? query(collection(db, 'officialPayslips'), where('managerUids', 'array-contains', uid))
-      : query(collection(db, 'officialPayslips'), where('userId', '==', myStaffId));
-
-    unsubOfficialPayslipsPrimary = onSnapshot(
-      primaryPayslipsQuery,
-      (snap) => {
-        mgrPayslipsMap.clear();
-        for (const d of snap.docs) mgrPayslipsMap.set(d.id, mapOfficialPayslipDoc(d));
-        emitOfficialPayslips();
-      },
-      () => {}
-    );
-
-    unsubOfficialPayslipsOwn = isScopedUnitMgr
-      ? onSnapshot(
-          query(collection(db, 'officialPayslips'), where('userId', '==', myStaffId)),
-          (snap) => {
-            ownPayslipsMap.clear();
-            for (const d of snap.docs) ownPayslipsMap.set(d.id, mapOfficialPayslipDoc(d));
-            emitOfficialPayslips();
-          },
-          () => {}
-        )
-      : () => {};
 
     // Live members/{uid} listener so Admin role/active/modules/defaultWorkspace/assignedStoreIds changes apply immediately
     const unsubMember = onSnapshot(
@@ -2823,7 +2714,11 @@ export function useRealtimeSync() {
     );
 
     const unsubConversations = onSnapshot(
-      query(collection(db, 'conversations'), where('memberUids', 'array-contains', uid)),
+      query(
+        collection(db, 'conversations'),
+        where('memberUids', 'array-contains', uid),
+        limit(100)
+      ),
       (snap) => {
         const list = sortChatConversationsList(snap.docs.map(mapChatConversationDoc));
         if (!initialChatConvLoadedRef.current) {
@@ -2874,7 +2769,7 @@ export function useRealtimeSync() {
     );
 
     const unsubUserChatStates = onSnapshot(
-      query(collection(db, 'userChatStates'), where('uid', '==', uid)),
+      query(collection(db, 'userChatStates'), where('uid', '==', uid), limit(150)),
       (snap) => {
         setUserChatStates(snap.docs.map(mapUserChatStateDoc));
       },
@@ -2896,33 +2791,15 @@ export function useRealtimeSync() {
       unsubNotifs();
       unsubDayOffs();
       unsubStores();
-      unsubStaffCodeConfig();
       unsubKiosks();
       unsubKioskShiftsPrimary();
       unsubKioskShiftsOwn();
       unsubKioskAttendancesPrimary();
       unsubKioskAttendancesOwn();
-      unsubKioskFeedbacksPrimary();
-      unsubKioskFeedbacksOwn();
       unsubOpeningAttendancesPrimary();
       unsubOpeningAttendancesOwn();
       unsubAdjustmentsPrimary();
       unsubAdjustmentsOwn();
-      unsubSalaryAdvancesPrimary();
-      unsubSalaryAdvancesOwn();
-      unsubPayrollStdDays();
-      unsubPayrollRatesPrimary();
-      unsubPayrollRatesOwn();
-      unsubPayrollEntriesPrimary();
-      unsubPayrollEntriesOwn();
-      unsubKioskShiftSwapsPrimary();
-      unsubKioskShiftSwapsMgr();
-      unsubKioskChecklistTemplates();
-      unsubKioskChecklistSubsPrimary();
-      unsubKioskChecklistSubsOwn();
-      unsubPayrollPeriods();
-      unsubOfficialPayslipsPrimary();
-      unsubOfficialPayslipsOwn();
       unsubConversations();
       unsubUserChatStates();
       unsubMember();
@@ -2952,6 +2829,636 @@ export function useRealtimeSync() {
     pushToast,
     enqueuePopup,
     apiFetch,
+  ]);
+
+  // Screen-scoped listener: Kiosk Feedbacks (only mounted on Feedback / Checklist Audit / Manager Home-Tasks)
+  useEffect(() => {
+    if (!firebaseUser || authGateState !== 'ready' || !myStaffId || !activeSyncScopes.feedback) {
+      return;
+    }
+    const shouldSyncTakeaway = Boolean(
+      realSessionCapabilities.canManageUsers ||
+        canManageAttendanceRecordsRole(realSessionCapabilities.role) ||
+        resolveAllowedWorkspaces(realSessionCapabilities.allowedWorkspaces).includes('takeaway')
+    );
+    if (!shouldSyncTakeaway) {
+      setKioskFeedbacks([]);
+      return;
+    }
+    const uid = firebaseUser.uid;
+    const isChainTakeaway = realSessionCapabilities.canManageTakeawayChain;
+    const isScopedTakeawayMgr =
+      !isChainTakeaway &&
+      (realSessionCapabilities.role === 'chain_manager' ||
+        realSessionCapabilities.role === 'store_manager');
+
+    const mgrFbMap = new Map<string, KioskFeedback>();
+    const ownFbMap = new Map<string, KioskFeedback>();
+    const emitKioskFeedbacks = () => {
+      const merged = new Map<string, KioskFeedback>(ownFbMap);
+      for (const [id, fb] of mgrFbMap.entries()) merged.set(id, fb);
+      setKioskFeedbacks(sortKioskFeedbacksList(Array.from(merged.values())));
+    };
+
+    const primaryFbQuery = isChainTakeaway
+      ? isFullHistoryLoaded
+        ? collection(db, 'kioskFeedbacks')
+        : query(collection(db, 'kioskFeedbacks'), limit(150))
+      : isScopedTakeawayMgr
+      ? query(
+          collection(db, 'kioskFeedbacks'),
+          where('managerUids', 'array-contains', uid),
+          ...(isFullHistoryLoaded ? [] : [limit(150)])
+        )
+      : query(
+          collection(db, 'kioskFeedbacks'),
+          where('userId', '==', myStaffId),
+          ...(isFullHistoryLoaded ? [] : [limit(100)])
+        );
+
+    const unsubPrimary = onSnapshot(
+      primaryFbQuery,
+      (snap) => {
+        mgrFbMap.clear();
+        for (const d of snap.docs) mgrFbMap.set(d.id, mapKioskFeedbackDoc(d));
+        emitKioskFeedbacks();
+      },
+      () => {}
+    );
+
+    const unsubOwn = isScopedTakeawayMgr
+      ? onSnapshot(
+          query(
+            collection(db, 'kioskFeedbacks'),
+            where('userId', '==', myStaffId),
+            ...(isFullHistoryLoaded ? [] : [limit(100)])
+          ),
+          (snap) => {
+            ownFbMap.clear();
+            for (const d of snap.docs) ownFbMap.set(d.id, mapKioskFeedbackDoc(d));
+            emitKioskFeedbacks();
+          },
+          () => {}
+        )
+      : () => {};
+
+    return () => {
+      unsubPrimary();
+      unsubOwn();
+    };
+  }, [
+    firebaseUser,
+    authGateState,
+    myStaffId,
+    activeSyncScopes.feedback,
+    realSessionCapabilities.canManageUsers,
+    realSessionCapabilities.canManageTakeawayChain,
+    realSessionCapabilities.role,
+    realSessionCapabilities.allowedWorkspaces,
+    isFullHistoryLoaded,
+  ]);
+
+  // Screen-scoped listener: Kiosk Shift Swaps (only mounted on Home / Tasks / Takeaway Attendance)
+  useEffect(() => {
+    if (!firebaseUser || authGateState !== 'ready' || !myStaffId || !activeSyncScopes.shiftSwaps) {
+      return;
+    }
+    const shouldSyncTakeaway = Boolean(
+      realSessionCapabilities.canManageUsers ||
+        canManageAttendanceRecordsRole(realSessionCapabilities.role) ||
+        resolveAllowedWorkspaces(realSessionCapabilities.allowedWorkspaces).includes('takeaway')
+    );
+    if (!shouldSyncTakeaway) {
+      setKioskShiftSwaps([]);
+      return;
+    }
+    const uid = firebaseUser.uid;
+    const isGlobalTakeawayViewer = realSessionCapabilities.canManageTakeawayChain;
+    const isScopedAttendanceMgr =
+      !isGlobalTakeawayViewer && canManageAttendanceRecordsRole(realSessionCapabilities.role);
+
+    const partSwapMap = new Map<string, KioskShiftSwapRequest>();
+    const mgrSwapMap = new Map<string, KioskShiftSwapRequest>();
+    const emitShiftSwaps = () => {
+      const merged = new Map<string, KioskShiftSwapRequest>(partSwapMap);
+      for (const [id, sw] of mgrSwapMap.entries()) merged.set(id, sw);
+      setKioskShiftSwaps(sortKioskShiftSwapsList(Array.from(merged.values())));
+    };
+
+    const primarySwapQuery = isGlobalTakeawayViewer
+      ? isFullHistoryLoaded
+        ? collection(db, 'kioskShiftSwaps')
+        : query(collection(db, 'kioskShiftSwaps'), where('workDate', '>=', historyCutoffYMD))
+      : query(
+          collection(db, 'kioskShiftSwaps'),
+          where('participantUids', 'array-contains', uid),
+          ...(isFullHistoryLoaded ? [] : [limit(150)])
+        );
+
+    const unsubPrimary = onSnapshot(
+      primarySwapQuery,
+      (snap) => {
+        partSwapMap.clear();
+        for (const d of snap.docs) partSwapMap.set(d.id, mapKioskShiftSwapDoc(d));
+        emitShiftSwaps();
+      },
+      () => {}
+    );
+
+    const unsubMgr =
+      !isGlobalTakeawayViewer && isScopedAttendanceMgr
+        ? onSnapshot(
+            query(
+              collection(db, 'kioskShiftSwaps'),
+              where('managerUids', 'array-contains', uid),
+              ...(isFullHistoryLoaded ? [] : [limit(150)])
+            ),
+            (snap) => {
+              mgrSwapMap.clear();
+              for (const d of snap.docs) mgrSwapMap.set(d.id, mapKioskShiftSwapDoc(d));
+              emitShiftSwaps();
+            },
+            () => {}
+          )
+        : () => {};
+
+    return () => {
+      unsubPrimary();
+      unsubMgr();
+    };
+  }, [
+    firebaseUser,
+    authGateState,
+    myStaffId,
+    activeSyncScopes.shiftSwaps,
+    realSessionCapabilities.canManageUsers,
+    realSessionCapabilities.canManageTakeawayChain,
+    realSessionCapabilities.role,
+    realSessionCapabilities.allowedWorkspaces,
+    isFullHistoryLoaded,
+    historyCutoffYMD,
+  ]);
+
+  // Screen-scoped listener: Kiosk Checklist Submissions (only mounted on Checklist Audit / Attendance / Manager Home-Tasks)
+  useEffect(() => {
+    if (!firebaseUser || authGateState !== 'ready' || !myStaffId || !activeSyncScopes.checklistSubs) {
+      return;
+    }
+    const shouldSyncTakeaway = Boolean(
+      realSessionCapabilities.canManageUsers ||
+        canManageAttendanceRecordsRole(realSessionCapabilities.role) ||
+        resolveAllowedWorkspaces(realSessionCapabilities.allowedWorkspaces).includes('takeaway')
+    );
+    if (!shouldSyncTakeaway) {
+      setKioskChecklistSubmissions([]);
+      return;
+    }
+    const uid = firebaseUser.uid;
+    const isGlobalTakeawayViewer = realSessionCapabilities.canManageTakeawayChain;
+    const isScopedAttendanceMgr =
+      !isGlobalTakeawayViewer && canManageAttendanceRecordsRole(realSessionCapabilities.role);
+
+    const mgrChecklistSubMap = new Map<string, KioskChecklistSubmission>();
+    const ownChecklistSubMap = new Map<string, KioskChecklistSubmission>();
+    const emitChecklistSubmissions = () => {
+      const merged = new Map<string, KioskChecklistSubmission>(ownChecklistSubMap);
+      for (const [id, sub] of mgrChecklistSubMap.entries()) merged.set(id, sub);
+      setKioskChecklistSubmissions(
+        Array.from(merged.values()).sort(
+          (a, b) => b.workDate.localeCompare(a.workDate) || b.submittedAt.localeCompare(a.submittedAt)
+        )
+      );
+    };
+
+    const primaryChecklistSubQuery = isGlobalTakeawayViewer
+      ? isFullHistoryLoaded
+        ? collection(db, 'kioskChecklistSubmissions')
+        : query(collection(db, 'kioskChecklistSubmissions'), where('workDate', '>=', historyCutoffYMD))
+      : isScopedAttendanceMgr
+      ? query(
+          collection(db, 'kioskChecklistSubmissions'),
+          where('managerUids', 'array-contains', uid),
+          ...(isFullHistoryLoaded ? [] : [limit(200)])
+        )
+      : query(
+          collection(db, 'kioskChecklistSubmissions'),
+          where('userId', '==', myStaffId),
+          ...(isFullHistoryLoaded ? [] : [limit(150)])
+        );
+
+    const unsubPrimary = onSnapshot(
+      primaryChecklistSubQuery,
+      (snap) => {
+        mgrChecklistSubMap.clear();
+        for (const d of snap.docs) mgrChecklistSubMap.set(d.id, mapKioskChecklistSubmissionDoc(d));
+        emitChecklistSubmissions();
+      },
+      () => {}
+    );
+
+    const unsubOwn = isScopedAttendanceMgr
+      ? onSnapshot(
+          query(
+            collection(db, 'kioskChecklistSubmissions'),
+            where('userId', '==', myStaffId),
+            ...(isFullHistoryLoaded ? [] : [limit(150)])
+          ),
+          (snap) => {
+            ownChecklistSubMap.clear();
+            for (const d of snap.docs) ownChecklistSubMap.set(d.id, mapKioskChecklistSubmissionDoc(d));
+            emitChecklistSubmissions();
+          },
+          () => {}
+        )
+      : () => {};
+
+    return () => {
+      unsubPrimary();
+      unsubOwn();
+    };
+  }, [
+    firebaseUser,
+    authGateState,
+    myStaffId,
+    activeSyncScopes.checklistSubs,
+    realSessionCapabilities.canManageUsers,
+    realSessionCapabilities.canManageTakeawayChain,
+    realSessionCapabilities.role,
+    realSessionCapabilities.allowedWorkspaces,
+    isFullHistoryLoaded,
+    historyCutoffYMD,
+  ]);
+
+  // Screen-scoped listener: Salary Advance Requests (only mounted on Home / Tasks / Salary Advance / Payroll Estimate / My Salary)
+  useEffect(() => {
+    if (!firebaseUser || authGateState !== 'ready' || !myStaffId || !activeSyncScopes.salaryAdvance) {
+      return;
+    }
+    const shouldSyncTakeaway = Boolean(
+      realSessionCapabilities.canManageUsers ||
+        canManageAttendanceRecordsRole(realSessionCapabilities.role) ||
+        resolveAllowedWorkspaces(realSessionCapabilities.allowedWorkspaces).includes('takeaway')
+    );
+    const shouldSyncSalaryAdvance = Boolean(
+      shouldSyncTakeaway || canApproveSalaryAdvanceRole(realSessionCapabilities.role)
+    );
+    if (!shouldSyncSalaryAdvance) {
+      setSalaryAdvanceRequests([]);
+      return;
+    }
+    const uid = firebaseUser.uid;
+    const isGlobalTakeawayViewer = realSessionCapabilities.canManageTakeawayChain;
+    const isScopedTakeawayMgr =
+      !isGlobalTakeawayViewer &&
+      (realSessionCapabilities.role === 'chain_manager' ||
+        realSessionCapabilities.role === 'store_manager');
+
+    const mgrAdvMap = new Map<string, SalaryAdvanceRequest>();
+    const ownAdvMap = new Map<string, SalaryAdvanceRequest>();
+    const emitSalaryAdvances = () => {
+      const merged = new Map<string, SalaryAdvanceRequest>(ownAdvMap);
+      for (const [id, adv] of mgrAdvMap.entries()) merged.set(id, adv);
+      setSalaryAdvanceRequests(sortSalaryAdvancesList(Array.from(merged.values())));
+    };
+
+    const primaryAdvQuery = isGlobalTakeawayViewer
+      ? isFullHistoryLoaded
+        ? collection(db, 'salaryAdvanceRequests')
+        : query(collection(db, 'salaryAdvanceRequests'), where('targetMonth', '>=', historyCutoffMonth))
+      : isScopedTakeawayMgr
+      ? query(
+          collection(db, 'salaryAdvanceRequests'),
+          where('managerUids', 'array-contains', uid),
+          ...(isFullHistoryLoaded ? [] : [limit(150)])
+        )
+      : query(
+          collection(db, 'salaryAdvanceRequests'),
+          where('userId', '==', myStaffId),
+          ...(isFullHistoryLoaded ? [] : [limit(100)])
+        );
+
+    const unsubPrimary = onSnapshot(
+      primaryAdvQuery,
+      (snap) => {
+        mgrAdvMap.clear();
+        for (const d of snap.docs) mgrAdvMap.set(d.id, mapSalaryAdvanceDoc(d));
+        emitSalaryAdvances();
+      },
+      () => {}
+    );
+
+    const unsubOwn = isScopedTakeawayMgr
+      ? onSnapshot(
+          query(
+            collection(db, 'salaryAdvanceRequests'),
+            where('userId', '==', myStaffId),
+            ...(isFullHistoryLoaded ? [] : [limit(100)])
+          ),
+          (snap) => {
+            ownAdvMap.clear();
+            for (const d of snap.docs) ownAdvMap.set(d.id, mapSalaryAdvanceDoc(d));
+            emitSalaryAdvances();
+          },
+          () => {}
+        )
+      : () => {};
+
+    return () => {
+      unsubPrimary();
+      unsubOwn();
+    };
+  }, [
+    firebaseUser,
+    authGateState,
+    myStaffId,
+    activeSyncScopes.salaryAdvance,
+    realSessionCapabilities.canManageUsers,
+    realSessionCapabilities.canManageTakeawayChain,
+    realSessionCapabilities.role,
+    realSessionCapabilities.allowedWorkspaces,
+    isFullHistoryLoaded,
+    historyCutoffMonth,
+  ]);
+
+  // Screen-scoped listener: Payroll Config, Rates, Entries & Live Periods (only mounted on Payroll Config / Payroll Estimate / My Salary)
+  useEffect(() => {
+    if (!firebaseUser || authGateState !== 'ready' || !myStaffId || !activeSyncScopes.payroll) {
+      return;
+    }
+    let cancelled = false;
+    const uid = firebaseUser.uid;
+    const isGlobalTakeawayViewer = realSessionCapabilities.canManageTakeawayChain;
+    const isScopedUnitMgr =
+      !isGlobalTakeawayViewer && canManagePayrollConfigRole(realSessionCapabilities.role);
+    const isAnyManager =
+      realSessionCapabilities.role === 'admin' ||
+      realSessionCapabilities.role === 'owner' ||
+      realSessionCapabilities.role === 'chain_manager' ||
+      realSessionCapabilities.role === 'store_manager' ||
+      realSessionCapabilities.role === 'shop_manager';
+
+    // One-time read for rarely changing payrollStandardDays
+    void getDocs(collection(db, 'payrollStandardDays'))
+      .then((snap) => {
+        if (cancelled) return;
+        setPayrollStandardDays(
+          snap.docs
+            .map(mapPayrollStandardDaysDoc)
+            .sort((a, b) => b.year - a.year || a.scopeKey.localeCompare(b.scopeKey))
+        );
+      })
+      .catch(() => {});
+
+    const mgrRatesMap = new Map<string, StaffPayrollRateConfig>();
+    const ownRatesMap = new Map<string, StaffPayrollRateConfig>();
+    const emitPayrollRates = () => {
+      const merged = new Map<string, StaffPayrollRateConfig>(ownRatesMap);
+      for (const [id, item] of mgrRatesMap.entries()) merged.set(id, item);
+      setStaffPayrollRates(Array.from(merged.values()));
+    };
+
+    const primaryRatesQuery = isGlobalTakeawayViewer
+      ? collection(db, 'staffPayrollRates')
+      : isScopedUnitMgr
+      ? query(collection(db, 'staffPayrollRates'), where('managerUids', 'array-contains', uid))
+      : query(collection(db, 'staffPayrollRates'), where('userId', '==', myStaffId));
+
+    const unsubRatesPrimary = onSnapshot(
+      primaryRatesQuery,
+      (snap) => {
+        mgrRatesMap.clear();
+        for (const d of snap.docs) mgrRatesMap.set(d.id, mapStaffPayrollRateDoc(d));
+        emitPayrollRates();
+      },
+      () => {}
+    );
+
+    const unsubRatesOwn = isScopedUnitMgr
+      ? onSnapshot(
+          query(collection(db, 'staffPayrollRates'), where('userId', '==', myStaffId)),
+          (snap) => {
+            ownRatesMap.clear();
+            for (const d of snap.docs) ownRatesMap.set(d.id, mapStaffPayrollRateDoc(d));
+            emitPayrollRates();
+          },
+          () => {}
+        )
+      : () => {};
+
+    const mgrEntriesMap = new Map<string, PayrollAdjustmentEntry>();
+    const ownEntriesMap = new Map<string, PayrollAdjustmentEntry>();
+    const emitPayrollEntries = () => {
+      const merged = new Map<string, PayrollAdjustmentEntry>(ownEntriesMap);
+      for (const [id, item] of mgrEntriesMap.entries()) merged.set(id, item);
+      setPayrollEntries(sortPayrollEntriesList(Array.from(merged.values())));
+    };
+
+    const primaryEntriesQuery = isGlobalTakeawayViewer
+      ? isFullHistoryLoaded
+        ? collection(db, 'payrollEntries')
+        : query(collection(db, 'payrollEntries'), where('targetMonth', '>=', historyCutoffMonth))
+      : isScopedUnitMgr
+      ? query(
+          collection(db, 'payrollEntries'),
+          where('managerUids', 'array-contains', uid),
+          ...(isFullHistoryLoaded ? [] : [limit(300)])
+        )
+      : query(
+          collection(db, 'payrollEntries'),
+          where('userId', '==', myStaffId),
+          ...(isFullHistoryLoaded ? [] : [limit(150)])
+        );
+
+    const unsubEntriesPrimary = onSnapshot(
+      primaryEntriesQuery,
+      (snap) => {
+        mgrEntriesMap.clear();
+        for (const d of snap.docs) mgrEntriesMap.set(d.id, mapPayrollEntryDoc(d));
+        emitPayrollEntries();
+      },
+      () => {}
+    );
+
+    const unsubEntriesOwn = isScopedUnitMgr
+      ? onSnapshot(
+          query(
+            collection(db, 'payrollEntries'),
+            where('userId', '==', myStaffId),
+            ...(isFullHistoryLoaded ? [] : [limit(150)])
+          ),
+          (snap) => {
+            ownEntriesMap.clear();
+            for (const d of snap.docs) ownEntriesMap.set(d.id, mapPayrollEntryDoc(d));
+            emitPayrollEntries();
+          },
+          () => {}
+        )
+      : () => {};
+
+    const payrollScopeStores = resolveEffectiveUserStoreIds({
+      assignedStoreIds: realSessionCapabilities.assignedStoreIds,
+      storeId: currentUser?.storeId,
+    });
+    const periodsQuery = isAnyManager
+      ? collection(db, 'payrollPeriods')
+      : query(
+          collection(db, 'payrollPeriods'),
+          where(
+            'storeId',
+            'in',
+            Array.from(new Set(['unassigned', ...payrollScopeStores])).slice(0, 10)
+          )
+        );
+
+    const unsubPeriods = onSnapshot(
+      periodsQuery,
+      (snap) => {
+        setPayrollPeriods(sortPayrollPeriodsList(snap.docs.map(mapPayrollPeriodDoc)));
+      },
+      () => {}
+    );
+
+    return () => {
+      cancelled = true;
+      unsubRatesPrimary();
+      unsubRatesOwn();
+      unsubEntriesPrimary();
+      unsubEntriesOwn();
+      unsubPeriods();
+    };
+  }, [
+    firebaseUser,
+    authGateState,
+    myStaffId,
+    activeSyncScopes.payroll,
+    realSessionCapabilities.canManageTakeawayChain,
+    realSessionCapabilities.role,
+    realSessionCapabilities.assignedStoreIds,
+    currentUser?.storeId,
+    isFullHistoryLoaded,
+    historyCutoffMonth,
+  ]);
+
+  // One-time scoped read for payrollPeriods (lock checks across attendance/home/advance) without tearing down core listeners when currentUser.storeId resolves
+  useEffect(() => {
+    if (!firebaseUser || authGateState !== 'ready' || activeSyncScopes.payroll) return;
+    let cancelled = false;
+    const isAnyManager =
+      realSessionCapabilities.role === 'admin' ||
+      realSessionCapabilities.role === 'owner' ||
+      realSessionCapabilities.role === 'chain_manager' ||
+      realSessionCapabilities.role === 'store_manager' ||
+      realSessionCapabilities.role === 'shop_manager';
+    const staffEffectiveStoresForPeriods = resolveEffectiveUserStoreIds({
+      assignedStoreIds: realSessionCapabilities.assignedStoreIds,
+      storeId: currentUser?.storeId,
+    });
+    const initialPayrollPeriodsQuery = isAnyManager
+      ? collection(db, 'payrollPeriods')
+      : query(
+          collection(db, 'payrollPeriods'),
+          where(
+            'storeId',
+            'in',
+            Array.from(new Set(['unassigned', ...staffEffectiveStoresForPeriods])).slice(0, 10)
+          )
+        );
+    void getDocs(initialPayrollPeriodsQuery)
+      .then((snap) => {
+        if (cancelled) return;
+        setPayrollPeriods(sortPayrollPeriodsList(snap.docs.map(mapPayrollPeriodDoc)));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    firebaseUser,
+    authGateState,
+    activeSyncScopes.payroll,
+    realSessionCapabilities.role,
+    realSessionCapabilities.assignedStoreIds,
+    currentUser?.storeId,
+  ]);
+
+  // Screen-scoped listener: Official Payslips (mounted on Home / My Salary / Payroll Estimate)
+  useEffect(() => {
+    if (
+      !firebaseUser ||
+      authGateState !== 'ready' ||
+      !myStaffId ||
+      !activeSyncScopes.officialPayslips
+    ) {
+      return;
+    }
+    const uid = firebaseUser.uid;
+    const isGlobalTakeawayViewer = realSessionCapabilities.canManageTakeawayChain;
+    const isScopedUnitMgr =
+      !isGlobalTakeawayViewer && canManagePayrollConfigRole(realSessionCapabilities.role);
+
+    const mgrPayslipsMap = new Map<string, OfficialPayslip>();
+    const ownPayslipsMap = new Map<string, OfficialPayslip>();
+    const emitOfficialPayslips = () => {
+      const merged = new Map<string, OfficialPayslip>(ownPayslipsMap);
+      for (const [id, item] of mgrPayslipsMap.entries()) merged.set(id, item);
+      setOfficialPayslips(sortOfficialPayslipsList(Array.from(merged.values())));
+    };
+
+    const primaryPayslipsQuery = isGlobalTakeawayViewer
+      ? isFullHistoryLoaded
+        ? collection(db, 'officialPayslips')
+        : query(collection(db, 'officialPayslips'), where('targetMonth', '>=', historyCutoffMonth))
+      : isScopedUnitMgr
+      ? query(
+          collection(db, 'officialPayslips'),
+          where('managerUids', 'array-contains', uid),
+          ...(isFullHistoryLoaded ? [] : [limit(150)])
+        )
+      : query(
+          collection(db, 'officialPayslips'),
+          where('userId', '==', myStaffId),
+          ...(isFullHistoryLoaded ? [] : [limit(60)])
+        );
+
+    const unsubPrimary = onSnapshot(
+      primaryPayslipsQuery,
+      (snap) => {
+        mgrPayslipsMap.clear();
+        for (const d of snap.docs) mgrPayslipsMap.set(d.id, mapOfficialPayslipDoc(d));
+        emitOfficialPayslips();
+      },
+      () => {}
+    );
+
+    const unsubOwn = isScopedUnitMgr
+      ? onSnapshot(
+          query(
+            collection(db, 'officialPayslips'),
+            where('userId', '==', myStaffId),
+            ...(isFullHistoryLoaded ? [] : [limit(60)])
+          ),
+          (snap) => {
+            ownPayslipsMap.clear();
+            for (const d of snap.docs) ownPayslipsMap.set(d.id, mapOfficialPayslipDoc(d));
+            emitOfficialPayslips();
+          },
+          () => {}
+        )
+      : () => {};
+
+    return () => {
+      unsubPrimary();
+      unsubOwn();
+    };
+  }, [
+    firebaseUser,
+    authGateState,
+    myStaffId,
+    activeSyncScopes.officialPayslips,
+    realSessionCapabilities.canManageTakeawayChain,
+    realSessionCapabilities.role,
+    isFullHistoryLoaded,
+    historyCutoffMonth,
   ]);
 
   // Scoped real-time chatBroadcasts listener matching Firestore allow list predicates
@@ -3043,7 +3550,7 @@ export function useRealtimeSync() {
     if (isGlobalBroadcastReader) {
       unsubs.push(
         onSnapshot(
-          collection(db, 'chatBroadcasts'),
+          query(collection(db, 'chatBroadcasts'), orderBy('createdAt', 'desc'), limit(80)),
           (snap) => {
             const m = new Map<string, ChatBroadcast>();
             for (const d of snap.docs) m.set(d.id, mapChatBroadcastDoc(d));
@@ -3063,11 +3570,15 @@ export function useRealtimeSync() {
       const queries: Array<{ key: string; q: Query<DocumentData> }> = [
         {
           key: 'all_chain',
-          q: query(collection(db, 'chatBroadcasts'), where('targetScope', 'in', ['all', 'chain'])),
+          q: query(
+            collection(db, 'chatBroadcasts'),
+            where('targetScope', 'in', ['all', 'chain']),
+            limit(80)
+          ),
         },
         {
           key: 'own_sender',
-          q: query(collection(db, 'chatBroadcasts'), where('senderUid', '==', uid)),
+          q: query(collection(db, 'chatBroadcasts'), where('senderUid', '==', uid), limit(60)),
         },
       ];
 
@@ -3076,7 +3587,11 @@ export function useRealtimeSync() {
         if (chunk.length > 0) {
           queries.push({
             key: `stores_${i}`,
-            q: query(collection(db, 'chatBroadcasts'), where('targetStoreId', 'in', chunk)),
+            q: query(
+              collection(db, 'chatBroadcasts'),
+              where('targetStoreId', 'in', chunk),
+              limit(80)
+            ),
           });
         }
       }
@@ -3086,7 +3601,11 @@ export function useRealtimeSync() {
         if (chunk.length > 0) {
           queries.push({
             key: `kiosks_${i}`,
-            q: query(collection(db, 'chatBroadcasts'), where('targetKioskId', 'in', chunk)),
+            q: query(
+              collection(db, 'chatBroadcasts'),
+              where('targetKioskId', 'in', chunk),
+              limit(80)
+            ),
           });
         }
       }
@@ -3094,7 +3613,11 @@ export function useRealtimeSync() {
       if (myDepartment) {
         queries.push({
           key: 'dept',
-          q: query(collection(db, 'chatBroadcasts'), where('targetDepartment', '==', myDepartment)),
+          q: query(
+            collection(db, 'chatBroadcasts'),
+            where('targetDepartment', '==', myDepartment),
+            limit(80)
+          ),
         });
       }
 
@@ -3134,7 +3657,7 @@ export function useRealtimeSync() {
     pushToast,
   ]);
 
-  // Active conversation messages real-time listener
+  // Paginated active conversation messages real-time listener (latest 50 + Load More cursor)
   const hasActiveChatMembership = Boolean(
     activeChatConversationId &&
       chatConversations.some((c) => c.id === activeChatConversationId)
@@ -3150,32 +3673,63 @@ export function useRealtimeSync() {
       return;
     }
 
-    const unsub = onSnapshot(
-      collection(db, 'conversations', activeChatConversationId, 'messages'),
-      (snap) => {
-        setChatMessages(
-          sortChatMessagesList(
-            snap.docs.map((d) => mapChatMessageDoc(d, activeChatConversationId))
+    let disposed = false;
+    setOlderChatMessages([]);
+    lastChatMsgDocRef.current = null;
+    chatMsgsIndexedRef.current = true;
+    let activeUnsub = () => {};
+
+    const attachMessagesListener = (useDeterministicTieBreaker: boolean) => {
+      if (disposed) return;
+      chatMsgsIndexedRef.current = useDeterministicTieBreaker;
+      const msgsRef = collection(db, 'conversations', activeChatConversationId, 'messages');
+      const msgsQuery = useDeterministicTieBreaker
+        ? query(
+            msgsRef,
+            orderBy('createdAt', 'desc'),
+            orderBy(documentId(), 'desc'),
+            limit(CHAT_MESSAGES_PAGE_SIZE)
           )
-        );
-      },
-      (err) => {
-        try {
-          handleFirestoreError(
-            err,
-            OperationType.LIST,
-            `conversations/${activeChatConversationId}/messages`
+        : query(msgsRef, orderBy('createdAt', 'desc'), limit(CHAT_MESSAGES_PAGE_SIZE));
+
+      activeUnsub = onSnapshot(
+        msgsQuery,
+        (snap) => {
+          if (disposed) return;
+          lastChatMsgDocRef.current = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+          setChatMessagesHasMore(snap.docs.length >= CHAT_MESSAGES_PAGE_SIZE);
+          setLiveChatMessages(
+            sortChatMessagesList(
+              snap.docs.map((d) => mapChatMessageDoc(d, activeChatConversationId))
+            )
           );
-        } catch (wrapped) {
-          console.error(wrapped);
+        },
+        (err) => {
+          if (useDeterministicTieBreaker && isIndexMissingError(err)) {
+            activeUnsub();
+            attachMessagesListener(false);
+            return;
+          }
+          try {
+            handleFirestoreError(
+              err,
+              OperationType.LIST,
+              `conversations/${activeChatConversationId}/messages`
+            );
+          } catch (wrapped) {
+            console.error(wrapped);
+          }
         }
-      }
-    );
+      );
+    };
+
+    attachMessagesListener(true);
 
     return () => {
-      unsub();
+      disposed = true;
+      activeUnsub();
     };
-  }, [firebaseUser, authGateState, activeChatConversationId, hasActiveChatMembership]);
+  }, [firebaseUser, authGateState, activeChatConversationId, hasActiveChatMembership, setChatMessages]);
 
   // Hydrate cloud reminderSchedules, sentReminders & pushDevices into server reminder store once per session
   const hydratedUidRef = useRef<string | null>(null);
@@ -3207,22 +3761,18 @@ export function useRealtimeSync() {
       ? 180
       : 90;
 
-  // Permanent dual-source audit log loader (server SQLite + Firestore /auditLogs) across >= 90 days default
+  // Screen-scoped dual-source audit log loader (only active when Audit/Config/Kiosks/Opening detail is open; 100 docs/page)
   useEffect(() => {
-    if (!firebaseUser || authGateState !== 'ready' || !canViewAnyAuditLogs) {
-      setServerAuditLogs([]);
-      setLegacyAuditLogs([]);
-      setOlderFirestoreAuditLogs([]);
-      setServerAuditHasMore(false);
-      setFirestoreAuditHasMore(false);
+    if (!firebaseUser || authGateState !== 'ready' || !canViewAnyAuditLogs || !activeSyncScopes.auditLogs) {
       return;
     }
 
     let cancelled = false;
     setOlderFirestoreAuditLogs([]);
+    lastAuditDocRef.current = null;
 
     void apiFetch<{ logs?: AuditLogEntry[]; hasMore?: boolean }>(
-      `/api/audit/logs?days=${auditDaysParam}&limit=400`
+      `/api/audit/logs?days=${auditDaysParam}&limit=${AUDIT_LOGS_PAGE_SIZE}`
     )
       .then((resp) => {
         if (cancelled) return;
@@ -3240,45 +3790,86 @@ export function useRealtimeSync() {
         normalizedRole === 'admin'
     );
 
-    const firestoreAuditQuery = canViewAllFirestoreAudit
-      ? auditDaysParam === 'all'
-        ? query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(400))
+    let activeAuditUnsub = () => {};
+
+    const attachAuditListener = (useIndexedOrder: boolean) => {
+      if (cancelled) return;
+      const firestoreAuditQuery = canViewAllFirestoreAudit
+        ? auditDaysParam === 'all'
+          ? useIndexedOrder
+            ? query(
+                collection(db, 'auditLogs'),
+                orderBy('createdAt', 'desc'),
+                orderBy(documentId(), 'desc'),
+                limit(AUDIT_LOGS_PAGE_SIZE)
+              )
+            : query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(AUDIT_LOGS_PAGE_SIZE))
+          : useIndexedOrder
+          ? query(
+              collection(db, 'auditLogs'),
+              where(
+                'createdAt',
+                '>=',
+                Timestamp.fromDate(new Date(Date.now() - auditDaysParam * 86_400_000))
+              ),
+              orderBy('createdAt', 'desc'),
+              orderBy(documentId(), 'desc'),
+              limit(AUDIT_LOGS_PAGE_SIZE)
+            )
+          : query(
+              collection(db, 'auditLogs'),
+              where(
+                'createdAt',
+                '>=',
+                Timestamp.fromDate(new Date(Date.now() - auditDaysParam * 86_400_000))
+              ),
+              orderBy('createdAt', 'desc'),
+              limit(AUDIT_LOGS_PAGE_SIZE)
+            )
+        : useIndexedOrder
+        ? query(
+            collection(db, 'auditLogs'),
+            where('actorUid', '==', firebaseUser.uid),
+            orderBy('createdAt', 'desc'),
+            orderBy(documentId(), 'desc'),
+            limit(AUDIT_LOGS_PAGE_SIZE)
+          )
         : query(
             collection(db, 'auditLogs'),
-            where(
-              'createdAt',
-              '>=',
-              Timestamp.fromDate(new Date(Date.now() - auditDaysParam * 86_400_000))
-            ),
-            orderBy('createdAt', 'desc'),
-            limit(400)
-          )
-      : query(
-          collection(db, 'auditLogs'),
-          where('actorUid', '==', firebaseUser.uid),
-          limit(400)
-        );
+            where('actorUid', '==', firebaseUser.uid),
+            limit(AUDIT_LOGS_PAGE_SIZE)
+          );
 
-    const unsubAuditLogs = onSnapshot(
-      firestoreAuditQuery,
-      (snap) => {
-        if (cancelled) return;
-        setLegacyAuditLogs(sortAuditLogsList(snap.docs.map(mapAuditLogDoc)));
-        setFirestoreAuditHasMore(canViewAllFirestoreAudit && snap.docs.length >= 400);
-      },
-      () => {
-        // Keep audit UI resilient if server logs succeed while rules/index lag transiently
-      }
-    );
+      activeAuditUnsub = onSnapshot(
+        firestoreAuditQuery,
+        (snap) => {
+          if (cancelled) return;
+          lastAuditDocRef.current = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+          setLegacyAuditLogs(sortAuditLogsList(snap.docs.map(mapAuditLogDoc)));
+          setFirestoreAuditHasMore(
+            (canViewAllFirestoreAudit || useIndexedOrder) && snap.docs.length >= AUDIT_LOGS_PAGE_SIZE
+          );
+        },
+        (err) => {
+          if (useIndexedOrder && isIndexMissingError(err)) {
+            activeAuditUnsub();
+            attachAuditListener(false);
+          }
+        }
+      );
+    };
+
+    attachAuditListener(true);
 
     return () => {
       cancelled = true;
-      unsubAuditLogs();
+      activeAuditUnsub();
     };
   }, [
     firebaseUser,
     authGateState,
     canViewAnyAuditLogs,
+    activeSyncScopes.auditLogs,
     auditDaysParam,
     realSessionCapabilities.canApproveGoogleLink,
     realSessionCapabilities.role,
@@ -3535,6 +4126,7 @@ export function useRealtimeSync() {
     }
     purgeLegacyBrowserCaches();
     setAdminDirectoryActive(false);
+    setActiveSyncScopesState(DEFAULT_SYNC_SCOPES);
     setRoleSimulationState(null);
     setRealSessionCapabilities(DEFAULT_CAPABILITIES);
     setStaffPrivateMap({});
@@ -3543,10 +4135,13 @@ export function useRealtimeSync() {
     setServerAuditLogs([]);
     setLegacyAuditLogs([]);
     setOlderFirestoreAuditLogs([]);
+    lastAuditDocRef.current = null;
     setServerAuditHasMore(false);
     setFirestoreAuditHasMore(false);
     setAuditLoadingMore(false);
     setAuditTimeframe('90d');
+    setNotifications([]);
+    setNotificationsLoadingMore(false);
     setStores([]);
     setStoresLoaded(false);
     setTakeawayKiosks([]);
@@ -3566,11 +4161,12 @@ export function useRealtimeSync() {
     setOfficialPayslips([]);
     setChatConversations([]);
     setChatMessages([]);
+    setChatMessagesLoadingMore(false);
     setChatBroadcasts([]);
     setUserChatStates([]);
     setActiveChatConversationId(null);
     await signOut(auth);
-  }, [firebaseUser?.uid]);
+  }, [firebaseUser?.uid, setNotifications, setChatMessages]);
 
   const recordAuditLog = useCallback(
     async (input: {
@@ -3712,6 +4308,103 @@ export function useRealtimeSync() {
     [firebaseUser, authGateState, canViewAnyAuditLogs, auditDaysParam, apiFetch]
   );
 
+  const loadMoreNotifications = useCallback(async () => {
+    if (
+      !firebaseUser ||
+      authGateState !== 'ready' ||
+      notificationsLoadingMore ||
+      !notificationsHasMore ||
+      !notifsIndexedRef.current ||
+      !lastNotifDocRef.current
+    ) {
+      return;
+    }
+    setNotificationsLoadingMore(true);
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, 'notifications'),
+          where('recipientUid', '==', firebaseUser.uid),
+          orderBy('createdAt', 'desc'),
+          orderBy(documentId(), 'desc'),
+          startAfter(lastNotifDocRef.current),
+          limit(NOTIFICATIONS_PAGE_SIZE)
+        )
+      );
+      if (snap.docs.length > 0) {
+        lastNotifDocRef.current = snap.docs[snap.docs.length - 1];
+        const nextItems = snap.docs.map(mapNotificationDoc);
+        for (const item of nextItems) {
+          seenNotifIdsRef.current.add(item.id);
+        }
+        setOlderNotifications((prev) => {
+          const byId = new Map<string, AppNotification>();
+          for (const item of prev) byId.set(item.id, item);
+          for (const item of nextItems) byId.set(item.id, item);
+          return sortNotificationsList(Array.from(byId.values()));
+        });
+      }
+      setNotificationsHasMore(snap.docs.length >= NOTIFICATIONS_PAGE_SIZE);
+    } catch {
+      setNotificationsHasMore(false);
+    } finally {
+      setNotificationsLoadingMore(false);
+    }
+  }, [firebaseUser, authGateState, notificationsLoadingMore, notificationsHasMore]);
+
+  const loadOlderChatMessages = useCallback(async () => {
+    if (
+      !firebaseUser ||
+      authGateState !== 'ready' ||
+      !activeChatConversationId ||
+      chatMessagesLoadingMore ||
+      !chatMessagesHasMore ||
+      !lastChatMsgDocRef.current
+    ) {
+      return;
+    }
+    setChatMessagesLoadingMore(true);
+    try {
+      const msgsRef = collection(db, 'conversations', activeChatConversationId, 'messages');
+      const nextQuery = chatMsgsIndexedRef.current
+        ? query(
+            msgsRef,
+            orderBy('createdAt', 'desc'),
+            orderBy(documentId(), 'desc'),
+            startAfter(lastChatMsgDocRef.current),
+            limit(CHAT_MESSAGES_PAGE_SIZE)
+          )
+        : query(
+            msgsRef,
+            orderBy('createdAt', 'desc'),
+            startAfter(lastChatMsgDocRef.current),
+            limit(CHAT_MESSAGES_PAGE_SIZE)
+          );
+      const snap = await getDocs(nextQuery);
+      if (snap.docs.length > 0) {
+        lastChatMsgDocRef.current = snap.docs[snap.docs.length - 1];
+        const nextItems = snap.docs.map((d) => mapChatMessageDoc(d, activeChatConversationId));
+        setOlderChatMessages((prev) => {
+          const byId = new Map<string, ChatMessage>();
+          for (const item of prev) byId.set(item.id, item);
+          for (const item of nextItems) byId.set(item.id, item);
+          return sortChatMessagesList(Array.from(byId.values()));
+        });
+      }
+      setChatMessagesHasMore(snap.docs.length >= CHAT_MESSAGES_PAGE_SIZE);
+    } catch {
+      setChatMessagesHasMore(false);
+    } finally {
+      setChatMessagesLoadingMore(false);
+    }
+  }, [
+    firebaseUser,
+    authGateState,
+    activeChatConversationId,
+    chatMessagesLoadingMore,
+    chatMessagesHasMore,
+  ]);
+
   const loadMoreOlderAuditLogs = useCallback(async () => {
     if (!firebaseUser || authGateState !== 'ready' || !canViewAnyAuditLogs || auditLoadingMore) {
       return;
@@ -3719,7 +4412,7 @@ export function useRealtimeSync() {
     const datedLogs = auditLogs.filter((item) => Boolean(item.createdAt));
     const oldestCreatedAt =
       datedLogs.length > 0 ? datedLogs[datedLogs.length - 1].createdAt : null;
-    if (!oldestCreatedAt) {
+    if (!oldestCreatedAt && !lastAuditDocRef.current) {
       setServerAuditHasMore(false);
       setFirestoreAuditHasMore(false);
       return;
@@ -3734,39 +4427,70 @@ export function useRealtimeSync() {
           normalizedRole === 'admin'
       );
 
-      const olderServerPromise = apiFetch<{ logs?: AuditLogEntry[]; hasMore?: boolean }>(
-        `/api/audit/logs?days=${auditDaysParam}&before=${encodeURIComponent(oldestCreatedAt)}&limit=400`
-      ).catch(() => null);
+      const olderServerPromise = oldestCreatedAt
+        ? apiFetch<{ logs?: AuditLogEntry[]; hasMore?: boolean }>(
+            `/api/audit/logs?days=${auditDaysParam}&before=${encodeURIComponent(oldestCreatedAt)}&limit=${AUDIT_LOGS_PAGE_SIZE}`
+          ).catch(() => null)
+        : Promise.resolve(null);
 
       const cutoffDate =
         auditDaysParam === 'all'
           ? null
           : new Date(Date.now() - auditDaysParam * 86_400_000);
-      const oldestDate = new Date(oldestCreatedAt);
-      const olderFirestorePromise =
-        canViewAllFirestoreAudit && !Number.isNaN(oldestDate.getTime())
-          ? getDocs(
-              cutoffDate
-                ? query(
-                    collection(db, 'auditLogs'),
-                    where('createdAt', '>=', Timestamp.fromDate(cutoffDate)),
-                    orderBy('createdAt', 'desc'),
-                    startAfter(Timestamp.fromDate(oldestDate)),
-                    limit(400)
-                  )
-                : query(
-                    collection(db, 'auditLogs'),
-                    orderBy('createdAt', 'desc'),
-                    startAfter(Timestamp.fromDate(oldestDate)),
-                    limit(400)
-                  )
-            ).catch(() => null)
-          : Promise.resolve(null);
+      const oldestDate = oldestCreatedAt ? new Date(oldestCreatedAt) : new Date(Number.NaN);
+      const cursorDoc = lastAuditDocRef.current;
 
-      const [serverResp, fsSnap] = await Promise.all([
-        olderServerPromise,
-        olderFirestorePromise,
-      ]);
+      const buildFsAuditPageQuery = (useTieBreaker: boolean) => {
+        const orderClauses = useTieBreaker
+          ? [orderBy('createdAt', 'desc'), orderBy(documentId(), 'desc')]
+          : [orderBy('createdAt', 'desc')];
+        const cursorClause = cursorDoc
+          ? startAfter(cursorDoc)
+          : !Number.isNaN(oldestDate.getTime())
+          ? startAfter(Timestamp.fromDate(oldestDate))
+          : null;
+        if (!cursorClause) return null;
+
+        if (canViewAllFirestoreAudit) {
+          return cutoffDate
+            ? query(
+                collection(db, 'auditLogs'),
+                where('createdAt', '>=', Timestamp.fromDate(cutoffDate)),
+                ...orderClauses,
+                cursorClause,
+                limit(AUDIT_LOGS_PAGE_SIZE)
+              )
+            : query(
+                collection(db, 'auditLogs'),
+                ...orderClauses,
+                cursorClause,
+                limit(AUDIT_LOGS_PAGE_SIZE)
+              );
+        }
+        return query(
+          collection(db, 'auditLogs'),
+          where('actorUid', '==', firebaseUser.uid),
+          ...orderClauses,
+          cursorClause,
+          limit(AUDIT_LOGS_PAGE_SIZE)
+        );
+      };
+
+      const runFsPage = async () => {
+        const indexedQ = buildFsAuditPageQuery(true);
+        if (!indexedQ) return null;
+        try {
+          return await getDocs(indexedQ);
+        } catch (err) {
+          if (isIndexMissingError(err) && canViewAllFirestoreAudit) {
+            const fallbackQ = buildFsAuditPageQuery(false);
+            return fallbackQ ? await getDocs(fallbackQ).catch(() => null) : null;
+          }
+          return null;
+        }
+      };
+
+      const [serverResp, fsSnap] = await Promise.all([olderServerPromise, runFsPage()]);
 
       if (serverResp) {
         const moreServerLogs = Array.isArray(serverResp.logs) ? serverResp.logs : [];
@@ -3782,6 +4506,9 @@ export function useRealtimeSync() {
       }
 
       if (fsSnap) {
+        if (fsSnap.docs.length > 0) {
+          lastAuditDocRef.current = fsSnap.docs[fsSnap.docs.length - 1];
+        }
         const moreFsLogs = fsSnap.docs.map(mapAuditLogDoc);
         if (moreFsLogs.length > 0) {
           setOlderFirestoreAuditLogs((prev) => {
@@ -3791,8 +4518,8 @@ export function useRealtimeSync() {
             return sortAuditLogsList(Array.from(byId.values()));
           });
         }
-        setFirestoreAuditHasMore(fsSnap.docs.length >= 400);
-      } else if (!canViewAllFirestoreAudit) {
+        setFirestoreAuditHasMore(fsSnap.docs.length >= AUDIT_LOGS_PAGE_SIZE);
+      } else {
         setFirestoreAuditHasMore(false);
       }
     } finally {
@@ -3907,37 +4634,58 @@ export function useRealtimeSync() {
       const cleanPhone = clampString(input.phone || '', PHONE_MAX_LEN);
       const cleanBio = clampString(input.bio || '', BIO_MAX_LEN);
 
+      // No-op guard: skip Firestore writes if profile fields are unchanged
+      const profileChanged =
+        (currentUser.avatarDataUrl || '') !== cleanAvatar || (currentUser.bio || '') !== cleanBio;
+      const privateChanged =
+        (selfPrivateInfo?.phone || '') !== cleanPhone ||
+        (selfPrivateInfo?.birthDate || '') !== cleanBirthDate ||
+        selfPrivateInfo === null;
+
+      if (!profileChanged && !privateChanged) {
+        pushToast({
+          title: 'Không có thay đổi mới',
+          message: 'Thông tin hồ sơ cá nhân của bạn đã ở trạng thái mới nhất.',
+          tone: 'info',
+        });
+        return;
+      }
+
       try {
         const profileRef = doc(db, 'staffProfiles', targetStaffId);
-        const profileSnap = await getDoc(profileRef);
-        if (!profileSnap.exists()) {
-          throw new Error('Không tìm thấy hồ sơ nhân sự để cập nhật.');
-        }
-
-        await updateDoc(profileRef, {
-          avatarDataUrl: cleanAvatar,
-          bio: cleanBio,
-          updatedAt: serverTimestamp(),
-        });
-
         const privateRef = doc(db, 'staffPrivate', targetStaffId);
-        const privateSnap = await getDoc(privateRef).catch(() => null);
-        if (privateSnap?.exists()) {
-          await updateDoc(privateRef, {
-            phone: cleanPhone,
-            birthDate: cleanBirthDate,
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          await setDoc(privateRef, {
-            staffId: targetStaffId,
-            phone: cleanPhone,
-            birthDate: cleanBirthDate,
-            email: clampString(firebaseUser.email || '', 200).toLowerCase(),
-            linkedUid: firebaseUser.uid,
+        const hasExistingPrivate =
+          selfPrivateInfo !== null
+            ? true
+            : Boolean((await getDoc(privateRef).catch(() => null))?.exists());
+
+        const batch = writeBatch(db);
+        if (profileChanged) {
+          batch.update(profileRef, {
+            avatarDataUrl: cleanAvatar,
+            bio: cleanBio,
             updatedAt: serverTimestamp(),
           });
         }
+        if (privateChanged) {
+          if (hasExistingPrivate) {
+            batch.update(privateRef, {
+              phone: cleanPhone,
+              birthDate: cleanBirthDate,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            batch.set(privateRef, {
+              staffId: targetStaffId,
+              phone: cleanPhone,
+              birthDate: cleanBirthDate,
+              email: clampString(firebaseUser.email || '', 200).toLowerCase(),
+              linkedUid: firebaseUser.uid,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        await batch.commit();
 
         const actorName = clampString(
           currentUser.internalName || firebaseUser.displayName || 'Nhân sự',
@@ -3962,7 +4710,7 @@ export function useRealtimeSync() {
         throw err;
       }
     },
-    [firebaseUser, currentUser, myStaffId, recordAuditLog, pushToast]
+    [firebaseUser, currentUser, myStaffId, selfPrivateInfo, recordAuditLog, pushToast]
   );
 
   const fetchSnapshot = useCallback(async () => {
@@ -4032,11 +4780,27 @@ export function useRealtimeSync() {
           : getDocs(query(collection(db, 'assignments'), where('userId', '==', myStaffId))).catch(
               () => null
             ),
-        getDocs(query(collection(db, 'notifications'), where('recipientUid', '==', uid))),
+        getDocs(
+          query(
+            collection(db, 'notifications'),
+            where('recipientUid', '==', uid),
+            orderBy('createdAt', 'desc'),
+            orderBy(documentId(), 'desc'),
+            limit(NOTIFICATIONS_PAGE_SIZE)
+          )
+        ).catch(() =>
+          getDocs(
+            query(
+              collection(db, 'notifications'),
+              where('recipientUid', '==', uid),
+              limit(NOTIFICATIONS_PAGE_SIZE)
+            )
+          )
+        ),
         getDocs(
           canManage
             ? collection(db, 'staffDayOffs')
-            : query(collection(db, 'staffDayOffs'), where('teamUids', 'array-contains', uid))
+            : query(collection(db, 'staffDayOffs'), where('userId', '==', myStaffId), limit(150))
         ),
         getDocs(
           isChainTakeaway
@@ -4055,52 +4819,52 @@ export function useRealtimeSync() {
         shouldSyncTakeaway
           ? getDocs(
               isGlobalTakeawayViewer
-                ? collection(db, 'kioskShifts')
+                ? query(collection(db, 'kioskShifts'), where('workDate', '>=', historyCutoffYMD))
                 : isScopedAttendanceMgr
-                ? query(collection(db, 'kioskShifts'), where('managerUids', 'array-contains', uid))
-                : query(collection(db, 'kioskShifts'), where('userId', '==', myStaffId))
+                ? query(collection(db, 'kioskShifts'), where('managerUids', 'array-contains', uid), limit(250))
+                : query(collection(db, 'kioskShifts'), where('userId', '==', myStaffId), limit(200))
             ).catch(() => null)
           : Promise.resolve(null),
         shouldSyncTakeaway
           ? getDocs(
               isGlobalTakeawayViewer
-                ? collection(db, 'kioskAttendances')
+                ? query(collection(db, 'kioskAttendances'), where('workDate', '>=', historyCutoffYMD))
                 : isScopedAttendanceMgr
-                ? query(collection(db, 'kioskAttendances'), where('managerUids', 'array-contains', uid))
-                : query(collection(db, 'kioskAttendances'), where('userId', '==', myStaffId))
+                ? query(collection(db, 'kioskAttendances'), where('managerUids', 'array-contains', uid), limit(250))
+                : query(collection(db, 'kioskAttendances'), where('userId', '==', myStaffId), limit(200))
             ).catch(() => null)
           : Promise.resolve(null),
         shouldSyncTakeaway
           ? getDocs(
               isChainTakeaway
-                ? collection(db, 'kioskFeedbacks')
+                ? query(collection(db, 'kioskFeedbacks'), limit(150))
                 : isScopedTakeawayMgr
-                ? query(collection(db, 'kioskFeedbacks'), where('managerUids', 'array-contains', uid))
-                : query(collection(db, 'kioskFeedbacks'), where('userId', '==', myStaffId))
+                ? query(collection(db, 'kioskFeedbacks'), where('managerUids', 'array-contains', uid), limit(150))
+                : query(collection(db, 'kioskFeedbacks'), where('userId', '==', myStaffId), limit(100))
             ).catch(() => null)
           : Promise.resolve(null),
         getDoc(doc(db, 'appConfig', 'staffCode')).catch(() => null),
         getDocs(
           isGlobalTakeawayViewer || canManage
-            ? collection(db, 'openingAttendances')
+            ? query(collection(db, 'openingAttendances'), where('workDate', '>=', historyCutoffYMD))
             : isScopedAttendanceMgr
-            ? query(collection(db, 'openingAttendances'), where('managerUids', 'array-contains', uid))
-            : query(collection(db, 'openingAttendances'), where('userId', '==', myStaffId))
+            ? query(collection(db, 'openingAttendances'), where('managerUids', 'array-contains', uid), limit(250))
+            : query(collection(db, 'openingAttendances'), where('userId', '==', myStaffId), limit(200))
         ).catch(() => null),
         getDocs(
           isGlobalTakeawayViewer
-            ? collection(db, 'attendanceAdjustmentRequests')
+            ? query(collection(db, 'attendanceAdjustmentRequests'), limit(200))
             : isScopedAttendanceMgr
-            ? query(collection(db, 'attendanceAdjustmentRequests'), where('managerUids', 'array-contains', uid))
-            : query(collection(db, 'attendanceAdjustmentRequests'), where('userId', '==', myStaffId))
+            ? query(collection(db, 'attendanceAdjustmentRequests'), where('managerUids', 'array-contains', uid), limit(150))
+            : query(collection(db, 'attendanceAdjustmentRequests'), where('userId', '==', myStaffId), limit(100))
         ).catch(() => null),
         shouldSyncSalaryAdvance
           ? getDocs(
               isGlobalTakeawayViewer
-                ? collection(db, 'salaryAdvanceRequests')
+                ? query(collection(db, 'salaryAdvanceRequests'), where('targetMonth', '>=', historyCutoffMonth))
                 : isScopedTakeawayMgr
-                ? query(collection(db, 'salaryAdvanceRequests'), where('managerUids', 'array-contains', uid))
-                : query(collection(db, 'salaryAdvanceRequests'), where('userId', '==', myStaffId))
+                ? query(collection(db, 'salaryAdvanceRequests'), where('managerUids', 'array-contains', uid), limit(150))
+                : query(collection(db, 'salaryAdvanceRequests'), where('userId', '==', myStaffId), limit(100))
             ).catch(() => null)
           : Promise.resolve(null),
         getDocs(collection(db, 'payrollStandardDays')).catch(() => null),
@@ -4113,18 +4877,37 @@ export function useRealtimeSync() {
         ).catch(() => null),
         getDocs(
           isGlobalTakeawayViewer
-            ? collection(db, 'payrollEntries')
+            ? query(collection(db, 'payrollEntries'), where('targetMonth', '>=', historyCutoffMonth))
             : isScopedUnitMgr
-            ? query(collection(db, 'payrollEntries'), where('managerUids', 'array-contains', uid))
-            : query(collection(db, 'payrollEntries'), where('userId', '==', myStaffId))
+            ? query(collection(db, 'payrollEntries'), where('managerUids', 'array-contains', uid), limit(300))
+            : query(collection(db, 'payrollEntries'), where('userId', '==', myStaffId), limit(150))
         ).catch(() => null),
-        getDocs(collection(db, 'payrollPeriods')).catch(() => null),
+        getDocs(
+          realSessionCapabilities.role === 'staff'
+            ? query(
+                collection(db, 'payrollPeriods'),
+                where(
+                  'storeId',
+                  'in',
+                  Array.from(
+                    new Set([
+                      'unassigned',
+                      ...resolveEffectiveUserStoreIds({
+                        assignedStoreIds: realSessionCapabilities.assignedStoreIds,
+                        storeId: currentUser?.storeId,
+                      }),
+                    ])
+                  ).slice(0, 10)
+                )
+              )
+            : collection(db, 'payrollPeriods')
+        ).catch(() => null),
         getDocs(
           isGlobalTakeawayViewer
-            ? collection(db, 'officialPayslips')
+            ? query(collection(db, 'officialPayslips'), where('targetMonth', '>=', historyCutoffMonth))
             : isScopedUnitMgr
-            ? query(collection(db, 'officialPayslips'), where('managerUids', 'array-contains', uid))
-            : query(collection(db, 'officialPayslips'), where('userId', '==', myStaffId))
+            ? query(collection(db, 'officialPayslips'), where('managerUids', 'array-contains', uid), limit(150))
+            : query(collection(db, 'officialPayslips'), where('userId', '==', myStaffId), limit(60))
         ).catch(() => null),
       ]);
 
@@ -6521,6 +7304,8 @@ export function useRealtimeSync() {
 
   const markNotificationRead = useCallback(async (id: string) => {
     assertValidId(id, 'ID thông báo');
+    const existing = notificationsRef.current.find((n) => n.id === id);
+    if (existing?.isRead) return;
     try {
       await updateDoc(doc(db, 'notifications', id), {
         isRead: true,
@@ -11390,6 +12175,7 @@ export function useRealtimeSync() {
           updatedAt: serverTimestamp(),
           updatedByUid: firebaseUser.uid,
         });
+        setStaffCodeConfig(nextCfg);
         void recordAuditLog({
           module: 'config',
           actionType: 'staff_code_config',
@@ -13044,6 +13830,25 @@ export function useRealtimeSync() {
           });
         }
 
+        const nowIso = new Date().toISOString();
+        setPayrollStandardDays((prev) => {
+          const nextItem: PayrollStandardDaysConfig = {
+            id: docId,
+            scopeKey,
+            year,
+            months,
+            updatedByUserId: currentUser.id,
+            updatedByUid: firebaseUser.uid,
+            updatedByName: currentUser.internalName,
+            createdAt: prev.find((x) => x.id === docId)?.createdAt || nowIso,
+            updatedAt: nowIso,
+          };
+          const filtered = prev.filter((x) => x.id !== docId);
+          return [...filtered, nextItem].sort(
+            (a, b) => b.year - a.year || a.scopeKey.localeCompare(b.scopeKey)
+          );
+        });
+
         void recordAuditLog({
           module: 'takeaway',
           actionType: 'payroll_standard_days_save',
@@ -14226,6 +15031,24 @@ export function useRealtimeSync() {
             updatedAt: serverTimestamp(),
           });
         }
+
+        const nowIso = new Date().toISOString();
+        setKioskChecklistTemplates((prev) => {
+          const nextItem: KioskChecklistTemplate = {
+            id: templateId,
+            scopeType: isGlobal ? 'global' : 'kiosk',
+            kioskId: isGlobal ? '' : templateId,
+            useGlobalDefault,
+            openingItems,
+            closingItems,
+            updatedByUserId: currentUser.id,
+            updatedByUid: firebaseUser.uid,
+            updatedByName: currentUser.internalName,
+            createdAt: existing?.createdAt || nowIso,
+            updatedAt: nowIso,
+          };
+          return [...prev.filter((t) => t.id !== templateId), nextItem];
+        });
 
         const label = isGlobal
           ? 'Bộ mẫu Checklist chuẩn chung'
@@ -15761,7 +16584,8 @@ export function useRealtimeSync() {
       if (targetMsg?.isDeleted) return;
 
       try {
-        await updateDoc(doc(db, 'conversations', convId, 'messages', messageId), {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'conversations', convId, 'messages', messageId), {
           isDeleted: true,
           body: '',
           imageDataUrl: '',
@@ -15772,27 +16596,28 @@ export function useRealtimeSync() {
           updatedAt: serverTimestamp(),
         });
 
+        const convPatch: Record<string, unknown> = {};
         if (conv.pinnedMessageId === messageId) {
-          await updateDoc(doc(db, 'conversations', convId), {
-            pinnedMessageId: '',
-            pinnedMessagePreview: '',
-            pinnedSenderName: '',
-            pinnedAt: null,
-            updatedAt: serverTimestamp(),
-          }).catch(() => {});
+          convPatch.pinnedMessageId = '';
+          convPatch.pinnedMessagePreview = '';
+          convPatch.pinnedSenderName = '';
+          convPatch.pinnedAt = null;
         }
-
         if (conv.lastMessageId === messageId) {
-          await updateDoc(doc(db, 'conversations', convId), {
-            lastMessageId: conv.lastMessageId,
-            lastMessageType: 'text',
-            lastMessagePreview: 'Tin nhắn đã thu hồi',
-            lastSenderUserId: conv.lastSenderUserId,
-            lastSenderName: conv.lastSenderName,
-            lastMessageAt: conv.lastMessageAt ? Timestamp.fromDate(new Date(conv.lastMessageAt)) : serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          }).catch(() => {});
+          convPatch.lastMessageId = conv.lastMessageId;
+          convPatch.lastMessageType = 'text';
+          convPatch.lastMessagePreview = 'Tin nhắn đã thu hồi';
+          convPatch.lastSenderUserId = conv.lastSenderUserId;
+          convPatch.lastSenderName = conv.lastSenderName;
+          convPatch.lastMessageAt = conv.lastMessageAt
+            ? Timestamp.fromDate(new Date(conv.lastMessageAt))
+            : serverTimestamp();
         }
+        if (Object.keys(convPatch).length > 0) {
+          convPatch.updatedAt = serverTimestamp();
+          batch.update(doc(db, 'conversations', convId), convPatch);
+        }
+        await batch.commit();
 
         void recordAuditLog({
           module: conv.scopeType === 'general' ? 'opening' : 'takeaway',
@@ -16024,6 +16849,13 @@ export function useRealtimeSync() {
   const markConversationRead = useCallback(
     async (convId: string) => {
       assertValidId(convId, 'ID hội thoại');
+      const conv = chatConversationsRef.current.find((c) => c.id === convId);
+      const st = userChatStatesRef.current.find(
+        (s) => s.targetType === 'conversation' && s.targetId === convId
+      );
+      if (conv?.lastMessageAt && st?.lastReadAt && st.lastReadAt >= conv.lastMessageAt) {
+        return;
+      }
       try {
         await upsertUserChatState('conversation', convId, { markRead: true });
       } catch {
@@ -16662,6 +17494,7 @@ export function useRealtimeSync() {
     resetRoleSimulation,
     activeTeamUids,
     setAdminDirectoryActive,
+    setActiveSyncScopes,
     adminUsers,
     joinRequestStatus,
     joinRequests,
@@ -16672,6 +17505,12 @@ export function useRealtimeSync() {
     auditLoadingMore,
     fetchScopedAuditLogs,
     loadMoreOlderAuditLogs,
+    notificationsHasMore,
+    notificationsLoadingMore,
+    loadMoreNotifications,
+    chatMessagesHasMore,
+    chatMessagesLoadingMore,
+    loadOlderChatMessages,
     currentUser,
     snapshot,
     stores,

@@ -87,6 +87,9 @@ interface MessagesHubViewProps {
   actorAssignedStoreIds: string[];
   actorAssignedKioskIds: string[];
   notifications: AppNotification[];
+  notificationsHasMore?: boolean;
+  notificationsLoadingMore?: boolean;
+  onLoadMoreNotifications?: () => Promise<void>;
   openings: OpeningEvent[];
   assignments: Assignment[];
   stores: TakeawayStore[];
@@ -95,6 +98,9 @@ interface MessagesHubViewProps {
   chatUsers: UserProfile[];
   chatConversations: ChatConversation[];
   chatMessages: ChatMessage[];
+  chatMessagesHasMore?: boolean;
+  chatMessagesLoadingMore?: boolean;
+  onLoadOlderChatMessages?: () => Promise<void>;
   chatBroadcasts: ChatBroadcast[];
   userChatStates: UserChatState[];
   activeChatConversationId: string | null;
@@ -173,6 +179,9 @@ export const MessagesHubView: React.FC<MessagesHubViewProps> = ({
   actorAssignedStoreIds,
   actorAssignedKioskIds,
   notifications,
+  notificationsHasMore = false,
+  notificationsLoadingMore = false,
+  onLoadMoreNotifications,
   openings,
   assignments,
   stores,
@@ -181,6 +190,9 @@ export const MessagesHubView: React.FC<MessagesHubViewProps> = ({
   chatUsers,
   chatConversations,
   chatMessages,
+  chatMessagesHasMore = false,
+  chatMessagesLoadingMore = false,
+  onLoadOlderChatMessages,
   chatBroadcasts,
   userChatStates,
   activeChatConversationId,
@@ -215,6 +227,15 @@ export const MessagesHubView: React.FC<MessagesHubViewProps> = ({
   const [showSearchBar, setShowSearchBar] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [composeMenuOpen, setComposeMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!composeMenuOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setComposeMenuOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [composeMenuOpen]);
 
   const [showDmPicker, setShowDmPicker] = useState(false);
   const [groupCreateChannelMode, setGroupCreateChannelMode] = useState<ChatChannelMode>('standard');
@@ -454,12 +475,13 @@ export const MessagesHubView: React.FC<MessagesHubViewProps> = ({
     onMarkConversationRead,
   ]);
 
-  // Scroll to bottom when new message arrives
+  // Scroll to bottom only when switching conversations or when a newer message arrives at the end
+  const latestChatMsgId = chatMessages.length > 0 ? chatMessages[chatMessages.length - 1].id : '';
   useEffect(() => {
-    if (selectedPane.kind === 'conversation' && chatMessages.length > 0) {
+    if (selectedPane.kind === 'conversation' && latestChatMsgId) {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
     }
-  }, [selectedPane.kind, selectedPane.kind === 'conversation' ? selectedPane.convId : '', chatMessages.length]);
+  }, [selectedPane.kind, selectedPane.kind === 'conversation' ? selectedPane.convId : '', latestChatMsgId]);
 
   const effectiveUnreadOnly = unreadOnlyToggle || listFilter === 'unread';
 
@@ -946,14 +968,14 @@ export const MessagesHubView: React.FC<MessagesHubViewProps> = ({
           {composeMenuOpen && (
             <>
               <div
-                className="fixed inset-0 z-10 bg-black/25 lg:bg-transparent"
+                className="fixed inset-0 z-50 lg:z-10 bg-black/35 lg:bg-transparent"
                 aria-hidden="true"
                 onClick={() => setComposeMenuOpen(false)}
               />
               <div
                 role="menu"
                 aria-label="Tác vụ tin nhắn"
-                className="fixed sm:absolute bottom-0 sm:bottom-20 inset-x-0 sm:inset-x-auto sm:right-4 z-30 sm:w-80 bg-white dark:bg-zinc-900 border-t sm:border border-zinc-200 dark:border-zinc-700 rounded-t-3xl sm:rounded-3xl shadow-2xl p-4 space-y-2.5"
+                className="fixed lg:absolute bottom-0 lg:bottom-20 inset-x-0 lg:inset-x-auto lg:right-4 z-[60] lg:z-30 lg:w-80 max-h-[80vh] overflow-y-auto bg-white dark:bg-zinc-900 border-t lg:border border-zinc-200 dark:border-zinc-700 rounded-t-3xl lg:rounded-3xl shadow-2xl p-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] lg:pb-4 space-y-2.5"
               >
                 <div className="flex items-center justify-between px-1 pb-1">
                   <span className="text-base font-bold text-zinc-900 dark:text-zinc-100">
@@ -1141,6 +1163,9 @@ export const MessagesHubView: React.FC<MessagesHubViewProps> = ({
                 <NotificationsView
                   currentUser={currentUser}
                   notifications={notifications}
+                  hasMoreNotifications={notificationsHasMore}
+                  loadingMoreNotifications={notificationsLoadingMore}
+                  onLoadMoreNotifications={onLoadMoreNotifications}
                   openings={openings}
                   assignments={assignments}
                   kiosks={kiosks}
@@ -1567,6 +1592,18 @@ export const MessagesHubView: React.FC<MessagesHubViewProps> = ({
 
               {/* Messages stream */}
               <div className="flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-2.5">
+                {chatMessagesHasMore && onLoadOlderChatMessages && (
+                  <div className="flex justify-center pb-2">
+                    <button
+                      type="button"
+                      disabled={chatMessagesLoadingMore}
+                      onClick={() => void onLoadOlderChatMessages()}
+                      className="min-h-[36px] px-4 py-1.5 text-xs font-semibold rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 disabled:opacity-60 cursor-pointer transition-colors"
+                    >
+                      {chatMessagesLoadingMore ? 'Đang tải tin nhắn cũ...' : 'Tải thêm tin nhắn cũ'}
+                    </button>
+                  </div>
+                )}
                 {chatMessages.length === 0 ? (
                   <div className="py-12 text-center text-xs text-zinc-500 dark:text-zinc-400">
                     Chưa có tin nhắn nào. Hãy gửi lời chào để bắt đầu cuộc trò chuyện.

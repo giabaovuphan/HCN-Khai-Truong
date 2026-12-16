@@ -1,7 +1,7 @@
 # Quy chuẩn Tự động Đánh giá & Cập nhật Phiên bản — HCN Staff
 
 ## 1. Chuẩn đánh số & Nguồn dữ liệu duy nhất
-- Ứng dụng sử dụng **Semantic Versioning (`MAJOR.MINOR.PATCH`)**, mốc chuẩn hiện tại là **`3.22.1`** (`v3.22.1 Beta`).
+- Ứng dụng sử dụng **Semantic Versioning (`MAJOR.MINOR.PATCH`)**, mốc chuẩn hiện tại là **`3.22.3`** (`v3.22.3 Beta`).
 - **Nguồn dữ liệu duy nhất (Single Source of Truth)**: trường `"version"` trong `package.json`.
 - Khi đóng gói/chạy phát triển (`vite.config.ts`), giá trị này tự động truyền qua `__APP_VERSION__` để hiển thị bên dưới tiêu đề **HCN Staff** và cập nhật gói PWA/Service Worker.
 
@@ -96,3 +96,5 @@ Trước khi hoàn tất bất kỳ đợt cập nhật mã nguồn nào cho ứ
 - **`v3.21.0`** (2026-12-15): Phát triển Trung tâm Tin nhắn nội bộ (Chat 1-1, Nhóm, Thông báo Hệ thống & Chi nhánh/Quán)
 - **`v3.22.0`** (2026-12-15): Phát hành tính năng mới: bổ sung public/assets/aistudio/image_35952340.png, public/assets/aistudio/image_cac10831.png, public/assets/aistudio/image_ec8faac9.png (+1 tệp); cập nhật firebase-blueprint.json, firestore.rules, src/App.tsx, src/components/AccountProfileView.tsx (+12 tệp).
 - **`v3.22.1`** (2026-12-16): Bảo trì & tinh chỉnh: cập nhật firestore.rules.
+- **`v3.22.2`** (2026-12-16): Bảo trì & tinh chỉnh: bổ sung public/assets/aistudio/image_9eaa5171.png; cập nhật firebase-blueprint.json, firestore.rules, public/favicon.ico, src/App.tsx (+15 tệp).
+- **`v3.22.3`** (2026-12-16): Bảo trì & tinh chỉnh: cập nhật src/App.tsx.

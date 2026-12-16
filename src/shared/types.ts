@@ -29,6 +29,7 @@ export type AuditLogTargetType =
   | 'kiosk_checklist_template'
   | 'kiosk_checklist_submission'
   | 'attendance'
+  | 'opening_attendance'
   | 'attendance_adjustment'
   | 'salary_advance'
   | 'payroll_standard_days'
@@ -69,6 +70,8 @@ export type AuditLogActionType =
   | 'kiosk_checklist_submit'
   | 'kiosk_checkin'
   | 'kiosk_checkout'
+  | 'opening_checkin'
+  | 'opening_checkout'
   | 'attendance_manual_create'
   | 'attendance_manual_update'
   | 'attendance_manual_delete'
@@ -501,6 +504,44 @@ export interface KioskAttendance {
   updatedAt: string;
 }
 
+export interface OpeningAttendance {
+  id: string;
+  openingId: string;
+  assignmentId: string;
+  userId: string;
+  userUid: string;
+  userName?: string;
+  storeId: string;
+  workDate: string; // YYYY-MM-DD
+  session: WorkSession;
+  shiftName: string;
+  expectedStartTime: string; // HH:mm
+  expectedEndTime: string; // HH:mm
+  checkInAt: string | null; // ISO timestamp
+  checkInLat: number | null;
+  checkInLng: number | null;
+  checkInDistanceMeters: number | null;
+  checkInGpsWarning: boolean;
+  checkInStatus: 'early' | 'on_time' | 'late' | null;
+  checkInNote: string;
+  checkOutAt: string | null; // ISO timestamp
+  checkOutLat: number | null;
+  checkOutLng: number | null;
+  checkOutDistanceMeters: number | null;
+  checkOutGpsWarning: boolean;
+  checkOutStatus: 'completed' | 'early_checkout' | null;
+  checkOutNote: string;
+  gpsMode?: 'checked' | 'no_coords';
+  sourceType?: 'opening_gps' | 'supplemental_request' | 'manual_manager';
+  adjustmentRequestId?: string;
+  editedByUserId?: string;
+  editedByUid?: string;
+  editedByName?: string;
+  manualEditNote?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface KioskAttendanceManualCreateInput {
   userId: string;
   kioskId: string;
@@ -696,7 +737,10 @@ export interface OfficialPayslip {
   updatedAt: string;
 }
 
-export type AttendanceAdjustmentRequestType = 'scheduled_shift' | 'unscheduled_shift';
+export type AttendanceAdjustmentRequestType =
+  | 'scheduled_shift'
+  | 'unscheduled_shift'
+  | 'opening_assignment';
 export type AttendanceAdjustmentTarget = 'check_in' | 'check_out' | 'both';
 export type AttendanceAdjustmentStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
 
@@ -710,6 +754,8 @@ export interface AttendanceAdjustmentRequest {
   storeId: string;
   kioskId: string;
   shiftId: string;
+  openingId?: string;
+  assignmentId?: string;
   workDate: string; // YYYY-MM-DD
   shiftName: string;
   adjustmentTarget: AttendanceAdjustmentTarget;
@@ -733,6 +779,8 @@ export interface AttendanceAdjustmentPayloadInput {
   storeId?: string;
   kioskId?: string;
   shiftId?: string;
+  openingId?: string;
+  assignmentId?: string;
   workDate: string;
   shiftName: string;
   adjustmentTarget: AttendanceAdjustmentTarget;
@@ -1047,6 +1095,7 @@ export interface BackupPayload {
   takeawayKiosks?: TakeawayKiosk[];
   kioskShifts?: KioskShift[];
   kioskAttendances?: KioskAttendance[];
+  openingAttendances?: OpeningAttendance[];
   kioskFeedbacks?: KioskFeedback[];
   kioskShiftSwaps?: KioskShiftSwapRequest[];
   kioskChecklistTemplates?: KioskChecklistTemplate[];

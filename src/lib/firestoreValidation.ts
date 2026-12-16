@@ -107,6 +107,7 @@ export const VALID_FEEDBACK_STATUSES: KioskFeedbackStatus[] = ['open', 'in_progr
 export const VALID_ATTENDANCE_ADJUSTMENT_TYPES: AttendanceAdjustmentRequestType[] = [
   'scheduled_shift',
   'unscheduled_shift',
+  'opening_assignment',
 ];
 export const VALID_ATTENDANCE_ADJUSTMENT_TARGETS: AttendanceAdjustmentTarget[] = [
   'check_in',
@@ -164,6 +165,7 @@ export const VALID_AUDIT_TARGET_TYPES: AuditLogTargetType[] = [
   'kiosk_checklist_template',
   'kiosk_checklist_submission',
   'attendance',
+  'opening_attendance',
   'attendance_adjustment',
   'salary_advance',
   'payroll_standard_days',
@@ -205,6 +207,8 @@ export const VALID_AUDIT_ACTION_TYPES: AuditLogActionType[] = [
   'kiosk_checklist_submit',
   'kiosk_checkin',
   'kiosk_checkout',
+  'opening_checkin',
+  'opening_checkout',
   'attendance_manual_create',
   'attendance_manual_update',
   'attendance_manual_delete',
@@ -270,8 +274,35 @@ export function inferAuditModuleFromAction(actionType: AuditLogActionType): Audi
 }
 
 export const DEFAULT_KIOSK_RADIUS_METERS = 150;
+export const DEFAULT_OPENING_RADIUS_METERS = 200;
 export const MIN_KIOSK_RADIUS_METERS = 10;
 export const MAX_KIOSK_RADIUS_METERS = 5000;
+
+export function getOpeningSessionTimes(session: WorkSession): { startTime: string; endTime: string } {
+  switch (session) {
+    case 'morning':
+      return { startTime: '08:00', endTime: '12:00' };
+    case 'afternoon':
+      return { startTime: '13:30', endTime: '17:30' };
+    case 'evening':
+      return { startTime: '18:00', endTime: '22:00' };
+    default:
+      return { startTime: '08:00', endTime: '22:00' };
+  }
+}
+
+export function sanitizeStaffCodeForDoc(raw: unknown): string {
+  const cleaned = String(raw ?? '')
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toUpperCase()
+    .replace(/[^A-Z0-9._-]+/g, '')
+    .slice(0, 32);
+  return STAFF_CODE_REGEX.test(cleaned) ? cleaned : '';
+}
 
 export function normalizeUserRole(raw: unknown): UserRole {
   const val = String(raw ?? '').trim();

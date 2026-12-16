@@ -347,7 +347,6 @@ function toOpeningKioskAttendance(
     kioskId,
     shiftId,
     userId: oa.userId,
-    userUid: oa.userUid,
     workDate: oa.workDate,
     shiftName: oa.shiftName || fallbackShiftName,
     expectedStartTime: oa.expectedStartTime || fallbackStart,
@@ -359,6 +358,7 @@ function toOpeningKioskAttendance(
     checkInGpsWarning: oa.checkInGpsWarning,
     checkInStatus: oa.checkInStatus,
     checkInNote: oa.checkInNote,
+    noticeAcknowledged: true,
     checkOutAt: oa.checkOutAt,
     checkOutLat: oa.checkOutLat,
     checkOutLng: oa.checkOutLng,
@@ -371,7 +371,7 @@ function toOpeningKioskAttendance(
         ? 'supplemental_request'
         : oa.sourceType === 'manual_manager'
         ? 'manual_manager'
-        : 'kiosk_gps',
+        : 'kiosk_qr_gps',
     adjustmentRequestId: oa.adjustmentRequestId,
     editedByUserId: oa.editedByUserId,
     editedByUid: oa.editedByUid,
@@ -436,9 +436,7 @@ export function buildOpeningPayrollEntities(params: {
     openingShifts.push({
       id: shiftId,
       kioskId,
-      storeId: resolvedStoreId,
       userId: asg.userId,
-      assigneeUid: staff?.linkedUid || oa?.userUid || '',
       workDate: asg.workDate,
       shiftTemplateId: `opening_${asg.session}`,
       shiftName,
@@ -448,9 +446,8 @@ export function buildOpeningPayrollEntities(params: {
       lateGraceMinutes: 10,
       status: 'scheduled',
       notes: '',
-      createdByUserId: op.createdBy || '',
-      createdByUid: op.createdByUid || '',
-      createdAt: asg.createdAt || op.createdAt,
+      createdBy: op.createdBy || '',
+      createdAt: op.createdAt,
       updatedAt: asg.updatedAt || op.updatedAt,
     });
 
@@ -490,9 +487,7 @@ export function buildOpeningPayrollEntities(params: {
     openingShifts.push({
       id: shiftId,
       kioskId,
-      storeId: resolvedStoreId,
       userId: oa.userId,
-      assigneeUid: oa.userUid || staff?.linkedUid || '',
       workDate: oa.workDate,
       shiftTemplateId: `opening_${oa.session}`,
       shiftName,
@@ -502,8 +497,7 @@ export function buildOpeningPayrollEntities(params: {
       lateGraceMinutes: 10,
       status: 'scheduled',
       notes: '',
-      createdByUserId: '',
-      createdByUid: '',
+      createdBy: '',
       createdAt: oa.createdAt,
       updatedAt: oa.updatedAt,
     });

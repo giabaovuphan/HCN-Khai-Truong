@@ -9,6 +9,7 @@ import type {
   KioskFeedbackStatus,
   KioskShift,
   KioskShiftSwapRequest,
+  OpeningAttendance,
   OpeningEvent,
   SalaryAdvanceStatus,
   StaffDayOff,
@@ -22,6 +23,7 @@ import type {
 } from '../shared/types';
 import {
   canUsersSwapInSameScope,
+  getOpeningSessionTimes,
   hasGlobalTakeawayAccessRole,
   normalizeUserRole,
   resolveEffectiveUserStoreIds,
@@ -71,8 +73,10 @@ export function evaluateGpsRadius(params: {
   radiusMeters: number;
   userLat: number | null;
   userLng: number | null;
+  targetLabel?: string;
 }): GpsRadiusEvaluation {
   const radius = Math.max(10, Math.round(params.radiusMeters || 150));
+  const targetLabel = String(params.targetLabel || 'quầy').trim() || 'quầy';
 
   if (params.kioskLat === null || params.kioskLng === null) {
     return {
@@ -117,7 +121,7 @@ export function evaluateGpsRadius(params: {
     distanceMeters: distance,
     radiusMeters: radius,
     gpsWarning: true,
-    warningMessage: `Bạn đang cách quầy ${distance}m, vượt bán kính ${radius}m cho phép.`,
+    warningMessage: `Bạn đang cách ${targetLabel} ${distance}m, vượt bán kính ${radius}m cho phép.`,
   };
 }
 
@@ -588,7 +592,76 @@ export function attendanceAdjustmentTargetLabel(target: AttendanceAdjustmentTarg
 }
 
 export function attendanceAdjustmentTypeLabel(type: AttendanceAdjustmentRequestType): string {
-  return type === 'unscheduled_shift' ? 'Ca làm phát sinh' : 'Ca đã xếp lịch';
+  if (type === 'unscheduled_shift') return 'Ca làm phát sinh';
+  if (type === 'opening_assignment') return 'Lịch khai trương';
+  return 'Ca đã xếp lịch';
+}
+
+export function formatActionError(
+  err: unknown,
+  fallback = 'Không thể thực hiện thao tác. Vui lòng thử lại.'
+): string {
+  const rawMessage =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'string'
+      ? err
+      : err && typeof err === 'object' && 'message' in err
+      ? String((err as { message?: unknown }).message || '')
+      : '';
+
+  const trimmed = rawMessage.trim();
+  if (!trimmed) return fallback;
+
+  let extractedError = trimmed;
+  let extractedPath = '';
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: unknown; path?: unknown };
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        extractedError = parsed.error.trim();
+      }
+      if (typeof parsed.path === 'string' && parsed.path.trim()) {
+        extractedPath = parsed.path.trim();
+      }
+    } catch {
+      // Keep raw string if not valid JSON
+    }
+  }
+
+  const lower = extractedError.toLowerCase();
+  if (
+    lower.includes('missing or insufficient permissions') ||
+    lower.includes('permission-denied') ||
+    lower.includes('permission_denied')
+  ) {
+    if (extractedPath.startsWith('attendanceAdjustmentRequests')) {
+      return 'Thiếu quyền gửi hoặc xử lý đề xuất bổ sung chấm công. Vui lòng kiểm tra trạng thái tài khoản, hồ sơ liên kết hoặc kỳ công tháng đã khóa chưa.';
+    }
+    if (extractedPath.startsWith('openingAttendances')) {
+      return 'Thiếu quyền chấm công lịch khai trương. Vui lòng kiểm tra phân công còn hiệu lực hoặc kỳ công tháng đã chốt chưa.';
+    }
+    return 'Thiếu quyền thực hiện thao tác này. Vui lòng kiểm tra lại tài khoản hoặc liên hệ quản lý.';
+  }
+
+  if (
+    lower.includes('network') ||
+    lower.includes('offline') ||
+    lower.includes('unavailable') ||
+    lower.includes('failed to fetch')
+  ) {
+    return 'Kết nối mạng không ổn định hoặc máy chủ tạm gián đoạn. Vui lòng thử lại sau giây lát.';
+  }
+
+  if (lower.includes('failed-precondition') || lower.includes('requires an index')) {
+    return 'Dữ liệu đang được đồng bộ lại. Vui lòng tải lại trang và thử lại.';
+  }
+
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    return fallback;
+  }
+
+  return extractedError || fallback;
 }
 
 export function salaryAdvanceStatusLabel(status: SalaryAdvanceStatus): string {
@@ -1060,6 +1133,9 @@ export function computeMonthlyPunctualityReport(params: {
   monthYM: string;
   shifts: KioskShift[];
   attendances: KioskAttendance[];
+  openings?: OpeningEvent[];
+  assignments?: Assignment[];
+  openingAttendances?: OpeningAttendance[];
   users: UserProfile[];
   kiosks: TakeawayKiosk[];
   stores: TakeawayStore[];
@@ -1078,13 +1154,14 @@ export function computeMonthlyPunctualityReport(params: {
   const userMap = new Map(params.users.map((u) => [u.id, u]));
   const kioskMap = new Map(params.kiosks.map((k) => [k.id, k]));
   const storeMap = new Map(params.stores.map((s) => [s.id, s]));
+  const openingMap = new Map((params.openings || []).map((o) => [o.id, o]));
 
-  const matchesUnitFilters = (kioskId: string): boolean => {
+  const matchesUnitFilters = (kioskId: string, overrideStoreId?: string): boolean => {
     if (params.kioskIdFilter && params.kioskIdFilter !== 'all' && kioskId !== params.kioskIdFilter) {
       return false;
     }
     const kiosk = kioskMap.get(kioskId);
-    const storeId = kiosk?.storeId || '';
+    const storeId = overrideStoreId !== undefined ? overrideStoreId : kiosk?.storeId || '';
     if (params.storeIdFilter && params.storeIdFilter !== 'all') {
       if (params.storeIdFilter === '__unassigned__') {
         if (storeId && storeMap.has(storeId)) return false;
@@ -1113,6 +1190,8 @@ export function computeMonthlyPunctualityReport(params: {
     attendance?: KioskAttendance;
     userId: string;
     kioskId: string;
+    kioskLabelOverride?: string;
+    storeIdOverride?: string;
     workDate: string;
     shiftId: string;
     shiftName: string;
@@ -1174,6 +1253,155 @@ export function computeMonthlyPunctualityReport(params: {
     });
   }
 
+  // Merge active Grand Opening assignments & OpeningAttendances into monthly punctuality
+  const monthOpeningAttendances = (params.openingAttendances || []).filter((oa) =>
+    oa.workDate.startsWith(monthPrefix)
+  );
+  const oaByAssignmentId = new Map<string, OpeningAttendance>(
+    monthOpeningAttendances.map((oa) => [oa.assignmentId, oa])
+  );
+  const includedOpeningShiftIds = new Set<string>();
+
+  const toKioskLikeAttendance = (
+    oa: OpeningAttendance,
+    kioskId: string,
+    shiftId: string,
+    fallbackShiftName: string,
+    fallbackStart: string,
+    fallbackEnd: string
+  ): KioskAttendance => ({
+    id: oa.id,
+    shiftId,
+    kioskId,
+    userId: oa.userId,
+    workDate: oa.workDate,
+    shiftName: oa.shiftName || fallbackShiftName,
+    expectedStartTime: oa.expectedStartTime || fallbackStart,
+    expectedEndTime: oa.expectedEndTime || fallbackEnd,
+    checkInAt: oa.checkInAt,
+    checkInLat: oa.checkInLat,
+    checkInLng: oa.checkInLng,
+    checkInDistanceMeters: oa.checkInDistanceMeters,
+    checkInGpsWarning: oa.checkInGpsWarning,
+    checkInStatus: oa.checkInStatus,
+    checkInNote: oa.checkInNote,
+    noticeAcknowledged: true,
+    checkOutAt: oa.checkOutAt,
+    checkOutLat: oa.checkOutLat,
+    checkOutLng: oa.checkOutLng,
+    checkOutDistanceMeters: oa.checkOutDistanceMeters,
+    checkOutGpsWarning: oa.checkOutGpsWarning,
+    checkOutStatus: oa.checkOutStatus,
+    checkOutNote: oa.checkOutNote,
+    sourceType:
+      oa.sourceType === 'supplemental_request'
+        ? 'supplemental_request'
+        : oa.sourceType === 'manual_manager'
+        ? 'manual_manager'
+        : 'kiosk_qr_gps',
+    adjustmentRequestId: oa.adjustmentRequestId,
+    editedByUserId: oa.editedByUserId,
+    editedByUid: oa.editedByUid,
+    editedByName: oa.editedByName,
+    manualEditNote: oa.manualEditNote,
+    createdAt: oa.createdAt,
+    updatedAt: oa.updatedAt,
+  });
+
+  for (const asg of params.assignments || []) {
+    if (asg.confirmationStatus === 'busy') continue;
+    if (!asg.workDate.startsWith(monthPrefix)) continue;
+    const op = openingMap.get(asg.openingId);
+    if (!op || op.status !== 'active') continue;
+    const oa = oaByAssignmentId.get(asg.id);
+    const staff = userMap.get(asg.userId);
+    const storeId =
+      oa?.storeId ||
+      (staff
+        ? resolveEffectiveUserStoreIds({
+            assignedStoreIds: staff.assignedStoreIds,
+            storeId: staff.storeId,
+          })[0] || ''
+        : '');
+    const kioskId = `opening_${op.id}`;
+    if (!matchesUnitFilters(kioskId, storeId)) continue;
+    if (
+      params.canIncludeRecord &&
+      !params.canIncludeRecord({ userId: asg.userId, kioskId, storeId, staff })
+    ) {
+      continue;
+    }
+    const shiftId = `oa_shift_${asg.id}`;
+    includedOpeningShiftIds.add(shiftId);
+    const times = getOpeningSessionTimes(asg.session);
+    const shiftName = oa?.shiftName || `Khai trương · ${sessionLabel(asg.session)}`;
+    const opLabel = op.locationName || op.customerName || op.id;
+    records.push({
+      shift: undefined,
+      attendance: oa
+        ? toKioskLikeAttendance(oa, kioskId, shiftId, shiftName, times.startTime, times.endTime)
+        : undefined,
+      userId: asg.userId,
+      kioskId,
+      kioskLabelOverride: `KT · ${opLabel}`,
+      storeIdOverride: storeId,
+      workDate: asg.workDate,
+      shiftId,
+      shiftName,
+      expectedStartTime: oa?.expectedStartTime || times.startTime,
+      expectedEndTime: oa?.expectedEndTime || times.endTime,
+      lateGraceMinutes: 10,
+    });
+  }
+
+  for (const oa of monthOpeningAttendances) {
+    const shiftId = `oa_shift_${oa.assignmentId}`;
+    if (includedOpeningShiftIds.has(shiftId)) continue;
+    const op = openingMap.get(oa.openingId);
+    if (op && op.status === 'cancelled') continue;
+    const staff = userMap.get(oa.userId);
+    const storeId =
+      oa.storeId ||
+      (staff
+        ? resolveEffectiveUserStoreIds({
+            assignedStoreIds: staff.assignedStoreIds,
+            storeId: staff.storeId,
+          })[0] || ''
+        : '');
+    const kioskId = `opening_${oa.openingId}`;
+    if (!matchesUnitFilters(kioskId, storeId)) continue;
+    if (
+      params.canIncludeRecord &&
+      !params.canIncludeRecord({ userId: oa.userId, kioskId, storeId, staff })
+    ) {
+      continue;
+    }
+    const times = getOpeningSessionTimes(oa.session);
+    const shiftName = oa.shiftName || `Khai trương · ${sessionLabel(oa.session)}`;
+    const opLabel = op ? op.locationName || op.customerName || op.id : oa.openingId;
+    records.push({
+      shift: undefined,
+      attendance: toKioskLikeAttendance(
+        oa,
+        kioskId,
+        shiftId,
+        shiftName,
+        oa.expectedStartTime || times.startTime,
+        oa.expectedEndTime || times.endTime
+      ),
+      userId: oa.userId,
+      kioskId,
+      kioskLabelOverride: `KT · ${opLabel}`,
+      storeIdOverride: storeId,
+      workDate: oa.workDate,
+      shiftId,
+      shiftName,
+      expectedStartTime: oa.expectedStartTime || times.startTime,
+      expectedEndTime: oa.expectedEndTime || times.endTime,
+      lateGraceMinutes: 10,
+    });
+  }
+
   const byStaff = new Map<string, MonthlyPunctualityStaffRow>();
   const byKiosk = new Map<string, MonthlyPunctualityKioskSummary>();
 
@@ -1209,16 +1437,24 @@ export function computeMonthlyPunctualityReport(params: {
     return created;
   };
 
-  const ensureKioskSummary = (kioskId: string): MonthlyPunctualityKioskSummary => {
+  const ensureKioskSummary = (
+    kioskId: string,
+    storeIdOverride?: string
+  ): MonthlyPunctualityKioskSummary => {
     const existing = byKiosk.get(kioskId);
     if (existing) return existing;
+    const isOpening = kioskId.startsWith('opening_');
+    const opening = isOpening ? openingMap.get(kioskId.slice('opening_'.length)) : undefined;
     const kiosk = kioskMap.get(kioskId);
-    const store = kiosk?.storeId ? storeMap.get(kiosk.storeId) : undefined;
+    const resolvedStoreId = storeIdOverride ?? kiosk?.storeId ?? '';
+    const store = resolvedStoreId ? storeMap.get(resolvedStoreId) : undefined;
     const created: MonthlyPunctualityKioskSummary = {
       kioskId,
-      kioskCode: kiosk?.code || kioskId,
-      kioskName: kiosk?.name || 'Quầy Takeaway',
-      storeName: store ? store.name : 'Chưa gắn cửa hàng',
+      kioskCode: isOpening ? 'KT' : kiosk?.code || kioskId,
+      kioskName: isOpening
+        ? opening?.locationName || opening?.customerName || 'Điểm khai trương'
+        : kiosk?.name || 'Quầy Takeaway',
+      storeName: store ? store.name : isOpening ? 'Lịch khai trương' : 'Chưa gắn cửa hàng',
       scheduledToDateCount: 0,
       checkedInCount: 0,
       onTimeCount: 0,
@@ -1236,9 +1472,10 @@ export function computeMonthlyPunctualityReport(params: {
 
   for (const rec of records) {
     const row = ensureStaffRow(rec.userId);
-    const kSum = ensureKioskSummary(rec.kioskId);
+    const kSum = ensureKioskSummary(rec.kioskId, rec.storeIdOverride);
     const kiosk = kioskMap.get(rec.kioskId);
-    const kioskLabel = kiosk ? `${kiosk.code} · ${kiosk.name}` : rec.kioskId;
+    const kioskLabel =
+      rec.kioskLabelOverride || (kiosk ? `${kiosk.code} · ${kiosk.name}` : rec.kioskId);
     const att = rec.attendance;
     const isPastDate = rec.workDate < todayYMD;
     const isToDate = rec.workDate <= todayYMD;

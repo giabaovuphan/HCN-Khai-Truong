@@ -212,6 +212,7 @@ export default function App() {
     resetRoleSimulation,
     activeTeamUids,
     setAdminDirectoryActive,
+    setActiveSyncScopes,
     adminUsers,
     joinRequestStatus,
     joinRequests,
@@ -222,6 +223,12 @@ export default function App() {
     auditLoadingMore,
     fetchScopedAuditLogs,
     loadMoreOlderAuditLogs,
+    notificationsHasMore,
+    notificationsLoadingMore,
+    loadMoreNotifications,
+    chatMessagesHasMore,
+    chatMessagesLoadingMore,
+    loadOlderChatMessages,
     currentUser,
     snapshot,
     stores,
@@ -827,6 +834,46 @@ export default function App() {
   useEffect(() => {
     setAdminDirectoryActive(activeWorkspace === 'config' && canAccessConfigTab);
   }, [activeWorkspace, canAccessConfigTab, setAdminDirectoryActive]);
+
+  // Screen-scoped Firestore listener activation: mount secondary modules only when needed by the active screen
+  useEffect(() => {
+    const isHomeOrTasks = hubMode === 'home' || hubMode === 'tasks';
+    const isTakeawayWorkspace = hubMode === 'workspace' && activeWorkspace === 'takeaway' && canAccessTakeaway;
+    const isPayrollScreen =
+      hubMode === 'payroll_config' ||
+      hubMode === 'payroll_estimate' ||
+      hubMode === 'my_salary';
+    const isFeedbackScreen = isTakeawayWorkspace && takeawayTab === 'tk_feedback';
+    const isAttendanceScreen = isTakeawayWorkspace && takeawayTab === 'tk_attendance';
+    const isSalaryAdvanceScreen = isTakeawayWorkspace && takeawayTab === 'tk_salary';
+    const isKiosksScreen = isTakeawayWorkspace && takeawayTab === 'tk_kiosks';
+    const isConfigScreen = hubMode === 'workspace' && activeWorkspace === 'config' && canAccessConfigTab;
+
+    setActiveSyncScopes({
+      payroll: isPayrollScreen,
+      salaryAdvance: isHomeOrTasks || isSalaryAdvanceScreen || hubMode === 'payroll_estimate' || hubMode === 'my_salary',
+      feedback:
+        isFeedbackScreen ||
+        hubMode === 'checklist_audit' ||
+        (isHomeOrTasks && sessionCapabilities.canManageAssignedKiosks),
+      checklistSubs:
+        hubMode === 'checklist_audit' ||
+        isAttendanceScreen ||
+        (isHomeOrTasks && sessionCapabilities.canManageAssignedKiosks),
+      shiftSwaps: isHomeOrTasks || isAttendanceScreen,
+      officialPayslips: hubMode === 'home' || hubMode === 'my_salary' || hubMode === 'payroll_estimate',
+      auditLogs: isConfigScreen || isKiosksScreen || Boolean(selectedOpeningId),
+    });
+  }, [
+    hubMode,
+    activeWorkspace,
+    takeawayTab,
+    canAccessTakeaway,
+    canAccessConfigTab,
+    sessionCapabilities.canManageAssignedKiosks,
+    selectedOpeningId,
+    setActiveSyncScopes,
+  ]);
 
   useEffect(() => {
     if (
@@ -3302,6 +3349,9 @@ export default function App() {
                   actorAssignedStoreIds={sessionCapabilities.assignedStoreIds || []}
                   actorAssignedKioskIds={sessionCapabilities.assignedKioskIds || []}
                   notifications={snapshot.notifications}
+                  notificationsHasMore={notificationsHasMore}
+                  notificationsLoadingMore={notificationsLoadingMore}
+                  onLoadMoreNotifications={loadMoreNotifications}
                   openings={snapshot.openings}
                   assignments={snapshot.assignments}
                   stores={stores}
@@ -3310,6 +3360,9 @@ export default function App() {
                   chatUsers={chatUsers}
                   chatConversations={chatConversations}
                   chatMessages={chatMessages}
+                  chatMessagesHasMore={chatMessagesHasMore}
+                  chatMessagesLoadingMore={chatMessagesLoadingMore}
+                  onLoadOlderChatMessages={loadOlderChatMessages}
                   chatBroadcasts={chatBroadcasts}
                   userChatStates={userChatStates}
                   activeChatConversationId={activeChatConversationId}

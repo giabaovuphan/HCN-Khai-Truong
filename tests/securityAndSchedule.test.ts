@@ -12027,7 +12027,6 @@ test('Test 104: attendanceAdjustmentRequests rule fix, Opening check-in GPS & me
       notes: '',
       isActive: true,
       createdBy: 'u_mgr',
-      createdByUid: 'uid_admin',
       createdAt: '2026-01-01T00:00:00Z',
       updatedAt: '2026-01-01T00:00:00Z',
     },
@@ -12055,7 +12054,8 @@ test('Test 104: attendanceAdjustmentRequests rule fix, Opening check-in GPS & me
     workDate: '2026-05-10',
     session: 'morning',
     confirmationStatus: 'confirmed',
-    respondedAt: '2026-05-09T09:00:00Z',
+    busyNote: '',
+    updatedAt: '2026-05-09T09:00:00Z',
   };
   const asgBusy: Assignment = {
     id: 'asg_busy',
@@ -12064,7 +12064,8 @@ test('Test 104: attendanceAdjustmentRequests rule fix, Opening check-in GPS & me
     workDate: '2026-05-11',
     session: 'afternoon',
     confirmationStatus: 'busy',
-    respondedAt: '2026-05-09T09:00:00Z',
+    busyNote: 'Bận việc cá nhân',
+    updatedAt: '2026-05-09T09:00:00Z',
   };
   const asgCancelled: Assignment = {
     id: 'asg_cancel',
@@ -12073,7 +12074,8 @@ test('Test 104: attendanceAdjustmentRequests rule fix, Opening check-in GPS & me
     workDate: '2026-05-10',
     session: 'evening',
     confirmationStatus: 'confirmed',
-    respondedAt: '2026-05-09T09:00:00Z',
+    busyNote: '',
+    updatedAt: '2026-05-09T09:00:00Z',
   };
   const oaActive: OpeningAttendance = {
     id: 'oa_asg_1',
@@ -12269,6 +12271,102 @@ test('Test 104: attendanceAdjustmentRequests rule fix, Opening check-in GPS & me
   );
   assert.equal(drawerSrc.includes('Chấm công tại điểm khai trương (Hôm nay)'), true);
   assert.equal(drawerSrc.includes('onCheckInOpeningAssignment'), true);
+});
+
+test('Test 105: Firestore optimization — hardened rules, composite indexes, screen-scoped listeners, pagination & atomic batches', () => {
+  const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  const extractRuleBlock = (matchLine: string) => {
+    const start = rulesSrc.indexOf(matchLine);
+    assert.ok(start >= 0, `Missing rule block ${matchLine}`);
+    const nextMatch = rulesSrc.indexOf('\n    match /', start + matchLine.length);
+    return nextMatch > start ? rulesSrc.slice(start, nextMatch) : rulesSrc.slice(start);
+  };
+
+  // 1. Hardened single-document get & list rules (no cross-user leaks for regular staff)
+  const staffProfilesBlock = extractRuleBlock('match /staffProfiles/{staffId}');
+  assert.equal(staffProfilesBlock.includes('allow get: if isActiveMember();'), false);
+  assert.equal(staffProfilesBlock.includes('staffId == memberStaffId()'), true);
+
+  const openingsBlock = extractRuleBlock('match /openings/{openingId}');
+  assert.equal(openingsBlock.includes('allow get: if isActiveMember();'), false);
+  assert.equal(openingsBlock.includes('request.auth.uid in existing().teamUids'), true);
+
+  const assignmentsBlock = extractRuleBlock('match /assignments/{assignmentId}');
+  assert.equal(assignmentsBlock.includes('allow get: if isActiveMember();'), false);
+
+  const notificationsBlock = extractRuleBlock('match /notifications/{notifId}');
+  const notificationsReadSection = notificationsBlock.slice(
+    0,
+    notificationsBlock.indexOf('allow create:')
+  );
+  assert.equal(notificationsReadSection.includes("existing().openingId != ''"), false);
+
+  const pushDevicesBlock = extractRuleBlock('match /pushDevices/{deviceDocId}');
+  assert.equal(pushDevicesBlock.includes('request.auth.uid in existing().teamUids'), false);
+  assert.equal(pushDevicesBlock.includes('existing().uid == request.auth.uid'), true);
+  assert.equal(pushDevicesBlock.includes('isManagerOrAdmin()'), true);
+
+  const dayOffsBlock = extractRuleBlock('match /staffDayOffs/{dayOffId}');
+  assert.equal(dayOffsBlock.includes('request.auth.uid in existing().teamUids'), false);
+  assert.equal(dayOffsBlock.includes('existing().userId == memberStaffId()'), true);
+
+  const remindersBlock = extractRuleBlock('match /reminderSchedules/{openingId}');
+  assert.equal(remindersBlock.includes('allow get: if isActiveMember();'), false);
+
+  const sentRemindersBlock = extractRuleBlock('match /sentReminders/{reminderKey}');
+  assert.equal(sentRemindersBlock.includes('allow get: if isActiveMember();'), false);
+
+  const payrollPeriodsBlock = extractRuleBlock('match /payrollPeriods/{periodId}');
+  assert.equal(payrollPeriodsBlock.includes('allow get: if isActiveMember();'), false);
+  assert.equal(payrollPeriodsBlock.includes('actorEffectiveAssignedStoreIds()'), true);
+
+  // 2. Composite indexes & firebase.json wiring
+  const firebaseJson = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'firebase.json'), 'utf8')
+  );
+  assert.equal(firebaseJson.firestore?.indexes, 'firestore.indexes.json');
+
+  const indexesJson = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'firestore.indexes.json'), 'utf8')
+  );
+  assert.ok(Array.isArray(indexesJson.indexes), 'Expected indexes array in firestore.indexes.json');
+  assert.ok(indexesJson.indexes.length >= 25, 'Expected comprehensive composite indexes');
+  const indexedGroups = new Set(indexesJson.indexes.map((idx: { collectionGroup: string }) => idx.collectionGroup));
+  for (const requiredGroup of [
+    'notifications',
+    'messages',
+    'auditLogs',
+    'conversations',
+    'chatBroadcasts',
+    'attendanceAdjustmentRequests',
+    'kioskShifts',
+    'kioskAttendances',
+    'openingAttendances',
+  ]) {
+    assert.equal(indexedGroups.has(requiredGroup), true, `Missing composite index for ${requiredGroup}`);
+  }
+
+  // 3. Screen-scoped listeners, deterministic pagination, batched writes & no-op guards
+  const syncSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useRealtimeSync.ts'), 'utf8');
+  assert.equal(syncSrc.includes('const CHAT_MESSAGES_PAGE_SIZE = 50;'), true);
+  assert.equal(syncSrc.includes('const NOTIFICATIONS_PAGE_SIZE = 60;'), true);
+  assert.equal(syncSrc.includes('const AUDIT_LOGS_PAGE_SIZE = 100;'), true);
+  assert.equal(syncSrc.includes('setActiveSyncScopes'), true);
+  assert.equal(syncSrc.includes('loadMoreNotifications'), true);
+  assert.equal(syncSrc.includes('loadOlderChatMessages'), true);
+  assert.equal(syncSrc.includes("orderBy(documentId(), 'desc')"), true);
+  assert.equal(syncSrc.includes('startAfter('), true);
+
+  // 4. Load More UI controls & mobile bottom-sheet stacking above FloatingBottomDock
+  const messagesHubSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/MessagesHubView.tsx'), 'utf8');
+  assert.equal(messagesHubSrc.includes('Tải thêm tin nhắn cũ'), true);
+  assert.equal(messagesHubSrc.includes('onLoadOlderChatMessages'), true);
+  assert.equal(messagesHubSrc.includes('z-[60] lg:z-30'), true);
+  assert.equal(messagesHubSrc.includes('pb-[calc(1.25rem+env(safe-area-inset-bottom))]'), true);
+
+  const notificationsViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/NotificationsView.tsx'), 'utf8');
+  assert.equal(notificationsViewSrc.includes('Tải thêm thông báo cũ'), true);
+  assert.equal(notificationsViewSrc.includes('onLoadMoreNotifications'), true);
 });
 
 

@@ -67,6 +67,9 @@ export interface PushNotificationControls {
 interface NotificationsViewProps {
   currentUser: UserProfile;
   notifications: AppNotification[];
+  hasMoreNotifications?: boolean;
+  loadingMoreNotifications?: boolean;
+  onLoadMoreNotifications?: () => Promise<void>;
   openings: OpeningEvent[];
   assignments: Assignment[];
   kiosks?: TakeawayKiosk[];
@@ -93,6 +96,9 @@ interface NotificationsViewProps {
 export const NotificationsView: React.FC<NotificationsViewProps> = ({
   currentUser,
   notifications,
+  hasMoreNotifications = false,
+  loadingMoreNotifications = false,
+  onLoadMoreNotifications,
   openings,
   assignments,
   kiosks = [],
@@ -919,6 +925,19 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
               </div>
             );
           })
+        )}
+
+        {hasMoreNotifications && onLoadMoreNotifications && (
+          <div className="pt-2 flex justify-center">
+            <button
+              type="button"
+              disabled={loadingMoreNotifications}
+              onClick={() => void onLoadMoreNotifications()}
+              className="min-h-[42px] px-5 py-2 text-xs font-semibold rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 disabled:opacity-60 cursor-pointer transition-colors"
+            >
+              {loadingMoreNotifications ? 'Đang tải thêm thông báo...' : 'Tải thêm thông báo cũ'}
+            </button>
+          </div>
         )}
       </div>
     </div>

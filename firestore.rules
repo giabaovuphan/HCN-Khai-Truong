@@ -60,6 +60,94 @@ service cloud.firestore {
       return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
     }
 
+    function hasExactKeys(data, reqKeys) {
+      return data.keys().hasAll(reqKeys) && data.keys().hasOnly(reqKeys);
+    }
+
+    function hasKeys(data, reqKeys, optKeys) {
+      return data.keys().hasAll(reqKeys) && data.keys().hasOnly(reqKeys.concat(optKeys));
+    }
+
+    function isIntRange(v, lo, hi) {
+      return v is int && v >= lo && v <= hi;
+    }
+
+    function isNumRange(v, lo, hi) {
+      return v is number && v >= lo && v <= hi;
+    }
+
+    function isOptTs(v) {
+      return v == null || v is timestamp;
+    }
+
+    function isValidRole(v) {
+      return v in ['admin', 'owner', 'chain_manager', 'manager', 'store_manager', 'shop_manager', 'staff'];
+    }
+
+    function isOptLat(v) {
+      return v == null || isNumRange(v, -90, 90);
+    }
+
+    function isOptLng(v) {
+      return v == null || isNumRange(v, -180, 180);
+    }
+
+    function isOptDist(v) {
+      return v == null || isNumRange(v, 0, 10000000);
+    }
+
+    function hasValidCheckInOut(data) {
+      return isOptTs(data.checkInAt) &&
+        isOptLat(data.checkInLat) &&
+        isOptLng(data.checkInLng) &&
+        isOptDist(data.checkInDistanceMeters) &&
+        data.checkInGpsWarning is bool &&
+        (data.checkInStatus == null || data.checkInStatus in ['early', 'on_time', 'late']) &&
+        isStr(data.checkInNote, 0, 300) &&
+        isOptTs(data.checkOutAt) &&
+        isOptLat(data.checkOutLat) &&
+        isOptLng(data.checkOutLng) &&
+        isOptDist(data.checkOutDistanceMeters) &&
+        data.checkOutGpsWarning is bool &&
+        (data.checkOutStatus == null || data.checkOutStatus in ['completed', 'early_checkout']) &&
+        isStr(data.checkOutNote, 0, 300);
+    }
+
+    function hasValidAttEditMeta(data) {
+      return (!('adjustmentRequestId' in data) || isStr(data.adjustmentRequestId, 0, 128)) &&
+        (!('editedByUserId' in data) || isStr(data.editedByUserId, 0, 128)) &&
+        (!('editedByUid' in data) || isStr(data.editedByUid, 0, 128)) &&
+        (!('editedByName' in data) || isStr(data.editedByName, 0, 120)) &&
+        (!('manualEditNote' in data) || isStr(data.manualEditNote, 0, 300));
+    }
+
+    function matchesInviteForMemberCreate(inv, data) {
+      return inv.email == request.auth.token.email.lower() &&
+        inv.staffId == data.staffId &&
+        inv.role == data.role &&
+        data.role in ['owner', 'chain_manager', 'manager', 'store_manager', 'shop_manager', 'staff'] &&
+        (
+          (!('canScheduleOpenings' in inv) && (!('canScheduleOpenings' in data) || data.canScheduleOpenings == (data.role in ['owner', 'chain_manager', 'manager']))) ||
+          ('canScheduleOpenings' in inv && 'canScheduleOpenings' in data && data.canScheduleOpenings == inv.canScheduleOpenings)
+        ) &&
+        (
+          (!('assignedStoreIds' in inv) && (!('assignedStoreIds' in data) || data.assignedStoreIds.size() == 0)) ||
+          ('assignedStoreIds' in inv && 'assignedStoreIds' in data && data.assignedStoreIds == inv.assignedStoreIds)
+        ) &&
+        (
+          (!('assignedKioskIds' in inv) && (!('assignedKioskIds' in data) || data.assignedKioskIds.size() == 0)) ||
+          ('assignedKioskIds' in inv && 'assignedKioskIds' in data && data.assignedKioskIds == inv.assignedKioskIds)
+        ) &&
+        (
+          (!('allowedWorkspaces' in inv) && (!('allowedWorkspaces' in data) || data.allowedWorkspaces == ['opening'])) ||
+          ('allowedWorkspaces' in inv && 'allowedWorkspaces' in data && data.allowedWorkspaces == inv.allowedWorkspaces)
+        ) &&
+        (
+          (!('defaultWorkspace' in inv) && (!('defaultWorkspace' in data) || data.defaultWorkspace == 'opening')) ||
+          ('defaultWorkspace' in inv && 'defaultWorkspace' in data && data.defaultWorkspace == inv.defaultWorkspace)
+        );
+    }
+
     function isBootstrapAdmin() {
       return isVerified() && request.auth.token.email.lower() == 'giabao.vuphan@gmail.com';
     }
@@ -297,7 +385,12 @@ service cloud.firestore {
                 (isChainManager() && actorEffectiveAssignedStoreIds().size() == 0 && (!('assignedKioskIds' in memberData()) || memberData().assignedKioskIds.size() == 0)) ||
                 effectiveAssignedStoreIds(targetData).hasAny(actorEffectiveAssignedStoreIds()) ||
                 (unitStoreId != '' && unitStoreId in actorEffectiveAssignedStoreIds()) ||
-                (unitKioskId != '' && isScopedManagerForUnit(unitStoreId, unitKioskId)) ||
+                (
+                  unitKioskId != '' && (
+                    ('assignedKioskIds' in memberData() && unitKioskId in memberData().assignedKioskIds) ||
+                    isKioskStoreInActorStores(unitKioskId)
+                  )
+                ) ||
                 (
                   'assignedKioskIds' in targetData &&
                   'assignedKioskIds' in memberData() &&
@@ -320,12 +413,10 @@ service cloud.firestore {
 
     function canSuperviseStaffPayroll(targetData, unitStoreId) {
       return isOwnerOrAdmin() || (
-        isChainManager() &&
-        targetData.role in ['store_manager', 'shop_manager', 'staff'] &&
-        canDirectSuperviseTargetStaff(targetData, unitStoreId, '')
-      ) || (
-        (isStoreManager() || isShopManager()) &&
-        targetData.role == 'staff' &&
+        (
+          (isChainManager() && targetData.role in ['store_manager', 'shop_manager', 'staff']) ||
+          ((isStoreManager() || isShopManager()) && targetData.role == 'staff')
+        ) &&
         canDirectSuperviseTargetStaff(targetData, unitStoreId, '')
       );
     }
@@ -369,8 +460,7 @@ service cloud.firestore {
 
     // --- ENTITY VALIDATION HELPERS ---
     function isValidAdminGrant(data, uid) {
-      return data.keys().hasAll(['uid', 'createdBy', 'createdAt']) &&
-        data.keys().hasOnly(['uid', 'createdBy', 'createdAt']) &&
+      return hasExactKeys(data, ['uid', 'createdBy', 'createdAt']) &&
         data.uid == uid &&
         isValidId(data.uid) &&
         isValidId(data.createdBy) &&
@@ -378,16 +468,14 @@ service cloud.firestore {
     }
 
     function isValidTeamMember(data, uid) {
-      return data.keys().hasAll(['uid', 'staffId', 'role', 'isActive', 'inviteId', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly([
-          'uid', 'staffId', 'role', 'canScheduleOpenings', 'assignedStoreIds',
-          'assignedKioskIds', 'allowedWorkspaces', 'defaultWorkspace',
-          'isActive', 'inviteId', 'createdAt', 'updatedAt'
-        ]) &&
+      return hasKeys(data,
+          ['uid', 'staffId', 'role', 'isActive', 'inviteId', 'createdAt', 'updatedAt'],
+          ['canScheduleOpenings', 'assignedStoreIds', 'assignedKioskIds', 'allowedWorkspaces', 'defaultWorkspace']
+        ) &&
         data.uid == uid &&
         isValidId(data.uid) &&
         isValidId(data.staffId) &&
-        data.role in ['admin', 'owner', 'chain_manager', 'manager', 'store_manager', 'shop_manager', 'staff'] &&
+        isValidRole(data.role) &&
         (!('canScheduleOpenings' in data) || data.canScheduleOpenings is bool) &&
         (!('assignedStoreIds' in data) || isBoundedStringList(data.assignedStoreIds, 100)) &&
         (!('assignedKioskIds' in data) || isBoundedStringList(data.assignedKioskIds, 100)) &&
@@ -410,27 +498,21 @@ service cloud.firestore {
     }
 
     function isValidStaffProfile(data, staffId) {
-      return data.keys().hasAll([
+      return hasKeys(data, [
           'id', 'internalName', 'username', 'role', 'department',
           'isActive', 'linkedUid', 'teamUids', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'staffCode', 'internalName', 'username', 'role', 'canScheduleOpenings',
-          'canGoOpening', 'allowedWorkspaces', 'defaultWorkspace',
-          'storeId', 'assignedStoreIds', 'assignedKioskIds', 'department',
-          'avatarDataUrl', 'bio',
-          'isActive', 'linkedUid', 'createdByUid', 'directManagerId', 'directManagerUid',
-          'teamUids', 'createdAt', 'updatedAt'
+        ], [
+          'staffCode', 'canScheduleOpenings', 'canGoOpening', 'allowedWorkspaces', 'defaultWorkspace',
+          'storeId', 'assignedStoreIds', 'assignedKioskIds', 'avatarDataUrl', 'bio',
+          'createdByUid', 'directManagerId', 'directManagerUid'
         ]) &&
         data.id == staffId &&
         isValidId(data.id) &&
         (!('staffCode' in data) || isValidStaffCode(data.staffCode)) &&
         isStr(data.internalName, 1, 120) &&
-        data.username is string &&
-        data.username.size() >= 3 &&
-        data.username.size() <= 32 &&
+        isStr(data.username, 3, 32) &&
         data.username.matches('^[a-z0-9._-]+$') &&
-        data.role in ['admin', 'owner', 'chain_manager', 'manager', 'store_manager', 'shop_manager', 'staff'] &&
+        isValidRole(data.role) &&
         (!('canScheduleOpenings' in data) || data.canScheduleOpenings is bool) &&
         (!('canGoOpening' in data) || data.canGoOpening is bool) &&
         (!('allowedWorkspaces' in data) || isBoundedStringList(data.allowedWorkspaces, 10)) &&
@@ -452,8 +534,7 @@ service cloud.firestore {
     }
 
     function isValidStaffPrivateInfo(data, staffId) {
-      return data.keys().hasAll(['staffId', 'phone', 'email', 'linkedUid', 'updatedAt']) &&
-        data.keys().hasOnly(['staffId', 'phone', 'birthDate', 'email', 'linkedUid', 'updatedAt']) &&
+      return hasKeys(data, ['staffId', 'phone', 'email', 'linkedUid', 'updatedAt'], ['birthDate']) &&
         data.staffId == staffId &&
         isValidId(data.staffId) &&
         isStr(data.phone, 0, 40) &&
@@ -464,17 +545,15 @@ service cloud.firestore {
     }
 
     function isValidEmailInvite(data, inviteId) {
-      return data.keys().hasAll(['id', 'email', 'staffId', 'role', 'createdBy', 'createdAt']) &&
-        data.keys().hasOnly([
-          'id', 'email', 'staffId', 'role', 'canScheduleOpenings',
-          'assignedStoreIds', 'assignedKioskIds', 'allowedWorkspaces', 'defaultWorkspace',
-          'createdBy', 'createdAt'
-        ]) &&
+      return hasKeys(data,
+          ['id', 'email', 'staffId', 'role', 'createdBy', 'createdAt'],
+          ['canScheduleOpenings', 'assignedStoreIds', 'assignedKioskIds', 'allowedWorkspaces', 'defaultWorkspace']
+        ) &&
         data.id == inviteId &&
         isValidId(data.id) &&
         isStr(data.email, 3, 200) &&
         isValidId(data.staffId) &&
-        data.role in ['admin', 'owner', 'chain_manager', 'manager', 'store_manager', 'shop_manager', 'staff'] &&
+        isValidRole(data.role) &&
         (!('canScheduleOpenings' in data) || data.canScheduleOpenings is bool) &&
         (!('assignedStoreIds' in data) || isBoundedStringList(data.assignedStoreIds, 100)) &&
         (!('assignedKioskIds' in data) || isBoundedStringList(data.assignedKioskIds, 100)) &&
@@ -485,8 +564,7 @@ service cloud.firestore {
     }
 
     function isValidJoinRequest(data, uid) {
-      return data.keys().hasAll(['uid', 'email', 'displayName', 'phone', 'note', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'displayName', 'phone', 'note', 'status', 'createdAt', 'updatedAt']) &&
+      return hasExactKeys(data, ['uid', 'email', 'displayName', 'phone', 'note', 'status', 'createdAt', 'updatedAt']) &&
         data.uid == uid &&
         isValidId(data.uid) &&
         isStr(data.email, 3, 200) &&
@@ -499,30 +577,24 @@ service cloud.firestore {
     }
 
     function isValidOpeningEvent(data, openingId) {
-      return data.keys().hasAll([
+      return hasKeys(data, [
           'id', 'customerName', 'locationName', 'address', 'lat', 'lng',
           'mapsUrl', 'startDate', 'endDate', 'notes', 'status',
           'createdBy', 'createdByUid', 'teamUids', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'customerName', 'locationName', 'address', 'lat', 'lng',
-          'mapsUrl', 'startDate', 'endDate', 'notes', 'notesRevision',
-          'picUserId', 'picName', 'status',
-          'createdBy', 'createdByUid', 'teamUids', 'createdAt', 'updatedAt'
-        ]) &&
+        ], ['notesRevision', 'picUserId', 'picName']) &&
         data.id == openingId &&
         isValidId(data.id) &&
         isStr(data.customerName, 1, 160) &&
         isStr(data.locationName, 1, 160) &&
         isStr(data.address, 0, 400) &&
-        (data.lat == null || (data.lat is number && data.lat >= -90 && data.lat <= 90)) &&
-        (data.lng == null || (data.lng is number && data.lng >= -180 && data.lng <= 180)) &&
+        isOptLat(data.lat) &&
+        isOptLng(data.lng) &&
         isValidMapsUrl(data.mapsUrl) &&
         isValidDateYMD(data.startDate) &&
         isValidDateYMD(data.endDate) &&
         data.startDate <= data.endDate &&
         isStr(data.notes, 0, 2000) &&
-        (!('notesRevision' in data) || (data.notesRevision is int && data.notesRevision >= 0 && data.notesRevision <= 1000000)) &&
+        (!('notesRevision' in data) || isIntRange(data.notesRevision, 0, 1000000)) &&
         (!('picUserId' in data) || (data.picUserId is string && data.picUserId.size() <= 128 && (data.picUserId == '' || isValidId(data.picUserId)))) &&
         (!('picName' in data) || isStr(data.picName, 0, 120)) &&
         ((!('picUserId' in data) || data.picUserId == '') ? (!('picName' in data) || data.picName == '') : true) &&
@@ -557,16 +629,11 @@ service cloud.firestore {
     }
 
     function isValidAssignment(data, assignmentId) {
-      return data.keys().hasAll([
+      return hasKeys(data, [
           'id', 'openingId', 'userId', 'assigneeUid', 'workDate',
           'session', 'confirmationStatus', 'busyNote', 'teamUids',
           'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'openingId', 'userId', 'assigneeUid', 'workDate',
-          'session', 'confirmationStatus', 'busyNote', 'noteConfirmedRevision', 'teamUids',
-          'createdAt', 'updatedAt'
-        ]) &&
+        ], ['noteConfirmedRevision']) &&
         data.id == assignmentId &&
         isValidId(data.id) &&
         isValidId(data.openingId) &&
@@ -576,23 +643,18 @@ service cloud.firestore {
         data.session in ['morning', 'afternoon', 'evening', 'full_day'] &&
         data.confirmationStatus in ['pending', 'confirmed', 'busy'] &&
         isStr(data.busyNote, 0, 500) &&
-        (!('noteConfirmedRevision' in data) || (data.noteConfirmedRevision is int && data.noteConfirmedRevision >= 0 && data.noteConfirmedRevision <= 1000000)) &&
+        (!('noteConfirmedRevision' in data) || isIntRange(data.noteConfirmedRevision, 0, 1000000)) &&
         isBoundedStringList(data.teamUids, 100) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
     function isValidNotification(data, notifId) {
-      return data.keys().hasAll([
+      return hasKeys(data, [
           'id', 'recipientUserId', 'recipientUid', 'actorUserId', 'actorUid',
           'openingId', 'type', 'title', 'message', 'requiresConfirmation',
           'isRead', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'recipientUserId', 'recipientUid', 'actorUserId', 'actorUid',
-          'openingId', 'kioskId', 'type', 'title', 'message', 'requiresConfirmation',
-          'isRead', 'createdAt', 'updatedAt'
-        ]) &&
+        ], ['kioskId']) &&
         data.id == notifId &&
         isValidId(data.id) &&
         isValidId(data.recipientUserId) &&
@@ -619,11 +681,7 @@ service cloud.firestore {
     }
 
     function isValidAppMeta(data, metaId) {
-      return data.keys().hasAll([
-          'id', 'migratedBy', 'usersCount', 'openingsCount',
-          'assignmentsCount', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
+      return hasExactKeys(data, [
           'id', 'migratedBy', 'usersCount', 'openingsCount',
           'assignmentsCount', 'createdAt', 'updatedAt'
         ]) &&
@@ -638,10 +696,7 @@ service cloud.firestore {
     }
 
     function isValidNotificationPrefs(data, uid) {
-      return data.keys().hasAll([
-          'uid', 'staffId', 'pushEnabled', 'reminderBeforeDay', 'reminderHour', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
+      return hasExactKeys(data, [
           'uid', 'staffId', 'pushEnabled', 'reminderBeforeDay', 'reminderHour', 'updatedAt'
         ]) &&
         data.uid == uid &&
@@ -649,18 +704,12 @@ service cloud.firestore {
         isValidId(data.staffId) &&
         data.pushEnabled is bool &&
         data.reminderBeforeDay is bool &&
-        data.reminderHour is number &&
-        data.reminderHour >= 0 &&
-        data.reminderHour <= 23 &&
+        isNumRange(data.reminderHour, 0, 23) &&
         data.updatedAt is timestamp;
     }
 
     function isValidPushDevice(data, docId) {
-      return data.keys().hasAll([
-          'id', 'uid', 'staffId', 'deviceId', 'endpoint',
-          'p256dh', 'auth', 'reminderBeforeDay', 'teamUids', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
+      return hasExactKeys(data, [
           'id', 'uid', 'staffId', 'deviceId', 'endpoint',
           'p256dh', 'auth', 'reminderBeforeDay', 'teamUids', 'updatedAt'
         ]) &&
@@ -679,11 +728,7 @@ service cloud.firestore {
     }
 
     function isValidStaffDayOff(data, dayOffId) {
-      return data.keys().hasAll([
-          'id', 'userId', 'workDate', 'session', 'reason',
-          'createdByUserId', 'createdByUid', 'teamUids', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
+      return hasExactKeys(data, [
           'id', 'userId', 'workDate', 'session', 'reason',
           'createdByUserId', 'createdByUid', 'teamUids', 'createdAt', 'updatedAt'
         ]) &&
@@ -701,12 +746,7 @@ service cloud.firestore {
     }
 
     function isValidReminderSchedule(data, docId) {
-      return data.keys().hasAll([
-          'id', 'openingId', 'customerName', 'locationName', 'address',
-          'startDate', 'endDate', 'status', 'recipientStaffIds',
-          'perDateStaff', 'teamUids', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
+      return hasExactKeys(data, [
           'id', 'openingId', 'customerName', 'locationName', 'address',
           'startDate', 'endDate', 'status', 'recipientStaffIds',
           'perDateStaff', 'teamUids', 'updatedAt'
@@ -729,12 +769,7 @@ service cloud.firestore {
     }
 
     function isValidSentReminder(data, docId) {
-      return data.keys().hasAll([
-          'id', 'openingId', 'workDate', 'staffId', 'teamUids', 'sentAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'openingId', 'workDate', 'staffId', 'teamUids', 'sentAt'
-        ]) &&
+      return hasExactKeys(data, ['id', 'openingId', 'workDate', 'staffId', 'teamUids', 'sentAt']) &&
         data.id == docId &&
         isValidId(data.id) &&
         isValidId(data.openingId) &&
@@ -745,14 +780,10 @@ service cloud.firestore {
     }
 
     function isValidStore(data, storeId) {
-      return data.keys().hasAll([
+      return hasKeys(data, [
           'id', 'code', 'name', 'address', 'notes', 'isActive',
           'createdBy', 'createdByUid', 'teamUids', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'code', 'name', 'unitType', 'address', 'notes', 'isActive',
-          'createdBy', 'createdByUid', 'teamUids', 'createdAt', 'updatedAt'
-        ]) &&
+        ], ['unitType']) &&
         data.id == storeId &&
         isValidId(data.id) &&
         isStr(data.code, 0, 40) &&
@@ -792,7 +823,7 @@ service cloud.firestore {
           'kiosk_create', 'kiosk_update', 'kiosk_toggle', 'kiosk_shift_create', 'kiosk_shift_delete',
           'kiosk_shift_swap_request', 'kiosk_shift_swap_respond', 'kiosk_shift_swap_review', 'kiosk_shift_swap_cancel',
           'kiosk_checklist_template_save', 'kiosk_checklist_submit',
-          'kiosk_checkin', 'kiosk_checkout',
+          'kiosk_checkin', 'kiosk_checkout', 'opening_checkin', 'opening_checkout',
           'attendance_manual_create', 'attendance_manual_update', 'attendance_manual_delete',
           'attendance_adjust_request', 'attendance_adjust_review', 'attendance_adjust_cancel',
           'salary_advance_request', 'salary_advance_review', 'salary_advance_disburse', 'salary_advance_cancel',
@@ -810,7 +841,7 @@ service cloud.firestore {
         data.targetType in [
           'opening', 'assignment', 'dayoff',
           'kiosk', 'kiosk_shift', 'kiosk_shift_swap', 'kiosk_checklist_template', 'kiosk_checklist_submission',
-          'attendance', 'attendance_adjustment', 'salary_advance',
+          'attendance', 'opening_attendance', 'attendance_adjustment', 'salary_advance',
           'payroll_standard_days', 'payroll_shift_rate', 'payroll_entry',
           'payroll_period', 'official_payslip', 'feedback',
           'user', 'staff_code_config', 'unit', 'google_request',
@@ -834,7 +865,7 @@ service cloud.firestore {
       return (
         data.actionType in [
           'assignment_respond', 'dayoff_save', 'dayoff_update', 'dayoff_delete',
-          'kiosk_checkin', 'kiosk_checkout', 'feedback_create',
+          'kiosk_checkin', 'kiosk_checkout', 'opening_checkin', 'opening_checkout', 'feedback_create',
           'kiosk_shift_swap_request', 'kiosk_shift_swap_respond', 'kiosk_shift_swap_cancel',
           'kiosk_checklist_submit',
           'attendance_adjust_request', 'attendance_adjust_cancel',
@@ -894,28 +925,21 @@ service cloud.firestore {
     }
 
     function isValidTakeawayKiosk(data, kioskId) {
-      return data.keys().hasAll([
+      return hasKeys(data, [
           'id', 'code', 'name', 'address', 'lat', 'lng', 'mapsUrl',
           'radiusMeters', 'checkInNotice', 'shiftTemplates', 'isActive',
           'createdBy', 'createdByUid', 'managerUids', 'viewerUids', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'storeId', 'code', 'name', 'address', 'lat', 'lng', 'mapsUrl',
-          'radiusMeters', 'checkInNotice', 'shiftTemplates', 'isActive',
-          'createdBy', 'createdByUid', 'managerUids', 'viewerUids', 'createdAt', 'updatedAt'
-        ]) &&
+        ], ['storeId']) &&
         data.id == kioskId &&
         isValidId(data.id) &&
         (!('storeId' in data) || isStr(data.storeId, 0, 128)) &&
         isStr(data.code, 1, 40) &&
         isStr(data.name, 1, 160) &&
         isStr(data.address, 1, 400) &&
-        (data.lat == null || (data.lat is number && data.lat >= -90 && data.lat <= 90)) &&
-        (data.lng == null || (data.lng is number && data.lng >= -180 && data.lng <= 180)) &&
+        isOptLat(data.lat) &&
+        isOptLng(data.lng) &&
         isValidMapsUrl(data.mapsUrl) &&
-        data.radiusMeters is number &&
-        data.radiusMeters >= 10 &&
-        data.radiusMeters <= 5000 &&
+        isNumRange(data.radiusMeters, 10, 5000) &&
         isStr(data.checkInNotice, 0, 1500) &&
         data.shiftTemplates is list &&
         data.shiftTemplates.size() <= 20 &&
@@ -930,19 +954,12 @@ service cloud.firestore {
     }
 
     function isValidKioskShift(data, shiftId) {
-      return data.keys().hasAll([
+      return hasKeys(data, [
           'id', 'kioskId', 'userId', 'assigneeUid', 'workDate',
           'shiftTemplateId', 'shiftName', 'startTime', 'endTime',
           'earlyCheckInMinutes', 'lateGraceMinutes', 'status', 'notes',
           'createdBy', 'createdByUid', 'managerUids', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'kioskId', 'userId', 'assigneeUid', 'workDate',
-          'shiftTemplateId', 'shiftName', 'startTime', 'endTime',
-          'earlyCheckInMinutes', 'lateGraceMinutes', 'status', 'notes',
-          'sourceType', 'adjustmentRequestId',
-          'createdBy', 'createdByUid', 'managerUids', 'createdAt', 'updatedAt'
-        ]) &&
+        ], ['sourceType', 'adjustmentRequestId']) &&
         data.id == shiftId &&
         isValidId(data.id) &&
         isValidId(data.kioskId) &&
@@ -953,12 +970,8 @@ service cloud.firestore {
         isStr(data.shiftName, 1, 80) &&
         isValidTimeHHmm(data.startTime) &&
         isValidTimeHHmm(data.endTime) &&
-        data.earlyCheckInMinutes is number &&
-        data.earlyCheckInMinutes >= 0 &&
-        data.earlyCheckInMinutes <= 180 &&
-        data.lateGraceMinutes is number &&
-        data.lateGraceMinutes >= 0 &&
-        data.lateGraceMinutes <= 180 &&
+        isNumRange(data.earlyCheckInMinutes, 0, 180) &&
+        isNumRange(data.lateGraceMinutes, 0, 180) &&
         data.status in ['scheduled', 'cancelled'] &&
         isStr(data.notes, 0, 500) &&
         (!('sourceType' in data) || data.sourceType in ['scheduled', 'supplemental_request', 'manual_manager']) &&
@@ -971,7 +984,7 @@ service cloud.firestore {
     }
 
     function isValidKioskAttendance(data, attendanceId) {
-      return data.keys().hasAll([
+      return hasKeys(data, [
           'id', 'shiftId', 'kioskId', 'userId', 'userUid', 'workDate',
           'shiftName', 'expectedStartTime', 'expectedEndTime',
           'checkInAt', 'checkInLat', 'checkInLng', 'checkInDistanceMeters',
@@ -979,17 +992,9 @@ service cloud.firestore {
           'checkOutAt', 'checkOutLat', 'checkOutLng', 'checkOutDistanceMeters',
           'checkOutGpsWarning', 'checkOutStatus', 'checkOutNote',
           'managerUids', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'shiftId', 'kioskId', 'userId', 'userUid', 'workDate',
-          'shiftName', 'expectedStartTime', 'expectedEndTime',
-          'checkInAt', 'checkInLat', 'checkInLng', 'checkInDistanceMeters',
-          'checkInGpsWarning', 'checkInStatus', 'checkInNote', 'noticeAcknowledged',
-          'checkOutAt', 'checkOutLat', 'checkOutLng', 'checkOutDistanceMeters',
-          'checkOutGpsWarning', 'checkOutStatus', 'checkOutNote',
+        ], [
           'sourceType', 'adjustmentRequestId',
-          'editedByUserId', 'editedByUid', 'editedByName', 'manualEditNote',
-          'managerUids', 'createdAt', 'updatedAt'
+          'editedByUserId', 'editedByUid', 'editedByName', 'manualEditNote'
         ]) &&
         data.id == attendanceId &&
         isValidId(data.id) &&
@@ -1001,40 +1006,17 @@ service cloud.firestore {
         isStr(data.shiftName, 1, 80) &&
         isValidTimeHHmm(data.expectedStartTime) &&
         isValidTimeHHmm(data.expectedEndTime) &&
-        (data.checkInAt == null || data.checkInAt is timestamp) &&
-        (data.checkInLat == null || (data.checkInLat is number && data.checkInLat >= -90 && data.checkInLat <= 90)) &&
-        (data.checkInLng == null || (data.checkInLng is number && data.checkInLng >= -180 && data.checkInLng <= 180)) &&
-        (data.checkInDistanceMeters == null || (data.checkInDistanceMeters is number && data.checkInDistanceMeters >= 0 && data.checkInDistanceMeters <= 10000000)) &&
-        data.checkInGpsWarning is bool &&
-        (data.checkInStatus == null || data.checkInStatus in ['early', 'on_time', 'late']) &&
-        isStr(data.checkInNote, 0, 300) &&
         data.noticeAcknowledged is bool &&
-        (data.checkOutAt == null || data.checkOutAt is timestamp) &&
-        (data.checkOutLat == null || (data.checkOutLat is number && data.checkOutLat >= -90 && data.checkOutLat <= 90)) &&
-        (data.checkOutLng == null || (data.checkOutLng is number && data.checkOutLng >= -180 && data.checkOutLng <= 180)) &&
-        (data.checkOutDistanceMeters == null || (data.checkOutDistanceMeters is number && data.checkOutDistanceMeters >= 0 && data.checkOutDistanceMeters <= 10000000)) &&
-        data.checkOutGpsWarning is bool &&
-        (data.checkOutStatus == null || data.checkOutStatus in ['completed', 'early_checkout']) &&
-        isStr(data.checkOutNote, 0, 300) &&
+        hasValidCheckInOut(data) &&
         (!('sourceType' in data) || data.sourceType in ['kiosk_qr_gps', 'supplemental_request', 'manual_manager']) &&
-        (!('adjustmentRequestId' in data) || isStr(data.adjustmentRequestId, 0, 128)) &&
-        (!('editedByUserId' in data) || isStr(data.editedByUserId, 0, 128)) &&
-        (!('editedByUid' in data) || isStr(data.editedByUid, 0, 128)) &&
-        (!('editedByName' in data) || isStr(data.editedByName, 0, 120)) &&
-        (!('manualEditNote' in data) || isStr(data.manualEditNote, 0, 300)) &&
+        hasValidAttEditMeta(data) &&
         isBoundedStringList(data.managerUids, 100) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
     function isValidKioskFeedback(data, feedbackId) {
-      return data.keys().hasAll([
-          'id', 'kioskId', 'userId', 'authorUid', 'workDate',
-          'category', 'priority', 'title', 'description',
-          'status', 'resolutionNote', 'resolvedByUserId', 'managerUids',
-          'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
+      return hasExactKeys(data, [
           'id', 'kioskId', 'userId', 'authorUid', 'workDate',
           'category', 'priority', 'title', 'description',
           'status', 'resolutionNote', 'resolvedByUserId', 'managerUids',
@@ -1060,59 +1042,94 @@ service cloud.firestore {
 
     function isValidStaffCodeConfig(data, configId) {
       return configId == 'staffCode' &&
-        data.keys().hasAll([
-          'id', 'enabled', 'prefix', 'separator', 'padLength',
-          'nextSequence', 'updatedAt', 'updatedByUid'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'enabled', 'prefix', 'separator', 'padLength',
-          'nextSequence', 'updatedAt', 'updatedByUid'
-        ]) &&
+        hasExactKeys(data, ['id', 'enabled', 'prefix', 'separator', 'padLength', 'nextSequence', 'updatedAt', 'updatedByUid']) &&
         data.id == 'staffCode' &&
         data.enabled is bool &&
-        data.prefix is string &&
-        data.prefix.size() >= 1 &&
-        data.prefix.size() <= 12 &&
+        isStr(data.prefix, 1, 12) &&
         data.prefix.matches('^[A-Z0-9]+$') &&
         data.separator in ['-', '_', ''] &&
-        data.padLength is int &&
-        data.padLength >= 2 &&
-        data.padLength <= 8 &&
-        data.nextSequence is int &&
-        data.nextSequence >= 1 &&
-        data.nextSequence <= 999999 &&
+        isIntRange(data.padLength, 2, 8) &&
+        isIntRange(data.nextSequence, 1, 999999) &&
         data.updatedAt is timestamp &&
         isValidId(data.updatedByUid);
     }
 
+    function canManageStaffKioskAtt(userId, kioskId) {
+      return isOwnerOrAdmin() || (
+        isActiveMember() &&
+        exists(/databases/$(database)/documents/staffProfiles/$(userId)) &&
+        targetStaffData(userId).role == 'staff' &&
+        canDirectSuperviseTargetStaff(targetStaffData(userId), '', kioskId)
+      );
+    }
+
+    function matchesApprovedAdj(adjData, userId, workDate) {
+      return adjData.status == 'approved' &&
+        adjData.reviewedByUid == request.auth.uid &&
+        adjData.userId == userId &&
+        (workDate == '' || adjData.workDate == workDate);
+    }
+
+    function isValidOpeningAttendance(data, docId) {
+      return hasKeys(data, [
+          'id', 'openingId', 'assignmentId', 'userId', 'userUid', 'storeId',
+          'workDate', 'session', 'shiftName', 'expectedStartTime', 'expectedEndTime',
+          'checkInAt', 'checkInLat', 'checkInLng', 'checkInDistanceMeters',
+          'checkInGpsWarning', 'checkInStatus', 'checkInNote',
+          'checkOutAt', 'checkOutLat', 'checkOutLng', 'checkOutDistanceMeters',
+          'checkOutGpsWarning', 'checkOutStatus', 'checkOutNote',
+          'gpsMode', 'sourceType', 'managerUids', 'teamUids', 'createdAt', 'updatedAt'
+        ], [
+          'adjustmentRequestId', 'editedByUserId', 'editedByUid', 'editedByName', 'manualEditNote'
+        ]) &&
+        data.id == docId &&
+        isValidId(data.id) &&
+        isValidId(data.openingId) &&
+        isValidId(data.assignmentId) &&
+        isValidId(data.userId) &&
+        isStr(data.userUid, 0, 128) &&
+        isStr(data.storeId, 0, 128) &&
+        isValidDateYMD(data.workDate) &&
+        data.session in ['morning', 'afternoon', 'evening', 'full_day'] &&
+        isStr(data.shiftName, 1, 80) &&
+        isValidTimeHHmm(data.expectedStartTime) &&
+        isValidTimeHHmm(data.expectedEndTime) &&
+        hasValidCheckInOut(data) &&
+        data.gpsMode in ['checked', 'no_coords'] &&
+        data.sourceType in ['opening_gps', 'supplemental_request', 'manual_manager'] &&
+        hasValidAttEditMeta(data) &&
+        isBoundedStringList(data.managerUids, 100) &&
+        isBoundedStringList(data.teamUids, 100) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidAttendanceAdjustment(data, reqId) {
-      return data.keys().hasAll([
+      return hasKeys(data, [
           'id', 'requestType', 'userId', 'userUid', 'userName', 'userCode',
           'storeId', 'kioskId', 'shiftId', 'workDate', 'shiftName',
           'adjustmentTarget', 'proposedCheckInTime', 'proposedCheckOutTime',
           'reason', 'status', 'reviewedByUserId', 'reviewedByUid', 'reviewedByName',
           'reviewedAt', 'reviewNote', 'appliedShiftId', 'appliedAttendanceId',
           'managerUids', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'requestType', 'userId', 'userUid', 'userName', 'userCode',
-          'storeId', 'kioskId', 'shiftId', 'workDate', 'shiftName',
-          'adjustmentTarget', 'proposedCheckInTime', 'proposedCheckOutTime',
-          'reason', 'status', 'reviewedByUserId', 'reviewedByUid', 'reviewedByName',
-          'reviewedAt', 'reviewNote', 'appliedShiftId', 'appliedAttendanceId',
-          'managerUids', 'createdAt', 'updatedAt'
-        ]) &&
+        ], ['openingId', 'assignmentId']) &&
         data.id == reqId &&
         isValidId(data.id) &&
-        data.requestType in ['scheduled_shift', 'unscheduled_shift'] &&
+        data.requestType in ['scheduled_shift', 'unscheduled_shift', 'opening_assignment'] &&
         isValidId(data.userId) &&
         isValidId(data.userUid) &&
         isStr(data.userName, 1, 120) &&
         isValidStaffCode(data.userCode) &&
         isStr(data.storeId, 0, 128) &&
         isStr(data.kioskId, 0, 128) &&
-        (data.storeId != '' || data.kioskId != '') &&
         isStr(data.shiftId, 0, 128) &&
+        (!('openingId' in data) || isStr(data.openingId, 0, 128)) &&
+        (!('assignmentId' in data) || isStr(data.assignmentId, 0, 128)) &&
+        (
+          data.requestType == 'opening_assignment'
+            ? ('openingId' in data && isValidId(data.openingId) && 'assignmentId' in data && isValidId(data.assignmentId))
+            : (data.storeId != '' || data.kioskId != '')
+        ) &&
         (data.requestType != 'scheduled_shift' || isValidId(data.shiftId)) &&
         isValidDateYMD(data.workDate) &&
         isStr(data.shiftName, 1, 80) &&
@@ -1122,18 +1139,16 @@ service cloud.firestore {
         (
           data.adjustmentTarget == 'check_in'
             ? data.proposedCheckInTime != ''
-            : (
-                data.adjustmentTarget == 'check_out'
-                  ? data.proposedCheckOutTime != ''
-                  : (data.proposedCheckInTime != '' && data.proposedCheckOutTime != '')
-              )
+            : (data.adjustmentTarget == 'check_out'
+                ? data.proposedCheckOutTime != ''
+                : (data.proposedCheckInTime != '' && data.proposedCheckOutTime != ''))
         ) &&
         isStr(data.reason, 1, 500) &&
         data.status in ['pending', 'approved', 'rejected', 'cancelled'] &&
         isStr(data.reviewedByUserId, 0, 128) &&
         isStr(data.reviewedByUid, 0, 128) &&
         isStr(data.reviewedByName, 0, 120) &&
-        (data.reviewedAt == null || data.reviewedAt is timestamp) &&
+        isOptTs(data.reviewedAt) &&
         isStr(data.reviewNote, 0, 500) &&
         isStr(data.appliedShiftId, 0, 128) &&
         isStr(data.appliedAttendanceId, 0, 128) &&
@@ -1142,9 +1157,24 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isAdjustmentRequesterOwner(data) {
+      return isVerified() &&
+        data.userUid == request.auth.uid &&
+        exists(/databases/$(database)/documents/staffProfiles/$(data.userId)) &&
+        targetStaffData(data.userId).isActive == true &&
+        (
+          (isActiveMember() && data.userId == memberStaffId()) ||
+          ('linkedUid' in targetStaffData(data.userId) && targetStaffData(data.userId).linkedUid == request.auth.uid)
+        );
+    }
+
     function canReviewAttendanceAdjustment(reqData) {
       return reqData.userUid != request.auth.uid && (
         isOwnerOrAdmin() ||
+        (
+          reqData.requestType == 'opening_assignment' &&
+          (canScheduleManagerOrAdmin() || isAnyManagerOrAbove())
+        ) ||
         (
           isActiveMember() &&
           exists(/databases/$(database)/documents/staffProfiles/$(reqData.userId)) &&
@@ -1155,20 +1185,14 @@ service cloud.firestore {
     }
 
     function isValidSalaryAdvance(data, reqId) {
-      return data.keys().hasAll([
+      return hasKeys(data, [
           'id', 'userId', 'userUid', 'userName', 'userCode', 'storeId', 'kioskId',
           'amount', 'targetMonth', 'neededDate', 'reason', 'status',
           'reviewedByUserId', 'reviewedByUid', 'reviewedByName', 'reviewedAt', 'reviewNote',
           'disbursedByUserId', 'disbursedByUid', 'disbursedByName', 'disbursedAt', 'disbursementNote',
           'managerUids', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'userId', 'userUid', 'userName', 'userCode', 'storeId', 'kioskId',
-          'amount', 'targetMonth', 'neededDate', 'reason', 'status',
-          'managerReviewedByUserId', 'managerReviewedByUid', 'managerReviewedByName', 'managerReviewedAt', 'managerReviewNote',
-          'reviewedByUserId', 'reviewedByUid', 'reviewedByName', 'reviewedAt', 'reviewNote',
-          'disbursedByUserId', 'disbursedByUid', 'disbursedByName', 'disbursedAt', 'disbursementNote',
-          'managerUids', 'createdAt', 'updatedAt'
+        ], [
+          'managerReviewedByUserId', 'managerReviewedByUid', 'managerReviewedByName', 'managerReviewedAt', 'managerReviewNote'
         ]) &&
         data.id == reqId &&
         isValidId(data.id) &&
@@ -1178,9 +1202,7 @@ service cloud.firestore {
         isValidStaffCode(data.userCode) &&
         isValidId(data.storeId) &&
         isStr(data.kioskId, 0, 128) &&
-        data.amount is int &&
-        data.amount >= 10000 &&
-        data.amount <= 100000000 &&
+        isIntRange(data.amount, 10000, 100000000) &&
         isValidMonthYM(data.targetMonth) &&
         isValidDateYMD(data.neededDate) &&
         isStr(data.reason, 1, 500) &&
@@ -1188,17 +1210,17 @@ service cloud.firestore {
         (!('managerReviewedByUserId' in data) || isStr(data.managerReviewedByUserId, 0, 128)) &&
         (!('managerReviewedByUid' in data) || isStr(data.managerReviewedByUid, 0, 128)) &&
         (!('managerReviewedByName' in data) || isStr(data.managerReviewedByName, 0, 120)) &&
-        (!('managerReviewedAt' in data) || data.managerReviewedAt == null || data.managerReviewedAt is timestamp) &&
+        (!('managerReviewedAt' in data) || isOptTs(data.managerReviewedAt)) &&
         (!('managerReviewNote' in data) || isStr(data.managerReviewNote, 0, 500)) &&
         isStr(data.reviewedByUserId, 0, 128) &&
         isStr(data.reviewedByUid, 0, 128) &&
         isStr(data.reviewedByName, 0, 120) &&
-        (data.reviewedAt == null || data.reviewedAt is timestamp) &&
+        isOptTs(data.reviewedAt) &&
         isStr(data.reviewNote, 0, 500) &&
         isStr(data.disbursedByUserId, 0, 128) &&
         isStr(data.disbursedByUid, 0, 128) &&
         isStr(data.disbursedByName, 0, 120) &&
-        (data.disbursedAt == null || data.disbursedAt is timestamp) &&
+        isOptTs(data.disbursedAt) &&
         isStr(data.disbursementNote, 0, 500) &&
         isBoundedStringList(data.managerUids, 100) &&
         data.createdAt is timestamp &&
@@ -1223,35 +1245,28 @@ service cloud.firestore {
     }
 
     function isValidPayrollStandardDays(data, docId) {
-      return data.keys().hasAll([
-          'id', 'scopeKey', 'year', 'months',
-          'updatedByUserId', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
+      return hasExactKeys(data, [
           'id', 'scopeKey', 'year', 'months',
           'updatedByUserId', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
         ]) &&
         data.id == docId &&
         isValidId(data.id) &&
         isValidId(data.scopeKey) &&
-        data.year is int &&
-        data.year >= 2000 &&
-        data.year <= 2099 &&
+        isIntRange(data.year, 2000, 2099) &&
         data.months is map &&
-        data.months.keys().hasAll(['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12']) &&
-        data.months.keys().hasOnly(['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12']) &&
-        data.months['01'] is int && data.months['01'] >= 1 && data.months['01'] <= 31 &&
-        data.months['02'] is int && data.months['02'] >= 1 && data.months['02'] <= 29 &&
-        data.months['03'] is int && data.months['03'] >= 1 && data.months['03'] <= 31 &&
-        data.months['04'] is int && data.months['04'] >= 1 && data.months['04'] <= 30 &&
-        data.months['05'] is int && data.months['05'] >= 1 && data.months['05'] <= 31 &&
-        data.months['06'] is int && data.months['06'] >= 1 && data.months['06'] <= 30 &&
-        data.months['07'] is int && data.months['07'] >= 1 && data.months['07'] <= 31 &&
-        data.months['08'] is int && data.months['08'] >= 1 && data.months['08'] <= 31 &&
-        data.months['09'] is int && data.months['09'] >= 1 && data.months['09'] <= 30 &&
-        data.months['10'] is int && data.months['10'] >= 1 && data.months['10'] <= 31 &&
-        data.months['11'] is int && data.months['11'] >= 1 && data.months['11'] <= 30 &&
-        data.months['12'] is int && data.months['12'] >= 1 && data.months['12'] <= 31 &&
+        hasExactKeys(data.months, ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12']) &&
+        isIntRange(data.months['01'], 1, 31) &&
+        isIntRange(data.months['02'], 1, 29) &&
+        isIntRange(data.months['03'], 1, 31) &&
+        isIntRange(data.months['04'], 1, 30) &&
+        isIntRange(data.months['05'], 1, 31) &&
+        isIntRange(data.months['06'], 1, 30) &&
+        isIntRange(data.months['07'], 1, 31) &&
+        isIntRange(data.months['08'], 1, 31) &&
+        isIntRange(data.months['09'], 1, 30) &&
+        isIntRange(data.months['10'], 1, 31) &&
+        isIntRange(data.months['11'], 1, 30) &&
+        isIntRange(data.months['12'], 1, 31) &&
         isStr(data.updatedByUserId, 0, 128) &&
         isValidId(data.updatedByUid) &&
         isStr(data.updatedByName, 0, 120) &&
@@ -1260,11 +1275,7 @@ service cloud.firestore {
     }
 
     function isValidStaffPayrollRate(data, rateId) {
-      return data.keys().hasAll([
-          'id', 'userId', 'userName', 'storeId', 'shiftRates', 'note',
-          'managerUids', 'updatedByUserId', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
+      return hasExactKeys(data, [
           'id', 'userId', 'userName', 'storeId', 'shiftRates', 'note',
           'managerUids', 'updatedByUserId', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
         ]) &&
@@ -1287,12 +1298,7 @@ service cloud.firestore {
     }
 
     function isValidPayrollEntry(data, entryId) {
-      return data.keys().hasAll([
-          'id', 'kind', 'userId', 'userName', 'userCode', 'storeId',
-          'title', 'amount', 'recurrence', 'targetMonth', 'isActive', 'note',
-          'managerUids', 'createdByUserId', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
+      return hasExactKeys(data, [
           'id', 'kind', 'userId', 'userName', 'userCode', 'storeId',
           'title', 'amount', 'recurrence', 'targetMonth', 'isActive', 'note',
           'managerUids', 'createdByUserId', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
@@ -1305,9 +1311,7 @@ service cloud.firestore {
         isValidStaffCode(data.userCode) &&
         isStr(data.storeId, 0, 128) &&
         isStr(data.title, 1, 120) &&
-        data.amount is int &&
-        data.amount >= 0 &&
-        data.amount <= 500000000 &&
+        isIntRange(data.amount, 0, 500000000) &&
         data.recurrence in ['monthly_fixed', 'monthly_adhoc'] &&
         isValidMonthYM(data.targetMonth) &&
         data.isActive is bool &&
@@ -1321,17 +1325,7 @@ service cloud.firestore {
     }
 
     function isValidKioskShiftSwap(data, swapId) {
-      return data.keys().hasAll([
-          'id', 'swapMode', 'workDate', 'storeId', 'kioskId',
-          'sourceShiftId', 'sourceShiftName', 'sourceStartTime', 'sourceEndTime',
-          'targetShiftId', 'targetWorkDate', 'targetKioskId', 'targetShiftName', 'targetStartTime', 'targetEndTime',
-          'requesterUserId', 'requesterUid', 'requesterName',
-          'targetUserId', 'targetUid', 'targetName',
-          'reason', 'status', 'peerNote', 'peerRespondedAt',
-          'reviewedByUserId', 'reviewedByUid', 'reviewedByName', 'reviewedAt', 'reviewNote',
-          'participantUids', 'managerUids', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
+      return hasExactKeys(data, [
           'id', 'swapMode', 'workDate', 'storeId', 'kioskId',
           'sourceShiftId', 'sourceShiftName', 'sourceStartTime', 'sourceEndTime',
           'targetShiftId', 'targetWorkDate', 'targetKioskId', 'targetShiftName', 'targetStartTime', 'targetEndTime',
@@ -1376,11 +1370,11 @@ service cloud.firestore {
         isStr(data.reason, 1, 500) &&
         data.status in ['pending_peer', 'pending_manager', 'approved', 'rejected', 'cancelled'] &&
         isStr(data.peerNote, 0, 500) &&
-        (data.peerRespondedAt == null || data.peerRespondedAt is timestamp) &&
+        isOptTs(data.peerRespondedAt) &&
         isStr(data.reviewedByUserId, 0, 128) &&
         isStr(data.reviewedByUid, 0, 128) &&
         isStr(data.reviewedByName, 0, 120) &&
-        (data.reviewedAt == null || data.reviewedAt is timestamp) &&
+        isOptTs(data.reviewedAt) &&
         isStr(data.reviewNote, 0, 500) &&
         isBoundedStringList(data.participantUids, 10) &&
         isBoundedStringList(data.managerUids, 100) &&
@@ -1403,12 +1397,7 @@ service cloud.firestore {
     }
 
     function isValidKioskChecklistTemplate(data, templateId) {
-      return data.keys().hasAll([
-          'id', 'scopeType', 'kioskId', 'useGlobalDefault',
-          'openingItems', 'closingItems',
-          'updatedByUserId', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
+      return hasExactKeys(data, [
           'id', 'scopeType', 'kioskId', 'useGlobalDefault',
           'openingItems', 'closingItems',
           'updatedByUserId', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
@@ -1433,13 +1422,7 @@ service cloud.firestore {
     }
 
     function isValidKioskChecklistSubmission(data, submissionId) {
-      return data.keys().hasAll([
-          'id', 'shiftId', 'attendanceId', 'kioskId', 'storeId',
-          'phase', 'workDate', 'userId', 'userUid', 'userName',
-          'entries', 'totalItems', 'completedCount', 'totalRequired',
-          'completedRequiredCount', 'issueCount', 'managerUids', 'submittedAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
+      return hasExactKeys(data, [
           'id', 'shiftId', 'attendanceId', 'kioskId', 'storeId',
           'phase', 'workDate', 'userId', 'userUid', 'userName',
           'entries', 'totalItems', 'completedCount', 'totalRequired',
@@ -1459,11 +1442,11 @@ service cloud.firestore {
         data.entries is list &&
         data.entries.size() <= 30 &&
         (data.entries.size() == 0 || data.entries[0] is map) &&
-        data.totalItems is int && data.totalItems >= 0 && data.totalItems <= 30 &&
-        data.completedCount is int && data.completedCount >= 0 && data.completedCount <= 30 &&
-        data.totalRequired is int && data.totalRequired >= 0 && data.totalRequired <= 30 &&
-        data.completedRequiredCount is int && data.completedRequiredCount >= 0 && data.completedRequiredCount <= 30 &&
-        data.issueCount is int && data.issueCount >= 0 && data.issueCount <= 30 &&
+        isIntRange(data.totalItems, 0, 30) &&
+        isIntRange(data.completedCount, 0, 30) &&
+        isIntRange(data.totalRequired, 0, 30) &&
+        isIntRange(data.completedRequiredCount, 0, 30) &&
+        isIntRange(data.issueCount, 0, 30) &&
         data.completedRequiredCount == data.totalRequired &&
         isBoundedStringList(data.managerUids, 100) &&
         data.submittedAt is timestamp &&
@@ -1471,14 +1454,7 @@ service cloud.firestore {
     }
 
     function isValidPayrollPeriod(data, periodId) {
-      return data.keys().hasAll([
-          'id', 'periodKey', 'targetMonth', 'storeId', 'storeName',
-          'status', 'revision', 'staffCount', 'totalNetPayVnd', 'closingNote',
-          'closedByUserId', 'closedByUid', 'closedByName', 'closedAt',
-          'reopenReason', 'reopenedByUserId', 'reopenedByUid', 'reopenedByName', 'reopenedAt',
-          'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
+      return hasExactKeys(data, [
           'id', 'periodKey', 'targetMonth', 'storeId', 'storeName',
           'status', 'revision', 'staffCount', 'totalNetPayVnd', 'closingNote',
           'closedByUserId', 'closedByUid', 'closedByName', 'closedAt',
@@ -1493,36 +1469,25 @@ service cloud.firestore {
         data.id == payrollPeriodDocId(data.targetMonth, data.storeId) &&
         isStr(data.storeName, 0, 160) &&
         data.status in ['locked', 'reopened'] &&
-        data.revision is int && data.revision >= 1 && data.revision <= 1000 &&
-        data.staffCount is int && data.staffCount >= 0 && data.staffCount <= 5000 &&
-        data.totalNetPayVnd is int && data.totalNetPayVnd >= -10000000000 && data.totalNetPayVnd <= 10000000000 &&
+        isIntRange(data.revision, 1, 1000) &&
+        isIntRange(data.staffCount, 0, 5000) &&
+        isIntRange(data.totalNetPayVnd, -10000000000, 10000000000) &&
         isStr(data.closingNote, 0, 500) &&
         isStr(data.closedByUserId, 0, 128) &&
         isStr(data.closedByUid, 0, 128) &&
         isStr(data.closedByName, 0, 120) &&
-        (data.closedAt == null || data.closedAt is timestamp) &&
+        isOptTs(data.closedAt) &&
         isStr(data.reopenReason, 0, 500) &&
         isStr(data.reopenedByUserId, 0, 128) &&
         isStr(data.reopenedByUid, 0, 128) &&
         isStr(data.reopenedByName, 0, 120) &&
-        (data.reopenedAt == null || data.reopenedAt is timestamp) &&
+        isOptTs(data.reopenedAt) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
     function isValidOfficialPayslip(data, payslipId) {
-      return data.keys().hasAll([
-          'id', 'payslipKey', 'periodKey', 'targetMonth', 'storeId', 'storeName',
-          'userId', 'userUid', 'userName', 'userCode', 'role',
-          'revision', 'periodStatus', 'standardDays', 'scheduledShiftCount', 'workedShiftCount',
-          'plannedHoursTotal', 'workedHoursTotal', 'workedShiftPayVnd',
-          'allowancesVnd', 'bonusesVnd', 'deductionsVnd', 'advancesVnd', 'netPayVnd',
-          'lineItems', 'shiftSummaries',
-          'staffAckStatus', 'staffAckNote', 'staffAckAt',
-          'managerResolutionNote', 'resolvedByUserId', 'resolvedByUid', 'resolvedByName', 'resolvedAt',
-          'closedByUserId', 'closedByName', 'closedAt', 'managerUids', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
+      return hasExactKeys(data, [
           'id', 'payslipKey', 'periodKey', 'targetMonth', 'storeId', 'storeName',
           'userId', 'userUid', 'userName', 'userCode', 'role',
           'revision', 'periodStatus', 'standardDays', 'scheduledShiftCount', 'workedShiftCount',
@@ -1545,30 +1510,30 @@ service cloud.firestore {
         isStr(data.userUid, 0, 128) &&
         isStr(data.userName, 1, 120) &&
         isValidStaffCode(data.userCode) &&
-        data.role in ['admin', 'owner', 'chain_manager', 'manager', 'store_manager', 'shop_manager', 'staff'] &&
-        data.revision is int && data.revision >= 1 && data.revision <= 1000 &&
+        isValidRole(data.role) &&
+        isIntRange(data.revision, 1, 1000) &&
         data.periodStatus in ['locked', 'superseded'] &&
-        data.standardDays is int && data.standardDays >= 1 && data.standardDays <= 31 &&
-        data.scheduledShiftCount is int && data.scheduledShiftCount >= 0 && data.scheduledShiftCount <= 300 &&
-        data.workedShiftCount is int && data.workedShiftCount >= 0 && data.workedShiftCount <= 300 &&
-        data.plannedHoursTotal is number && data.plannedHoursTotal >= 0 && data.plannedHoursTotal <= 1000 &&
-        data.workedHoursTotal is number && data.workedHoursTotal >= 0 && data.workedHoursTotal <= 1000 &&
-        data.workedShiftPayVnd is int && data.workedShiftPayVnd >= 0 && data.workedShiftPayVnd <= 500000000 &&
-        data.allowancesVnd is int && data.allowancesVnd >= 0 && data.allowancesVnd <= 500000000 &&
-        data.bonusesVnd is int && data.bonusesVnd >= 0 && data.bonusesVnd <= 500000000 &&
-        data.deductionsVnd is int && data.deductionsVnd >= 0 && data.deductionsVnd <= 500000000 &&
-        data.advancesVnd is int && data.advancesVnd >= 0 && data.advancesVnd <= 500000000 &&
-        data.netPayVnd is int && data.netPayVnd >= -500000000 && data.netPayVnd <= 500000000 &&
+        isIntRange(data.standardDays, 1, 31) &&
+        isIntRange(data.scheduledShiftCount, 0, 300) &&
+        isIntRange(data.workedShiftCount, 0, 300) &&
+        isNumRange(data.plannedHoursTotal, 0, 1000) &&
+        isNumRange(data.workedHoursTotal, 0, 1000) &&
+        isIntRange(data.workedShiftPayVnd, 0, 500000000) &&
+        isIntRange(data.allowancesVnd, 0, 500000000) &&
+        isIntRange(data.bonusesVnd, 0, 500000000) &&
+        isIntRange(data.deductionsVnd, 0, 500000000) &&
+        isIntRange(data.advancesVnd, 0, 500000000) &&
+        isIntRange(data.netPayVnd, -500000000, 500000000) &&
         data.lineItems is list && data.lineItems.size() <= 60 && (data.lineItems.size() == 0 || data.lineItems[0] is map) &&
         data.shiftSummaries is list && data.shiftSummaries.size() <= 90 && (data.shiftSummaries.size() == 0 || data.shiftSummaries[0] is map) &&
         data.staffAckStatus in ['pending', 'confirmed', 'disputed'] &&
         isStr(data.staffAckNote, 0, 500) &&
-        (data.staffAckAt == null || data.staffAckAt is timestamp) &&
+        isOptTs(data.staffAckAt) &&
         isStr(data.managerResolutionNote, 0, 500) &&
         isStr(data.resolvedByUserId, 0, 128) &&
         isStr(data.resolvedByUid, 0, 128) &&
         isStr(data.resolvedByName, 0, 120) &&
-        (data.resolvedAt == null || data.resolvedAt is timestamp) &&
+        isOptTs(data.resolvedAt) &&
         isStr(data.closedByUserId, 0, 128) &&
         isStr(data.closedByName, 0, 120) &&
         data.closedAt is timestamp &&
@@ -1587,22 +1552,14 @@ service cloud.firestore {
     }
 
     function isValidChatConversation(data, convId) {
-      return data.keys().hasAll([
+      return hasKeys(data, [
           'id', 'kind', 'directPairKey', 'title', 'scopeType', 'scopeStoreId', 'scopeKioskId',
           'memberIds', 'memberUids', 'adminUserIds', 'adminUids',
           'createdByUserId', 'createdByUid',
           'lastMessageId', 'lastMessageType', 'lastMessagePreview', 'lastSenderUserId', 'lastSenderName', 'lastMessageAt',
           'pinnedMessageId', 'pinnedMessagePreview', 'pinnedSenderName', 'pinnedAt',
           'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'kind', 'channelMode', 'avatarDataUrl', 'directPairKey', 'title', 'scopeType', 'scopeStoreId', 'scopeKioskId',
-          'memberIds', 'memberUids', 'adminUserIds', 'adminUids',
-          'createdByUserId', 'createdByUid',
-          'lastMessageId', 'lastMessageType', 'lastMessagePreview', 'lastSenderUserId', 'lastSenderName', 'lastMessageAt',
-          'pinnedMessageId', 'pinnedMessagePreview', 'pinnedSenderName', 'pinnedAt',
-          'createdAt', 'updatedAt'
-        ]) &&
+        ], ['channelMode', 'avatarDataUrl']) &&
         data.id == convId &&
         isValidId(data.id) &&
         data.kind in ['direct', 'group'] &&
@@ -1625,24 +1582,17 @@ service cloud.firestore {
         isStr(data.lastMessagePreview, 0, 300) &&
         isStr(data.lastSenderUserId, 0, 128) &&
         isStr(data.lastSenderName, 0, 120) &&
-        (data.lastMessageAt == null || data.lastMessageAt is timestamp) &&
+        isOptTs(data.lastMessageAt) &&
         isStr(data.pinnedMessageId, 0, 128) &&
         isStr(data.pinnedMessagePreview, 0, 300) &&
         isStr(data.pinnedSenderName, 0, 120) &&
-        (data.pinnedAt == null || data.pinnedAt is timestamp) &&
+        isOptTs(data.pinnedAt) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
     function isValidChatMessage(data, msgId, convId) {
-      return data.keys().hasAll([
-          'id', 'conversationId', 'senderUserId', 'senderUid', 'senderName', 'senderRole',
-          'messageType', 'body', 'imageDataUrl',
-          'replyToMessageId', 'replyToSenderName', 'replyToPreview',
-          'isPinned', 'pinnedByUserId', 'pinnedByName', 'pinnedAt',
-          'isDeleted', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
+      return hasExactKeys(data, [
           'id', 'conversationId', 'senderUserId', 'senderUid', 'senderName', 'senderRole',
           'messageType', 'body', 'imageDataUrl',
           'replyToMessageId', 'replyToSenderName', 'replyToPreview',
@@ -1656,7 +1606,7 @@ service cloud.firestore {
         isValidId(data.senderUserId) &&
         isValidId(data.senderUid) &&
         isStr(data.senderName, 1, 120) &&
-        data.senderRole in ['admin', 'owner', 'chain_manager', 'manager', 'store_manager', 'shop_manager', 'staff'] &&
+        isValidRole(data.senderRole) &&
         data.messageType in ['text', 'image', 'system'] &&
         isStr(data.body, 0, 2000) &&
         isValidChatImageDataUrlStr(data.imageDataUrl) &&
@@ -1666,21 +1616,14 @@ service cloud.firestore {
         data.isPinned is bool &&
         isStr(data.pinnedByUserId, 0, 128) &&
         isStr(data.pinnedByName, 0, 120) &&
-        (data.pinnedAt == null || data.pinnedAt is timestamp) &&
+        isOptTs(data.pinnedAt) &&
         data.isDeleted is bool &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
     function isValidChatBroadcast(data, broadcastId) {
-      return data.keys().hasAll([
-          'id', 'category', 'targetScope', 'targetStoreId', 'targetStoreName',
-          'targetKioskId', 'targetKioskName', 'targetDepartment', 'priority',
-          'title', 'body', 'imageDataUrl', 'isPinned',
-          'senderUserId', 'senderUid', 'senderName', 'senderRole',
-          'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
+      return hasExactKeys(data, [
           'id', 'category', 'targetScope', 'targetStoreId', 'targetStoreName',
           'targetKioskId', 'targetKioskName', 'targetDepartment', 'priority',
           'title', 'body', 'imageDataUrl', 'isPinned',
@@ -1704,17 +1647,13 @@ service cloud.firestore {
         isValidId(data.senderUserId) &&
         isValidId(data.senderUid) &&
         isStr(data.senderName, 1, 120) &&
-        data.senderRole in ['admin', 'owner', 'chain_manager', 'manager', 'store_manager', 'shop_manager', 'staff'] &&
+        isValidRole(data.senderRole) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
     function isValidUserChatState(data, stateId) {
-      return data.keys().hasAll([
-          'id', 'uid', 'userId', 'targetType', 'targetId',
-          'lastReadAt', 'isMuted', 'acknowledgedIds', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
+      return hasExactKeys(data, [
           'id', 'uid', 'userId', 'targetType', 'targetId',
           'lastReadAt', 'isMuted', 'acknowledgedIds', 'updatedAt'
         ]) &&
@@ -1724,7 +1663,7 @@ service cloud.firestore {
         isValidId(data.userId) &&
         data.targetType in ['conversation', 'broadcast_inbox'] &&
         isValidId(data.targetId) &&
-        (data.lastReadAt == null || data.lastReadAt is timestamp) &&
+        isOptTs(data.lastReadAt) &&
         data.isMuted is bool &&
         isBoundedStringList(data.acknowledgedIds, 200) &&
         data.updatedAt is timestamp;
@@ -1874,64 +1813,9 @@ service cloud.firestore {
             uid == request.auth.uid &&
             incoming().inviteId != '' &&
             exists(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)) &&
-            get(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)).data.email == request.auth.token.email.lower() &&
-            get(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)).data.staffId == incoming().staffId &&
-            get(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)).data.role == incoming().role &&
-            incoming().role in ['owner', 'chain_manager', 'manager', 'store_manager', 'shop_manager', 'staff'] &&
-            (
-              (
-                !('canScheduleOpenings' in get(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)).data) &&
-                (!('canScheduleOpenings' in incoming()) || incoming().canScheduleOpenings == (incoming().role in ['owner', 'chain_manager', 'manager']))
-              ) ||
-              (
-                'canScheduleOpenings' in get(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)).data &&
-                'canScheduleOpenings' in incoming() &&
-                incoming().canScheduleOpenings == get(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)).data.canScheduleOpenings
-              )
-            ) &&
-            (
-              (
-                !('assignedStoreIds' in get(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)).data) &&
-                (!('assignedStoreIds' in incoming()) || incoming().assignedStoreIds.size() == 0)
-              ) ||
-              (
-                'assignedStoreIds' in get(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)).data &&
-                'assignedStoreIds' in incoming() &&
-                incoming().assignedStoreIds == get(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)).data.assignedStoreIds
-              )
-            ) &&
-            (
-              (
-                !('assignedKioskIds' in get(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)).data) &&
-                (!('assignedKioskIds' in incoming()) || incoming().assignedKioskIds.size() == 0)
-              ) ||
-              (
-                'assignedKioskIds' in get(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)).data &&
-                'assignedKioskIds' in incoming() &&
-                incoming().assignedKioskIds == get(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)).data.assignedKioskIds
-              )
-            ) &&
-            (
-              (
-                !('allowedWorkspaces' in get(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)).data) &&
-                (!('allowedWorkspaces' in incoming()) || incoming().allowedWorkspaces == ['opening'])
-              ) ||
-              (
-                'allowedWorkspaces' in get(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)).data &&
-                'allowedWorkspaces' in incoming() &&
-                incoming().allowedWorkspaces == get(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)).data.allowedWorkspaces
-              )
-            ) &&
-            (
-              (
-                !('defaultWorkspace' in get(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)).data) &&
-                (!('defaultWorkspace' in incoming()) || incoming().defaultWorkspace == 'opening')
-              ) ||
-              (
-                'defaultWorkspace' in get(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)).data &&
-                'defaultWorkspace' in incoming() &&
-                incoming().defaultWorkspace == get(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)).data.defaultWorkspace
-              )
+            matchesInviteForMemberCreate(
+              get(/databases/$(database)/documents/emailInvites/$(incoming().inviteId)).data,
+              incoming()
             )
           )
         );
@@ -1997,7 +1881,11 @@ service cloud.firestore {
     }
 
     match /staffProfiles/{staffId} {
-      allow get: if isVerified() && isValidId(staffId) && (isAdmin() || isActiveMember());
+      allow get: if isVerified() && isValidId(staffId) && (
+        isAnyManagerOrAbove() ||
+        existing().linkedUid == request.auth.uid ||
+        (isActiveMember() && (staffId == memberStaffId() || request.auth.uid in existing().teamUids))
+      );
       allow list: if isManagerOrAdmin() || (isVerified() && (existing().linkedUid == request.auth.uid || request.auth.uid in existing().teamUids));
       allow create: if isVerified() &&
         isValidId(staffId) &&
@@ -2235,7 +2123,10 @@ service cloud.firestore {
     }
 
     match /openings/{openingId} {
-      allow get: if isVerified() && isValidId(openingId) && (isAdmin() || isActiveMember());
+      allow get: if isVerified() && isValidId(openingId) && (
+        isManagerOrAdmin() ||
+        (isActiveMember() && request.auth.uid in existing().teamUids)
+      );
       allow list: if isManagerOrAdmin() || (isVerified() && request.auth.uid in existing().teamUids);
       allow create: if canScheduleManagerOrAdmin() &&
         isValidId(openingId) &&
@@ -2279,7 +2170,16 @@ service cloud.firestore {
     }
 
     match /assignments/{assignmentId} {
-      allow get: if isVerified() && isValidId(assignmentId) && (isAdmin() || isActiveMember());
+      allow get: if isVerified() && isValidId(assignmentId) && (
+        isManagerOrAdmin() ||
+        (
+          isActiveMember() && (
+            request.auth.uid in existing().teamUids ||
+            existing().assigneeUid == request.auth.uid ||
+            existing().userId == memberStaffId()
+          )
+        )
+      );
       allow list: if isManagerOrAdmin() || (
         isVerified() && (
           request.auth.uid in existing().teamUids ||
@@ -2344,13 +2244,11 @@ service cloud.firestore {
       allow get: if isVerified() && isValidId(notifId) && (
         isAdmin() ||
         existing().recipientUid == request.auth.uid ||
-        (isManagerOrAdmin() && existing().openingId != '') ||
         (isActiveMember() && existing().recipientUserId == memberStaffId())
       );
       allow list: if isAdmin() || (
         isVerified() && (
           existing().recipientUid == request.auth.uid ||
-          (isManagerOrAdmin() && existing().openingId != '') ||
           (isActiveMember() && existing().recipientUserId == memberStaffId())
         )
       );
@@ -2389,7 +2287,8 @@ service cloud.firestore {
           (
             (
               isOwnerOrAdmin() ||
-              (hasWorkspaceAccess('takeaway') && isScopedTakeawayManager())
+              canScheduleManagerOrAdmin() ||
+              isAnyManagerOrAbove()
             ) &&
             incoming().type == 'attendance_adjustment_result' &&
             incoming().requiresConfirmation == false &&
@@ -2498,14 +2397,10 @@ service cloud.firestore {
     match /pushDevices/{deviceDocId} {
       allow get: if isVerified() && isValidId(deviceDocId) && (
         isManagerOrAdmin() ||
-        existing().uid == request.auth.uid ||
-        (isActiveMember() && request.auth.uid in existing().teamUids)
+        existing().uid == request.auth.uid
       );
       allow list: if isManagerOrAdmin() || (
-        isVerified() && (
-          existing().uid == request.auth.uid ||
-          request.auth.uid in existing().teamUids
-        )
+        isVerified() && existing().uid == request.auth.uid
       );
       allow create: if (isAdmin() || (isActiveMember() && incoming().staffId == memberStaffId())) &&
         isValidId(deviceDocId) &&
@@ -2547,10 +2442,10 @@ service cloud.firestore {
 
     match /staffDayOffs/{dayOffId} {
       allow get: if isVerified() && isValidId(dayOffId) && (
-        isManagerOrAdmin() ||
-        (isActiveMember() && request.auth.uid in existing().teamUids)
+        isAnyManagerOrAbove() ||
+        (isActiveMember() && existing().userId == memberStaffId())
       );
-      allow list: if isManagerOrAdmin() || (isVerified() && request.auth.uid in existing().teamUids);
+      allow list: if isAnyManagerOrAbove() || (isActiveMember() && existing().userId == memberStaffId());
       allow create: if isVerified() &&
         isValidId(dayOffId) &&
         isValidStaffDayOff(incoming(), dayOffId) &&
@@ -2600,11 +2495,8 @@ service cloud.firestore {
     }
 
     match /reminderSchedules/{openingId} {
-      allow get: if isVerified() && isValidId(openingId) && (
-        isManagerOrAdmin() ||
-        (isActiveMember() && request.auth.uid in existing().teamUids)
-      );
-      allow list: if isManagerOrAdmin() || (isVerified() && request.auth.uid in existing().teamUids);
+      allow get: if isVerified() && isValidId(openingId) && (isManagerOrAdmin() || canScheduleManagerOrAdmin());
+      allow list: if isManagerOrAdmin() || canScheduleManagerOrAdmin();
       allow create, update: if canScheduleManagerOrAdmin() &&
         isValidId(openingId) &&
         isValidReminderSchedule(incoming(), openingId) &&
@@ -2613,11 +2505,8 @@ service cloud.firestore {
     }
 
     match /sentReminders/{reminderKey} {
-      allow get: if isVerified() && isValidId(reminderKey) && (
-        isManagerOrAdmin() ||
-        (isActiveMember() && request.auth.uid in existing().teamUids)
-      );
-      allow list: if isManagerOrAdmin() || (isVerified() && request.auth.uid in existing().teamUids);
+      allow get: if isVerified() && isValidId(reminderKey) && (isManagerOrAdmin() || canScheduleManagerOrAdmin());
+      allow list: if isManagerOrAdmin() || canScheduleManagerOrAdmin();
       allow create: if canScheduleManagerOrAdmin() &&
         isValidId(reminderKey) &&
         isValidSentReminder(incoming(), reminderKey) &&
@@ -2762,17 +2651,11 @@ service cloud.firestore {
 
     match /kioskShifts/{shiftId} {
       allow get: if isVerified() && isValidId(shiftId) && (
-        isAdmin() ||
-        isOwnerOrAdmin() ||
+        canManageStaffKioskAtt(existing().userId, existing().kioskId) ||
         (
           isActiveMember() && (
             existing().assigneeUid == request.auth.uid ||
-            existing().userId == memberStaffId() ||
-            (
-              exists(/databases/$(database)/documents/staffProfiles/$(existing().userId)) &&
-              targetStaffData(existing().userId).role == 'staff' &&
-              canDirectSuperviseTargetStaff(targetStaffData(existing().userId), '', existing().kioskId)
-            )
+            existing().userId == memberStaffId()
           )
         )
       );
@@ -2785,7 +2668,6 @@ service cloud.firestore {
         )
       );
       allow create: if (
-          isAdmin() ||
           isOwnerOrAdmin() ||
           (
             isActiveMember() &&
@@ -2836,16 +2718,7 @@ service cloud.firestore {
             !isPayrollMonthLockedForKiosk(existing().workDate[0:7], existing().kioskId) &&
             !isPayrollMonthLockedForKiosk(incoming().workDate[0:7], incoming().kioskId) &&
             incoming().userId == existing().userId &&
-            (
-              isAdmin() ||
-              isOwnerOrAdmin() ||
-              (
-                isActiveMember() &&
-                exists(/databases/$(database)/documents/staffProfiles/$(existing().userId)) &&
-                targetStaffData(existing().userId).role == 'staff' &&
-                canDirectSuperviseTargetStaff(targetStaffData(existing().userId), '', existing().kioskId)
-              )
-            ) &&
+            canManageStaffKioskAtt(existing().userId, existing().kioskId) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'workDate', 'shiftTemplateId', 'shiftName', 'startTime', 'endTime',
               'earlyCheckInMinutes', 'lateGraceMinutes', 'status', 'notes',
@@ -2864,21 +2737,11 @@ service cloud.firestore {
             !isPayrollMonthLockedForKiosk(existing().workDate[0:7], existing().kioskId) &&
             existing().status == 'scheduled' &&
             incoming().status == 'scheduled' &&
-            (
-              isAdmin() ||
-              isOwnerOrAdmin() ||
-              (
-                isActiveMember() &&
-                exists(/databases/$(database)/documents/staffProfiles/$(existing().userId)) &&
-                targetStaffData(existing().userId).role == 'staff' &&
-                canDirectSuperviseTargetStaff(targetStaffData(existing().userId), '', existing().kioskId)
-              )
-            ) &&
+            canManageStaffKioskAtt(existing().userId, existing().kioskId) &&
             exists(/databases/$(database)/documents/staffProfiles/$(incoming().userId)) &&
             targetStaffData(incoming().userId).role == 'staff' &&
             targetStaffData(incoming().userId).isActive == true &&
             (
-              isAdmin() ||
               isOwnerOrAdmin() ||
               canDirectSuperviseTargetStaff(targetStaffData(incoming().userId), '', existing().kioskId)
             ) &&
@@ -2887,18 +2750,9 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if (
-        isAdmin() ||
-        isOwnerOrAdmin() ||
-        (
-          isActiveMember() &&
-          exists(/databases/$(database)/documents/staffProfiles/$(existing().userId)) &&
-          targetStaffData(existing().userId).role == 'staff' &&
-          canDirectSuperviseTargetStaff(targetStaffData(existing().userId), '', existing().kioskId)
-        )
-      ) &&
-      isValidId(shiftId) &&
-      !isPayrollMonthLockedForKiosk(existing().workDate[0:7], existing().kioskId);
+      allow delete: if canManageStaffKioskAtt(existing().userId, existing().kioskId) &&
+        isValidId(shiftId) &&
+        !isPayrollMonthLockedForKiosk(existing().workDate[0:7], existing().kioskId);
     }
 
     match /kioskAttendances/{attendanceId} {
@@ -2948,49 +2802,34 @@ service cloud.firestore {
             get(/databases/$(database)/documents/kioskShifts/$(incoming().shiftId)).data.kioskId == incoming().kioskId
           ) ||
           (
+            canManageStaffKioskAtt(incoming().userId, incoming().kioskId) &&
+            incoming().checkInAt != null &&
             (
-              isAdmin() ||
-              isOwnerOrAdmin() ||
               (
-                isActiveMember() &&
+                'sourceType' in incoming() &&
+                incoming().sourceType == 'supplemental_request' &&
+                'adjustmentRequestId' in incoming() &&
+                isValidId(incoming().adjustmentRequestId) &&
+                existsAfter(/databases/$(database)/documents/attendanceAdjustmentRequests/$(incoming().adjustmentRequestId)) &&
+                matchesApprovedAdj(
+                  getAfter(/databases/$(database)/documents/attendanceAdjustmentRequests/$(incoming().adjustmentRequestId)).data,
+                  incoming().userId,
+                  incoming().workDate
+                ) &&
+                existsAfter(/databases/$(database)/documents/kioskShifts/$(incoming().shiftId))
+              ) ||
+              (
+                'sourceType' in incoming() &&
+                incoming().sourceType == 'manual_manager' &&
+                'editedByUid' in incoming() &&
+                incoming().editedByUid == request.auth.uid &&
                 exists(/databases/$(database)/documents/staffProfiles/$(incoming().userId)) &&
                 targetStaffData(incoming().userId).role == 'staff' &&
-                canDirectSuperviseTargetStaff(targetStaffData(incoming().userId), '', incoming().kioskId)
+                (
+                  exists(/databases/$(database)/documents/kioskShifts/$(incoming().shiftId)) ||
+                  existsAfter(/databases/$(database)/documents/kioskShifts/$(incoming().shiftId))
+                )
               )
-            ) &&
-            'sourceType' in incoming() &&
-            incoming().sourceType == 'supplemental_request' &&
-            'adjustmentRequestId' in incoming() &&
-            isValidId(incoming().adjustmentRequestId) &&
-            existsAfter(/databases/$(database)/documents/attendanceAdjustmentRequests/$(incoming().adjustmentRequestId)) &&
-            getAfter(/databases/$(database)/documents/attendanceAdjustmentRequests/$(incoming().adjustmentRequestId)).data.status == 'approved' &&
-            getAfter(/databases/$(database)/documents/attendanceAdjustmentRequests/$(incoming().adjustmentRequestId)).data.reviewedByUid == request.auth.uid &&
-            getAfter(/databases/$(database)/documents/attendanceAdjustmentRequests/$(incoming().adjustmentRequestId)).data.userId == incoming().userId &&
-            getAfter(/databases/$(database)/documents/attendanceAdjustmentRequests/$(incoming().adjustmentRequestId)).data.workDate == incoming().workDate &&
-            incoming().checkInAt != null &&
-            existsAfter(/databases/$(database)/documents/kioskShifts/$(incoming().shiftId))
-          ) ||
-          (
-            (
-              isAdmin() ||
-              isOwnerOrAdmin() ||
-              (
-                isActiveMember() &&
-                exists(/databases/$(database)/documents/staffProfiles/$(incoming().userId)) &&
-                targetStaffData(incoming().userId).role == 'staff' &&
-                canDirectSuperviseTargetStaff(targetStaffData(incoming().userId), '', incoming().kioskId)
-              )
-            ) &&
-            'sourceType' in incoming() &&
-            incoming().sourceType == 'manual_manager' &&
-            'editedByUid' in incoming() &&
-            incoming().editedByUid == request.auth.uid &&
-            incoming().checkInAt != null &&
-            exists(/databases/$(database)/documents/staffProfiles/$(incoming().userId)) &&
-            targetStaffData(incoming().userId).role == 'staff' &&
-            (
-              exists(/databases/$(database)/documents/kioskShifts/$(incoming().shiftId)) ||
-              existsAfter(/databases/$(database)/documents/kioskShifts/$(incoming().shiftId))
             )
           )
         );
@@ -3022,79 +2861,188 @@ service cloud.firestore {
             ])
           ) ||
           (
-            !isPayrollMonthLockedForKiosk(existing().workDate[0:7], existing().kioskId) &&
+            canManageStaffKioskAtt(existing().userId, existing().kioskId) &&
             (
-              isAdmin() ||
-              isOwnerOrAdmin() ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['managerUids', 'updatedAt']) ||
               (
-                isActiveMember() &&
-                exists(/databases/$(database)/documents/staffProfiles/$(existing().userId)) &&
-                targetStaffData(existing().userId).role == 'staff' &&
-                canDirectSuperviseTargetStaff(targetStaffData(existing().userId), '', existing().kioskId)
+                !isPayrollMonthLockedForKiosk(existing().workDate[0:7], existing().kioskId) &&
+                (
+                  (
+                    'sourceType' in incoming() &&
+                    incoming().sourceType == 'supplemental_request' &&
+                    'adjustmentRequestId' in incoming() &&
+                    isValidId(incoming().adjustmentRequestId) &&
+                    existsAfter(/databases/$(database)/documents/attendanceAdjustmentRequests/$(incoming().adjustmentRequestId)) &&
+                    matchesApprovedAdj(
+                      getAfter(/databases/$(database)/documents/attendanceAdjustmentRequests/$(incoming().adjustmentRequestId)).data,
+                      existing().userId,
+                      ''
+                    ) &&
+                    incoming().diff(existing()).affectedKeys().hasOnly([
+                      'checkInAt', 'checkInStatus', 'checkInNote',
+                      'checkOutAt', 'checkOutStatus', 'checkOutNote',
+                      'sourceType', 'adjustmentRequestId', 'managerUids', 'updatedAt'
+                    ])
+                  ) ||
+                  (
+                    'editedByUid' in incoming() &&
+                    incoming().editedByUid == request.auth.uid &&
+                    incoming().checkInAt != null &&
+                    incoming().diff(existing()).affectedKeys().hasOnly([
+                      'checkInAt', 'checkInStatus', 'checkInNote',
+                      'checkOutAt', 'checkOutStatus', 'checkOutNote',
+                      'sourceType', 'editedByUserId', 'editedByUid', 'editedByName', 'manualEditNote',
+                      'managerUids', 'updatedAt'
+                    ])
+                  )
+                )
               )
-            ) &&
-            'sourceType' in incoming() &&
-            incoming().sourceType == 'supplemental_request' &&
-            'adjustmentRequestId' in incoming() &&
-            isValidId(incoming().adjustmentRequestId) &&
-            existsAfter(/databases/$(database)/documents/attendanceAdjustmentRequests/$(incoming().adjustmentRequestId)) &&
-            getAfter(/databases/$(database)/documents/attendanceAdjustmentRequests/$(incoming().adjustmentRequestId)).data.status == 'approved' &&
-            getAfter(/databases/$(database)/documents/attendanceAdjustmentRequests/$(incoming().adjustmentRequestId)).data.reviewedByUid == request.auth.uid &&
-            getAfter(/databases/$(database)/documents/attendanceAdjustmentRequests/$(incoming().adjustmentRequestId)).data.userId == existing().userId &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'checkInAt', 'checkInStatus', 'checkInNote',
-              'checkOutAt', 'checkOutStatus', 'checkOutNote',
-              'sourceType', 'adjustmentRequestId', 'managerUids', 'updatedAt'
-            ])
-          ) ||
-          (
-            !isPayrollMonthLockedForKiosk(existing().workDate[0:7], existing().kioskId) &&
-            (
-              isAdmin() ||
-              isOwnerOrAdmin() ||
-              (
-                isActiveMember() &&
-                exists(/databases/$(database)/documents/staffProfiles/$(existing().userId)) &&
-                targetStaffData(existing().userId).role == 'staff' &&
-                canDirectSuperviseTargetStaff(targetStaffData(existing().userId), '', existing().kioskId)
-              )
-            ) &&
-            'editedByUid' in incoming() &&
-            incoming().editedByUid == request.auth.uid &&
-            incoming().checkInAt != null &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'checkInAt', 'checkInStatus', 'checkInNote',
-              'checkOutAt', 'checkOutStatus', 'checkOutNote',
-              'sourceType', 'editedByUserId', 'editedByUid', 'editedByName', 'manualEditNote',
-              'managerUids', 'updatedAt'
-            ])
-          ) ||
-          (
-            (
-              isAdmin() ||
-              isOwnerOrAdmin() ||
-              (
-                isActiveMember() &&
-                exists(/databases/$(database)/documents/staffProfiles/$(existing().userId)) &&
-                targetStaffData(existing().userId).role == 'staff' &&
-                canDirectSuperviseTargetStaff(targetStaffData(existing().userId), '', existing().kioskId)
-              )
-            ) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['managerUids', 'updatedAt'])
+            )
           )
         );
-      allow delete: if (
-        isAdmin() ||
+      allow delete: if canManageStaffKioskAtt(existing().userId, existing().kioskId) &&
+        isValidId(attendanceId) &&
+        !isPayrollMonthLockedForKiosk(existing().workDate[0:7], existing().kioskId);
+    }
+
+    match /openingAttendances/{attId} {
+      allow get: if isVerified() && isValidId(attId) && (
         isOwnerOrAdmin() ||
+        canScheduleManagerOrAdmin() ||
+        existing().userUid == request.auth.uid ||
+        (isActiveMember() && existing().userId == memberStaffId()) ||
+        (isAnyManagerOrAbove() && request.auth.uid in existing().managerUids)
+      );
+      allow list: if isOwnerOrAdmin() ||
+        canScheduleManagerOrAdmin() ||
         (
-          isActiveMember() &&
-          exists(/databases/$(database)/documents/staffProfiles/$(existing().userId)) &&
-          targetStaffData(existing().userId).role == 'staff' &&
-          canDirectSuperviseTargetStaff(targetStaffData(existing().userId), '', existing().kioskId)
-        )
-      ) &&
-      isValidId(attendanceId) &&
-      !isPayrollMonthLockedForKiosk(existing().workDate[0:7], existing().kioskId);
+          isVerified() && (
+            existing().userUid == request.auth.uid ||
+            (isActiveMember() && existing().userId == memberStaffId()) ||
+            (isAnyManagerOrAbove() && request.auth.uid in existing().managerUids)
+          )
+        );
+      allow create: if isVerified() &&
+        isValidId(attId) &&
+        isValidOpeningAttendance(incoming(), attId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().checkInAt != null &&
+        !isPayrollMonthLockedForStore(incoming().workDate[0:7], incoming().storeId) &&
+        (
+          (
+            isActiveMember() &&
+            memberData().role == 'staff' &&
+            incoming().userId == memberStaffId() &&
+            incoming().userUid == request.auth.uid &&
+            incoming().sourceType == 'opening_gps' &&
+            attId == 'oa_' + incoming().assignmentId &&
+            incoming().checkInAt == request.time &&
+            incoming().checkOutAt == null &&
+            exists(/databases/$(database)/documents/assignments/$(incoming().assignmentId)) &&
+            get(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data.userId == incoming().userId &&
+            get(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data.openingId == incoming().openingId &&
+            get(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data.confirmationStatus != 'busy' &&
+            exists(/databases/$(database)/documents/openings/$(incoming().openingId)) &&
+            get(/databases/$(database)/documents/openings/$(incoming().openingId)).data.status == 'active'
+          ) ||
+          (
+            (isAnyManagerOrAbove() || canScheduleManagerOrAdmin()) &&
+            (
+              (
+                incoming().sourceType == 'supplemental_request' &&
+                'adjustmentRequestId' in incoming() &&
+                isValidId(incoming().adjustmentRequestId) &&
+                existsAfter(/databases/$(database)/documents/attendanceAdjustmentRequests/$(incoming().adjustmentRequestId)) &&
+                matchesApprovedAdj(
+                  getAfter(/databases/$(database)/documents/attendanceAdjustmentRequests/$(incoming().adjustmentRequestId)).data,
+                  incoming().userId,
+                  incoming().workDate
+                )
+              ) ||
+              (
+                canScheduleManagerOrAdmin() &&
+                incoming().sourceType == 'manual_manager' &&
+                'editedByUid' in incoming() &&
+                incoming().editedByUid == request.auth.uid &&
+                exists(/databases/$(database)/documents/openings/$(incoming().openingId))
+              )
+            )
+          )
+        );
+      allow update: if isVerified() &&
+        isValidId(attId) &&
+        isValidOpeningAttendance(incoming(), attId) &&
+        incoming().id == existing().id &&
+        incoming().openingId == existing().openingId &&
+        incoming().assignmentId == existing().assignmentId &&
+        incoming().userId == existing().userId &&
+        incoming().userUid == existing().userUid &&
+        incoming().workDate == existing().workDate &&
+        incoming().session == existing().session &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            !isPayrollMonthLockedForStore(existing().workDate[0:7], existing().storeId) &&
+            isActiveMember() &&
+            memberData().role == 'staff' &&
+            existing().userId == memberStaffId() &&
+            existing().userUid == request.auth.uid &&
+            existing().checkOutAt == null &&
+            incoming().checkOutAt != null &&
+            incoming().checkOutAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'checkOutAt', 'checkOutLat', 'checkOutLng', 'checkOutDistanceMeters',
+              'checkOutGpsWarning', 'checkOutStatus', 'checkOutNote', 'updatedAt'
+            ])
+          ) ||
+          (
+            (isAnyManagerOrAbove() || canScheduleManagerOrAdmin()) &&
+            (
+              (
+                canScheduleManagerOrAdmin() &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['managerUids', 'teamUids', 'updatedAt'])
+              ) ||
+              (
+                !isPayrollMonthLockedForStore(existing().workDate[0:7], existing().storeId) &&
+                (
+                  (
+                    incoming().sourceType == 'supplemental_request' &&
+                    'adjustmentRequestId' in incoming() &&
+                    isValidId(incoming().adjustmentRequestId) &&
+                    existsAfter(/databases/$(database)/documents/attendanceAdjustmentRequests/$(incoming().adjustmentRequestId)) &&
+                    matchesApprovedAdj(
+                      getAfter(/databases/$(database)/documents/attendanceAdjustmentRequests/$(incoming().adjustmentRequestId)).data,
+                      existing().userId,
+                      ''
+                    ) &&
+                    incoming().diff(existing()).affectedKeys().hasOnly([
+                      'checkInAt', 'checkInStatus', 'checkInNote',
+                      'checkOutAt', 'checkOutStatus', 'checkOutNote',
+                      'sourceType', 'adjustmentRequestId', 'managerUids', 'teamUids', 'updatedAt'
+                    ])
+                  ) ||
+                  (
+                    canScheduleManagerOrAdmin() &&
+                    'editedByUid' in incoming() &&
+                    incoming().editedByUid == request.auth.uid &&
+                    incoming().checkInAt != null &&
+                    incoming().diff(existing()).affectedKeys().hasOnly([
+                      'checkInAt', 'checkInStatus', 'checkInNote',
+                      'checkOutAt', 'checkOutStatus', 'checkOutNote',
+                      'sourceType', 'editedByUserId', 'editedByUid', 'editedByName', 'manualEditNote',
+                      'managerUids', 'teamUids', 'updatedAt'
+                    ])
+                  )
+                )
+              )
+            )
+          )
+        );
+      allow delete: if canScheduleManagerOrAdmin() &&
+        isValidId(attId) &&
+        !isPayrollMonthLockedForStore(existing().workDate[0:7], existing().storeId);
     }
 
     match /kioskFeedbacks/{feedbackId} {
@@ -3231,7 +3179,7 @@ service cloud.firestore {
       allow create: if isVerified() &&
         isValidId(reqId) &&
         isValidAttendanceAdjustment(incoming(), reqId) &&
-        (isAdmin() || (isActiveMember() && incoming().userId == memberStaffId())) &&
+        (isAdmin() || isAdjustmentRequesterOwner(incoming())) &&
         incoming().userUid == request.auth.uid &&
         incoming().status == 'pending' &&
         incoming().reviewedByUserId == '' &&
@@ -3253,6 +3201,17 @@ service cloud.firestore {
             exists(/databases/$(database)/documents/kioskShifts/$(incoming().shiftId)) &&
             get(/databases/$(database)/documents/kioskShifts/$(incoming().shiftId)).data.userId == incoming().userId
           )
+        ) &&
+        (
+          incoming().requestType != 'opening_assignment' ||
+          (
+            exists(/databases/$(database)/documents/openings/$(incoming().openingId)) &&
+            get(/databases/$(database)/documents/openings/$(incoming().openingId)).data.status == 'active' &&
+            exists(/databases/$(database)/documents/assignments/$(incoming().assignmentId)) &&
+            get(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data.userId == incoming().userId &&
+            get(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data.openingId == incoming().openingId &&
+            get(/databases/$(database)/documents/assignments/$(incoming().assignmentId)).data.confirmationStatus != 'busy'
+          )
         );
       allow update: if isVerified() &&
         isValidId(reqId) &&
@@ -3264,6 +3223,8 @@ service cloud.firestore {
         incoming().storeId == existing().storeId &&
         incoming().kioskId == existing().kioskId &&
         incoming().shiftId == existing().shiftId &&
+        (('openingId' in incoming() ? incoming().openingId : '') == ('openingId' in existing() ? existing().openingId : '')) &&
+        (('assignmentId' in incoming() ? incoming().assignmentId : '') == ('assignmentId' in existing() ? existing().assignmentId : '')) &&
         incoming().workDate == existing().workDate &&
         incoming().shiftName == existing().shiftName &&
         incoming().adjustmentTarget == existing().adjustmentTarget &&
@@ -3276,8 +3237,7 @@ service cloud.firestore {
         !isLockedByMonthUnit(existing().workDate[0:7], existing().storeId, existing().kioskId) &&
         (
           (
-            isActiveMember() &&
-            existing().userUid == request.auth.uid &&
+            isAdjustmentRequesterOwner(existing()) &&
             incoming().status == 'cancelled' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           ) ||
@@ -3793,8 +3753,13 @@ service cloud.firestore {
     }
 
     match /payrollPeriods/{periodId} {
-      allow get: if isVerified() && isValidId(periodId) && (isAdmin() || isActiveMember());
-      allow list: if isAdmin() || (isVerified() && isActiveMember());
+      allow get: if isVerified() && isValidId(periodId) && (
+        isAnyManagerOrAbove() ||
+        (isActiveMember() && (existing().storeId == 'unassigned' || existing().storeId in actorEffectiveAssignedStoreIds()))
+      );
+      allow list: if isAnyManagerOrAbove() || (
+        isActiveMember() && (existing().storeId == 'unassigned' || existing().storeId in actorEffectiveAssignedStoreIds())
+      );
       allow create: if isVerified() &&
         isValidId(periodId) &&
         isValidPayrollPeriod(incoming(), periodId) &&
@@ -3893,22 +3858,22 @@ service cloud.firestore {
         (
           (
             canClosePayrollPeriod(existing().storeId) &&
-            incoming().periodStatus == 'locked' &&
-            incoming().revision >= existing().revision &&
-            incoming().staffAckStatus == 'pending' &&
-            incoming().staffAckNote == '' &&
-            incoming().staffAckAt == null &&
-            incoming().closedAt == request.time
-          ) ||
-          (
-            canClosePayrollPeriod(existing().storeId) &&
-            existing().periodStatus == 'locked' &&
-            incoming().periodStatus == 'superseded' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['periodStatus', 'updatedAt'])
-          ) ||
-          (
-            canClosePayrollPeriod(existing().storeId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['managerUids', 'updatedAt'])
+            (
+              (
+                incoming().periodStatus == 'locked' &&
+                incoming().revision >= existing().revision &&
+                incoming().staffAckStatus == 'pending' &&
+                incoming().staffAckNote == '' &&
+                incoming().staffAckAt == null &&
+                incoming().closedAt == request.time
+              ) ||
+              (
+                existing().periodStatus == 'locked' &&
+                incoming().periodStatus == 'superseded' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['periodStatus', 'updatedAt'])
+              ) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['managerUids', 'updatedAt'])
+            )
           ) ||
           (
             (

@@ -1696,13 +1696,65 @@
       },
       "required": ["id", "enabled", "prefix", "separator", "padLength", "nextSequence", "updatedAt", "updatedByUid"]
     },
-    "AttendanceAdjustmentRequest": {
-      "title": "AttendanceAdjustmentRequest",
-      "description": "Staff request for supplemental attendance on missed scheduled check-in/out or unscheduled extra shifts, reviewed by scoped managers.",
+    "OpeningAttendance": {
+      "title": "OpeningAttendance",
+      "description": "Check-in and check-out logs for Grand Opening assignments, supporting optional GPS validation when the opening has coordinates and supplemental adjustment approvals.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "requestType": { "type": "string", "enum": ["scheduled_shift", "unscheduled_shift"] },
+        "openingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assignmentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userUid": { "type": "string", "maxLength": 128 },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "workDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "session": { "type": "string", "enum": ["morning", "afternoon", "evening", "full_day"] },
+        "shiftName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "expectedStartTime": { "type": "string", "minLength": 5, "maxLength": 5, "pattern": "^([01]\\d|2[0-3]):([0-5]\\d)$" },
+        "expectedEndTime": { "type": "string", "minLength": 5, "maxLength": 5, "pattern": "^([01]\\d|2[0-3]):([0-5]\\d)$" },
+        "checkInAt": { "type": "string", "format": "date-time" },
+        "checkInLat": { "type": "number" },
+        "checkInLng": { "type": "number" },
+        "checkInDistanceMeters": { "type": "number" },
+        "checkInGpsWarning": { "type": "boolean" },
+        "checkInStatus": { "type": "string", "enum": ["early", "on_time", "late"] },
+        "checkInNote": { "type": "string", "maxLength": 300 },
+        "checkOutAt": { "type": "string", "format": "date-time" },
+        "checkOutLat": { "type": "number" },
+        "checkOutLng": { "type": "number" },
+        "checkOutDistanceMeters": { "type": "number" },
+        "checkOutGpsWarning": { "type": "boolean" },
+        "checkOutStatus": { "type": "string", "enum": ["completed", "early_checkout"] },
+        "checkOutNote": { "type": "string", "maxLength": 300 },
+        "gpsMode": { "type": "string", "enum": ["checked", "no_coords"] },
+        "sourceType": { "type": "string", "enum": ["opening_gps", "supplemental_request", "manual_manager"] },
+        "adjustmentRequestId": { "type": "string", "maxLength": 128 },
+        "editedByUserId": { "type": "string", "maxLength": 128 },
+        "editedByUid": { "type": "string", "maxLength": 128 },
+        "editedByName": { "type": "string", "maxLength": 120 },
+        "manualEditNote": { "type": "string", "maxLength": 300 },
+        "managerUids": { "type": "array" },
+        "teamUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "openingId", "assignmentId", "userId", "userUid", "storeId",
+        "workDate", "session", "shiftName", "expectedStartTime", "expectedEndTime",
+        "checkInAt", "checkInLat", "checkInLng", "checkInDistanceMeters",
+        "checkInGpsWarning", "checkInStatus", "checkInNote",
+        "checkOutAt", "checkOutLat", "checkOutLng", "checkOutDistanceMeters",
+        "checkOutGpsWarning", "checkOutStatus", "checkOutNote",
+        "gpsMode", "sourceType", "managerUids", "teamUids", "createdAt", "updatedAt"
+      ]
+    },
+    "AttendanceAdjustmentRequest": {
+      "title": "AttendanceAdjustmentRequest",
+      "description": "Staff request for supplemental attendance on missed scheduled check-in/out, Grand Opening assignments, or unscheduled extra shifts, reviewed by scoped managers.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestType": { "type": "string", "enum": ["scheduled_shift", "unscheduled_shift", "opening_assignment"] },
         "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
@@ -1710,6 +1762,8 @@
         "storeId": { "type": "string", "maxLength": 128 },
         "kioskId": { "type": "string", "maxLength": 128 },
         "shiftId": { "type": "string", "maxLength": 128 },
+        "openingId": { "type": "string", "maxLength": 128 },
+        "assignmentId": { "type": "string", "maxLength": 128 },
         "workDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
         "shiftName": { "type": "string", "minLength": 1, "maxLength": 80 },
         "adjustmentTarget": { "type": "string", "enum": ["check_in", "check_out", "both"] },
@@ -2278,6 +2332,12 @@
         "$ref": "#/entities/KioskAttendance"
       },
       "description": "GPS-verified check-in and check-out logs for takeaway kiosk shifts."
+    },
+    "/openingAttendances/{attId}": {
+      "schema": {
+        "$ref": "#/entities/OpeningAttendance"
+      },
+      "description": "Check-in and check-out logs for Grand Opening assignments (GPS-checked when opening has coordinates, or direct when no coordinates)."
     },
     "/kioskFeedbacks/{feedbackId}": {
       "schema": {
