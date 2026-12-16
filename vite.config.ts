@@ -301,8 +301,14 @@ export default defineConfig(({command}) => {
             if (id.includes('/node_modules/react/') || id.includes('/node_modules/react-dom/')) {
               return 'vendor-react';
             }
+            if (
+              id.includes('/node_modules/@firebase/firestore/') ||
+              id.includes('/node_modules/firebase/firestore')
+            ) {
+              return 'vendor-firebase-firestore';
+            }
             if (id.includes('/node_modules/firebase/') || id.includes('/node_modules/@firebase/')) {
-              return 'vendor-firebase';
+              return 'vendor-firebase-auth';
             }
             if (id.includes('/node_modules/leaflet/')) {
               return 'vendor-leaflet';

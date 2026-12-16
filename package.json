@@ -1,7 +1,7 @@
 {
   "name": "hcn-staff",
   "private": true,
-  "version": "3.22.8",
+  "version": "3.22.9",
   "type": "module",
   "engines": {
     "node": ">=22.12.0"
@@ -13,8 +13,10 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit",
+    "lint": "tsc --noEmit && eslint firestore.rules",
     "test": "tsx --test tests/*.test.ts",
+    "test:ci": "tsx scripts/run-ci-tests.ts",
+    "test:full": "tsx scripts/run-ci-tests.ts",
     "test:rules": "npx --yes firebase-tools@15 emulators:exec --only firestore \"tsx scripts/run-firestore-rules-tests.ts\"",
     "vapid:rotate": "tsx scripts/rotate-vapid.ts",
     "version:check": "tsx scripts/version-sync.ts --dry-run",

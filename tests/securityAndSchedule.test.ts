@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  composeSuggestedAddress,
+  extractSafeCoordsFromGoogleMapsHtml,
+  needsReverseAddressEnrichment,
+  parseGoogleMapsCoordsWithPrecision,
+} from '../src/server/googleMapsUrlParser.ts';
+import {
   buildGanttLanesForUser,
   buildReminderSchedulePayload,
   collectDayOffConflicts,
@@ -765,11 +771,12 @@ test('resolveOpeningUpdatePlan: requires re-confirmation only when schedule time
 });
 
 test('Live HTTP API Security: headers & unauthenticated rejection across protected endpoints', async (t) => {
+  const liveBaseUrl = (process.env.TEST_SERVER_URL || 'http://127.0.0.1:3000').replace(/\/+$/, '');
   let probe: Response;
   try {
-    probe = await fetch('http://127.0.0.1:3000/');
+    probe = await fetch(`${liveBaseUrl}/`);
   } catch {
-    t.skip('Dev server not listening on 127.0.0.1:3000');
+    t.skip(`Dev server not listening on ${liveBaseUrl}`);
     return;
   }
 
@@ -795,7 +802,7 @@ test('Live HTTP API Security: headers & unauthenticated rejection across protect
   ];
 
   for (const call of protectedCalls) {
-    const resp = await fetch(`http://127.0.0.1:3000${call.path}`, {
+    const resp = await fetch(`${liveBaseUrl}${call.path}`, {
       method: call.method,
       headers: call.body ? { 'Content-Type': 'application/json' } : undefined,
       body: call.body ? JSON.stringify(call.body) : undefined,
@@ -806,7 +813,7 @@ test('Live HTTP API Security: headers & unauthenticated rejection across protect
   }
 
   // Verify forged Bearer token is rejected with 401 on session-context endpoint
-  const forgedResp = await fetch('http://127.0.0.1:3000/api/auth/session-context', {
+  const forgedResp = await fetch(`${liveBaseUrl}/api/auth/session-context`, {
     method: 'GET',
     headers: { Authorization: 'Bearer forged.invalid.jwt.token' },
   });
@@ -12654,3 +12661,95 @@ test('Test 111: Automatic Android WebAPK icon refresh & iOS icon cache-busting v
   }
 });
 
+test('Test 112: Strict TS unused parameters, combined rules lint, split Firebase chunks & zero-skip CI test runner', () => {
+  const tsconfig = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'tsconfig.json'), 'utf8')) as {
+    compilerOptions?: { strict?: boolean; noUnusedLocals?: boolean; noUnusedParameters?: boolean };
+  };
+  assert.equal(tsconfig.compilerOptions?.strict, true);
+  assert.equal(tsconfig.compilerOptions?.noUnusedLocals, true);
+  assert.equal(tsconfig.compilerOptions?.noUnusedParameters, true);
+
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as {
+    scripts?: Record<string, string>;
+  };
+  assert.equal(pkg.scripts?.prebuild, 'tsx scripts/version-sync.ts');
+  assert.equal(pkg.scripts?.lint?.includes('tsc --noEmit'), true);
+  assert.equal(pkg.scripts?.lint?.includes('eslint firestore.rules'), true);
+  assert.equal(pkg.scripts?.['test:ci'], 'tsx scripts/run-ci-tests.ts');
+  assert.equal(pkg.scripts?.['test:full'], 'tsx scripts/run-ci-tests.ts');
+
+  const viteSrc = fs.readFileSync(path.resolve(process.cwd(), 'vite.config.ts'), 'utf8');
+  assert.equal(viteSrc.includes("return 'vendor-firebase-firestore'"), true);
+  assert.equal(viteSrc.includes("return 'vendor-firebase-auth'"), true);
+
+  const ciRunnerPath = path.resolve(process.cwd(), 'scripts/run-ci-tests.ts');
+  assert.equal(fs.existsSync(ciRunnerPath), true);
+  const ciRunnerSrc = fs.readFileSync(ciRunnerPath, 'utf8');
+  assert.equal(ciRunnerSrc.includes('TEST_SERVER_URL'), true);
+  assert.equal(ciRunnerSrc.includes('findFreePort'), true);
+  assert.equal(ciRunnerSrc.includes('SIGTERM'), true);
+});
+
+test('Test 113: Pin-first Google Maps coordinate extraction (!3d!4d before @lat,lng), smart address enrichment & viewport hint', () => {
+  // 1. Real redirected URL from https://maps.app.goo.gl/mxGrmXTPGFMhxsFs8 (Chợ Bắp Ngã Ba Bầu)
+  // Contains BOTH offset viewport (@10.870013,106.6173419) AND exact place pin (!8m2!3d10.8701841!4d106.6152975)
+  const choBapUrl =
+    'https://www.google.com/maps/place/Ch%E1%BB%A3+B%E1%BA%AFp+Ng%C3%A3+Ba+B%E1%BA%A7u/@10.870013,106.6173419,15z/data=!4m6!3m5!1s0x31752a0fc5752ea5:0xddf96b2dbeb895ac!8m2!3d10.8701841!4d106.6152975!16s%2Fg%2F11bccglqnj';
+  const choBapParsed = parseGoogleMapsCoordsWithPrecision(choBapUrl);
+  assert.deepEqual(choBapParsed, {
+    lat: 10.8701841,
+    lng: 106.6152975,
+    precision: 'pin',
+  });
+
+  // 2. Multi-pair !3d!4d URL (e.g., directions or nested route) picks the final destination pin
+  const multiPinUrl =
+    'https://www.google.com/maps/dir/A/B/@10.8000,106.7000,14z/data=!3m1!4b1!4m9!4m8!1m1!4e1!1m5!1m1!1s0x0:0x0!2m2!1d106.65!2d10.81!3d10.776889!4d106.700806';
+  assert.deepEqual(parseGoogleMapsCoordsWithPrecision(multiPinUrl), {
+    lat: 10.776889,
+    lng: 106.700806,
+    precision: 'pin',
+  });
+
+  // 3. Explicit query/path coordinates return pin precision
+  assert.deepEqual(
+    parseGoogleMapsCoordsWithPrecision('https://www.google.com/maps/search/?api=1&query=10.870184,106.615298'),
+    { lat: 10.870184, lng: 106.615298, precision: 'pin' }
+  );
+  assert.deepEqual(
+    parseGoogleMapsCoordsWithPrecision('https://www.google.com/maps/place/10.870184,106.615298/@10.875,106.620,15z'),
+    { lat: 10.870184, lng: 106.615298, precision: 'pin' }
+  );
+
+  // 4. Viewport-only URL falls back to @lat,lng with precision: 'viewport'
+  assert.deepEqual(
+    parseGoogleMapsCoordsWithPrecision('https://www.google.com/maps/@10.870013,106.6173419,15z'),
+    { lat: 10.870013, lng: 106.6173419, precision: 'viewport' }
+  );
+
+  // 5. HTML extractor prefers exact entity pin over viewport og:url
+  const htmlWithPin =
+    '<meta property="og:url" content="https://www.google.com/maps/@10.870013,106.6173419,15z"><script>var x="!8m2!3d10.8701841!4d106.6152975";</script>';
+  assert.deepEqual(extractSafeCoordsFromGoogleMapsHtml(htmlWithPin), {
+    lat: 10.8701841,
+    lng: 106.6152975,
+    precision: 'pin',
+  });
+
+  // 6. Smart reverse-address enrichment merges short place name + street address without duplication
+  assert.equal(needsReverseAddressEnrichment('Chợ Bắp Ngã Ba Bầu'), true);
+  assert.equal(needsReverseAddressEnrichment('Chợ Bắp Ngã Ba Bầu, Trịnh Thị Miếng, Trung Mỹ Tây'), false);
+  assert.equal(
+    composeSuggestedAddress('Chợ Bắp Ngã Ba Bầu', 'Đường Trịnh Thị Miếng, Trung Mỹ Tây, TP. Hồ Chí Minh'),
+    'Chợ Bắp Ngã Ba Bầu, Đường Trịnh Thị Miếng, Trung Mỹ Tây, TP. Hồ Chí Minh'
+  );
+  assert.equal(
+    composeSuggestedAddress('Chợ Bắp Ngã Ba Bầu', 'Chợ Bắp Ngã Ba Bầu, Trịnh Thị Miếng, Trung Mỹ Tây, TP. Hồ Chí Minh'),
+    'Chợ Bắp Ngã Ba Bầu, Trịnh Thị Miếng, Trung Mỹ Tây, TP. Hồ Chí Minh'
+  );
+
+  // 7. LocationPicker renders gentle warning copy when precision === 'viewport'
+  const pickerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/LocationPicker.tsx'), 'utf8');
+  assert.equal(pickerSrc.includes("res.precision === 'viewport'"), true);
+  assert.equal(pickerSrc.includes('Liên kết chỉ chứa tâm khung nhìn bản đồ'), true);
+});

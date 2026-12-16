@@ -29,6 +29,12 @@ import {
 } from './src/server/pushConfig.ts';
 import { verifyCronSecret } from './src/server/cronAuth.ts';
 import {
+  composeSuggestedAddress,
+  extractSafeCoordsFromGoogleMapsHtml,
+  needsReverseAddressEnrichment,
+  parseGoogleMapsCoordsWithPrecision,
+} from './src/server/googleMapsUrlParser.ts';
+import {
   type FirebaseTokenClaims,
   verifyFirebaseIdTokenWithProject,
 } from './src/server/firebaseAuth.ts';
@@ -410,43 +416,6 @@ function isValidCoordPair(lat: number, lng: number): boolean {
   );
 }
 
-function parseCoordsFromGoogleMapsUrl(urlStr: string): { lat: number; lng: number } | null {
-  let decoded = urlStr;
-  try {
-    decoded = decodeURIComponent(urlStr);
-  } catch {
-    decoded = urlStr;
-  }
-
-  for (const candidate of [urlStr, decoded]) {
-    const atMatch = candidate.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
-    if (atMatch) {
-      const lat = Number(atMatch[1]);
-      const lng = Number(atMatch[2]);
-      if (isValidCoordPair(lat, lng)) return { lat, lng };
-    }
-    const dataMatch = candidate.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
-    if (dataMatch) {
-      const lat = Number(dataMatch[1]);
-      const lng = Number(dataMatch[2]);
-      if (isValidCoordPair(lat, lng)) return { lat, lng };
-    }
-    const qMatch = candidate.match(/[?&](?:q|query|ll)=(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
-    if (qMatch) {
-      const lat = Number(qMatch[1]);
-      const lng = Number(qMatch[2]);
-      if (isValidCoordPair(lat, lng)) return { lat, lng };
-    }
-    const searchMatch = candidate.match(/\/maps\/search\/(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
-    if (searchMatch) {
-      const lat = Number(searchMatch[1]);
-      const lng = Number(searchMatch[2]);
-      if (isValidCoordPair(lat, lng)) return { lat, lng };
-    }
-  }
-  return null;
-}
-
 function extractPlaceQueryFromGoogleMapsUrl(urlStr: string): string {
   try {
     const u = new URL(urlStr);
@@ -484,26 +453,6 @@ function extractPlaceQueryFromHtml(html: string): string {
     }
   }
   return '';
-}
-
-function extractSafeCoordsFromGoogleMapsHtml(html: string): { lat: number; lng: number } | null {
-  // Check canonical/og:url first (never use IP-default preview viewport links or og:image static map centers)
-  const ogUrlMatch = html.match(/<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/i);
-  if (ogUrlMatch?.[1]) {
-    const coords = parseCoordsFromGoogleMapsUrl(ogUrlMatch[1]);
-    if (coords) return coords;
-  }
-  // Check explicit APP_INITIALIZATION_STATE place pin tuple when present
-  const appStateMatch = html.match(/window\.APP_INITIALIZATION_STATE=\[\[\[[^\]]+\],\[null,null,(-?\d+\.\d+),(-?\d+\.\d+)\]/);
-  if (appStateMatch) {
-    const lat = Number(appStateMatch[1]);
-    const lng = Number(appStateMatch[2]);
-    // Skip obvious non-VN Taiwan server IP default if needed, or validate coordinate
-    if (isValidCoordPair(lat, lng)) {
-      return { lat, lng };
-    }
-  }
-  return null;
 }
 
 function buildVietnameseAddressQueries(rawQuery: string): string[] {
@@ -644,6 +593,7 @@ async function reverseGeocodeCoords(lat: number, lng: number): Promise<string> {
           'User-Agent': 'HCNKhaiTruong/1.0 (internal-scheduler)',
           'Accept-Language': 'vi,en',
         },
+        signal: AbortSignal.timeout(2500),
       }
     );
     if (resp.ok) {
@@ -651,7 +601,7 @@ async function reverseGeocodeCoords(lat: number, lng: number): Promise<string> {
       if (data.display_name) return data.display_name;
     }
   } catch {
-    // Ignore reverse lookup errors
+    // Ignore reverse lookup errors or timeouts
   }
   return '';
 }
@@ -3609,10 +3559,31 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const directCoords = parseCoordsFromGoogleMapsUrl(rawUrl);
+    const enrichSuggestedAddress = async (
+      rawPlaceQuery: string,
+      lat: number,
+      lng: number
+    ): Promise<string | undefined> => {
+      const cleanQuery = rawPlaceQuery.trim();
+      if (!needsReverseAddressEnrichment(cleanQuery)) {
+        return cleanQuery || undefined;
+      }
+      const reverseAddr = await reverseGeocodeCoords(lat, lng);
+      const composed = composeSuggestedAddress(cleanQuery, reverseAddr);
+      return composed || undefined;
+    };
+
+    const directCoords = parseGoogleMapsCoordsWithPrecision(rawUrl);
     const directQuery = extractPlaceQueryFromGoogleMapsUrl(rawUrl);
-    if (directCoords) {
-      res.json({ ...directCoords, resolvedUrl: rawUrl, suggestedAddress: directQuery || undefined });
+    if (directCoords?.precision === 'pin') {
+      const suggestedAddress = await enrichSuggestedAddress(directQuery, directCoords.lat, directCoords.lng);
+      res.json({
+        lat: directCoords.lat,
+        lng: directCoords.lng,
+        precision: directCoords.precision,
+        resolvedUrl: rawUrl,
+        suggestedAddress,
+      });
       return;
     }
 
@@ -3626,40 +3597,43 @@ async function startServer(): Promise<void> {
 
       const { finalUrl, bodyText } = await resolveGoogleMapsSafely(targetUrl);
 
-      const resolvedCoords = parseCoordsFromGoogleMapsUrl(finalUrl);
+      const urlCoords = parseGoogleMapsCoordsWithPrecision(finalUrl);
       const urlPlaceQuery = extractPlaceQueryFromGoogleMapsUrl(finalUrl);
-      if (resolvedCoords) {
-        res.json({
-          ...resolvedCoords,
-          resolvedUrl: sanitizeSafeHttpUrl(finalUrl, 1000) || rawUrl,
-          suggestedAddress: urlPlaceQuery || undefined,
-        });
-        return;
-      }
+      const htmlCoords = urlCoords?.precision === 'pin' ? null : extractSafeCoordsFromGoogleMapsHtml(bodyText);
+      const bestPlaceQuery = urlPlaceQuery || extractPlaceQueryFromHtml(bodyText) || directQuery;
 
-      const safeHtmlCoords = extractSafeCoordsFromGoogleMapsHtml(bodyText);
-      const htmlPlaceQuery = urlPlaceQuery || extractPlaceQueryFromHtml(bodyText);
+      const bestCoords =
+        urlCoords?.precision === 'pin'
+          ? urlCoords
+          : htmlCoords?.precision === 'pin'
+          ? htmlCoords
+          : urlCoords || htmlCoords || directCoords;
 
-      if (safeHtmlCoords) {
+      if (bestCoords) {
+        const suggestedAddress = await enrichSuggestedAddress(bestPlaceQuery, bestCoords.lat, bestCoords.lng);
         res.json({
-          ...safeHtmlCoords,
+          lat: bestCoords.lat,
+          lng: bestCoords.lng,
+          precision: bestCoords.precision,
           resolvedUrl: sanitizeSafeHttpUrl(finalUrl, 1000) || rawUrl,
-          suggestedAddress: htmlPlaceQuery || undefined,
+          suggestedAddress,
         });
         return;
       }
 
       // Fallback: geocode extracted place name & street address from the resolved Google Maps URL/HTML
-      if (htmlPlaceQuery) {
-        const queries = buildVietnameseAddressQueries(htmlPlaceQuery);
+      if (bestPlaceQuery) {
+        const queries = buildVietnameseAddressQueries(bestPlaceQuery);
         for (const candidateQuery of queries) {
           const hits = await geocodeAddressCandidates(candidateQuery);
           if (hits.length > 0) {
+            const suggestedAddress = await enrichSuggestedAddress(bestPlaceQuery, hits[0].lat, hits[0].lng);
             res.json({
               lat: hits[0].lat,
               lng: hits[0].lng,
+              precision: 'pin',
               resolvedUrl: sanitizeSafeHttpUrl(finalUrl, 1000) || rawUrl,
-              suggestedAddress: htmlPlaceQuery,
+              suggestedAddress: suggestedAddress || bestPlaceQuery,
             });
             return;
           }
@@ -3671,6 +3645,17 @@ async function startServer(): Promise<void> {
           'Không trích xuất được tọa độ từ liên kết này. Bạn có thể bấm Định vị hiện tại hoặc chọn trực tiếp trên bản đồ.',
       });
     } catch {
+      if (directCoords) {
+        const suggestedAddress = await enrichSuggestedAddress(directQuery, directCoords.lat, directCoords.lng);
+        res.json({
+          lat: directCoords.lat,
+          lng: directCoords.lng,
+          precision: directCoords.precision,
+          resolvedUrl: rawUrl,
+          suggestedAddress,
+        });
+        return;
+      }
       res.status(400).json({ error: 'Không thể phân giải liên kết Google Maps.' });
     }
   });

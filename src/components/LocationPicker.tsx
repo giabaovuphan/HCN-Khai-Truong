@@ -80,6 +80,7 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
   const [linkInput, setLinkInput] = useState(mapsUrl);
   const [geoError, setGeoError] = useState<string | null>(null);
   const [geoStatus, setGeoStatus] = useState<string | null>(null);
+  const [geoStatusTone, setGeoStatusTone] = useState<'success' | 'warning'>('success');
 
   useEffect(() => {
     setLinkInput(mapsUrl);
@@ -93,6 +94,7 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
         nextAddress?: string;
         preserveMapsUrl?: string;
         statusMessage?: string;
+        statusTone?: 'success' | 'warning';
       }
     ) => {
       const fixedLat = Number(nextLat.toFixed(6));
@@ -110,6 +112,7 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
       setFocusTick((t) => t + 1);
       if (options?.statusMessage) {
         setGeoStatus(options.statusMessage);
+        setGeoStatusTone(options.statusTone || 'success');
       }
       setGeoError(null);
     },
@@ -416,6 +419,7 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
       const res = await apiFetch<{
         lat: number;
         lng: number;
+        precision?: 'pin' | 'viewport';
         resolvedUrl: string;
         suggestedAddress?: string;
       }>('/api/resolve-maps-link', {
@@ -429,12 +433,16 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
         nextAddress = res.suggestedAddress;
       }
 
+      const isViewportOnly = res.precision === 'viewport';
       applyCoordinates(res.lat, res.lng, {
         nextAddress,
         preserveMapsUrl: trimmed,
-        statusMessage: nextAddress
-          ? 'Đã trích xuất tọa độ và gợi ý địa chỉ từ link Google Maps.'
-          : 'Đã trích xuất tọa độ thành công từ link Google Maps.',
+        statusTone: isViewportOnly ? 'warning' : 'success',
+        statusMessage: isViewportOnly
+          ? 'Liên kết chỉ chứa tâm khung nhìn bản đồ (không có ghim cụ thể) — vui lòng kiểm tra hoặc kéo chỉnh lại ghim cam nếu cần.'
+          : nextAddress
+          ? 'Đã trích xuất tọa độ ghim chính xác và gợi ý địa chỉ từ link Google Maps.'
+          : 'Đã trích xuất tọa độ ghim chính xác từ link Google Maps.',
       });
       setCandidates([]);
     } catch (err) {
@@ -609,7 +617,13 @@ export const LocationPicker: React.FC<LocationPickerProps> = ({
         </p>
       )}
       {geoStatus && !geoError && (
-        <p className="text-xs text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-500/40 rounded-lg px-3 py-1.5">
+        <p
+          className={
+            geoStatusTone === 'warning'
+              ? 'text-xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-500/40 rounded-lg px-3 py-1.5'
+              : 'text-xs text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-500/40 rounded-lg px-3 py-1.5'
+          }
+        >
           {geoStatus}
         </p>
       )}
