@@ -82,9 +82,21 @@ import type {
   AuditLogChangeItem,
   AuditLogModule,
   AuditLogTargetType,
+  DemoAccountSummary,
+  DemoSessionInfo,
   SessionCapabilities,
   UserRole,
 } from './src/shared/types.ts';
+import {
+  hashDemoPassword,
+  isDemoAccountExpired,
+  isValidDemoUsername,
+  normalizeDemoUsername,
+  signDemoToken,
+  validateDemoPassword,
+  verifyDemoPassword,
+  verifyDemoToken,
+} from './src/server/demoAuth.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -231,7 +243,7 @@ async function resolveMemberAccess(
       const canManageAssignedKiosks =
         canManageTakeawayChain ||
         (isActive &&
-          (role === 'chain_manager' || role === 'store_manager') &&
+          (role === 'chain_manager' || role === 'store_manager' || role === 'shop_manager') &&
           (assignedKioskIds.length > 0 || assignedStoreIds.length > 0));
       const canManageCatalogs = isBootstrap || (isActive && canManageCatalogRole(role));
       const canViewCatalogs =
@@ -377,6 +389,23 @@ async function requireActiveMember(req: AuthedRequest, res: Response, next: Next
     return;
   }
   req.memberAccess = access;
+  next();
+}
+
+async function requireAdminMember(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
+  if (!req.firebaseClaims || !req.firebaseToken) {
+    res.status(401).json({ error: 'Phiên đăng nhập không hợp lệ.' });
+    return;
+  }
+  const access = await resolveMemberAccess(req.firebaseClaims, req.firebaseToken);
+  const isBootstrap = isBootstrapAdminEmail(req.firebaseClaims.email);
+  if (!isBootstrap && (!access || !access.isActive || access.role !== 'admin')) {
+    res.status(403).json({ error: 'Chỉ Quản trị viên (Admin) mới được phép quản lý tài khoản Demo.' });
+    return;
+  }
+  if (access) {
+    req.memberAccess = access;
+  }
   next();
 }
 
@@ -811,6 +840,20 @@ async function startServer(): Promise<void> {
       updated_at TEXT NOT NULL,
       PRIMARY KEY (uid, target_type, target_id)
     );
+    CREATE TABLE IF NOT EXISTS demo_accounts (
+      id TEXT PRIMARY KEY,
+      username TEXT NOT NULL UNIQUE,
+      display_name TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      expires_at TEXT NOT NULL DEFAULT '',
+      login_count INTEGER NOT NULL DEFAULT 0,
+      last_used_at TEXT NOT NULL DEFAULT '',
+      created_by_uid TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
     CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs (created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_audit_logs_actor_uid ON audit_logs (actor_uid, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_push_subscriptions_uid ON push_subscriptions (uid);
@@ -818,6 +861,7 @@ async function startServer(): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_push_subscriptions_staff_reminder ON push_subscriptions (staff_id, reminder_before_day);
     CREATE INDEX IF NOT EXISTS idx_sent_reminders_sent_at ON sent_reminders (sent_at);
     CREATE INDEX IF NOT EXISTS idx_chat_mute_states_target ON chat_mute_states (target_type, target_id, is_muted);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_demo_accounts_username ON demo_accounts (username);
   `);
 
   const pushSubColumns = pushDb
@@ -909,6 +953,58 @@ async function startServer(): Promise<void> {
   const vapidKeys = getOrCreateVapidKeys();
   const vapidSubject = normalizeVapidSubject(process.env.VAPID_SUBJECT, process.env.APP_URL);
   webpush.setVapidDetails(vapidSubject, vapidKeys.publicKey, vapidKeys.privateKey);
+
+  function getOrCreateDemoHmacSecret(): string {
+    const envSecret = (process.env.DEMO_SESSION_SECRET || '').trim();
+    if (envSecret.length >= 24) return envSecret;
+    const row = pushDb
+      .prepare("SELECT value FROM push_config WHERE key = 'demo_hmac_secret'")
+      .get() as { value: string } | undefined;
+    if (row?.value && row.value.length >= 32) {
+      return row.value;
+    }
+    const secret = crypto.randomBytes(32).toString('hex');
+    pushDb
+      .prepare(
+        'INSERT INTO push_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+      )
+      .run('demo_hmac_secret', secret);
+    return secret;
+  }
+
+  const demoHmacSecret = getOrCreateDemoHmacSecret();
+  const demoLoginLimiter = createRateLimiter(12, 5 * 60 * 1000);
+
+  interface StoredDemoAccountRow {
+    id: string;
+    username: string;
+    display_name: string;
+    password_hash: string;
+    note: string;
+    is_active: number;
+    expires_at: string;
+    login_count: number;
+    last_used_at: string;
+    created_by_uid: string;
+    created_at: string;
+    updated_at: string;
+  }
+
+  function mapDemoAccountRow(row: StoredDemoAccountRow): DemoAccountSummary {
+    return {
+      id: row.id,
+      username: row.username,
+      displayName: row.display_name,
+      note: row.note || '',
+      isActive: row.is_active === 1,
+      expiresAt: row.expires_at || '',
+      loginCount: Number(row.login_count || 0),
+      lastUsedAt: row.last_used_at || '',
+      createdByUid: row.created_by_uid || '',
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
 
   interface StoredSubRow {
     endpoint: string;
@@ -1768,7 +1864,7 @@ async function startServer(): Promise<void> {
     const canManageAssignedKiosks = Boolean(
       canManageTakeawayChain ||
         (isActiveMemberSession &&
-          (accessRole === 'chain_manager' || accessRole === 'store_manager') &&
+          (accessRole === 'chain_manager' || accessRole === 'store_manager' || accessRole === 'shop_manager') &&
           (assignedKioskIds.length > 0 || assignedStoreIds.length > 0))
     );
 
@@ -1809,6 +1905,220 @@ async function startServer(): Promise<void> {
       staffId: access?.staffId || null,
     };
     res.json(payload);
+  });
+
+  // --- DEMO SANDBOX ACCOUNT AUTHENTICATION & ADMIN MANAGEMENT ---
+  app.post('/api/demo/login', demoLoginLimiter, (req: Request, res: Response) => {
+    const username = normalizeDemoUsername(req.body?.username);
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!isValidDemoUsername(username) || !password) {
+      res.status(400).json({ error: 'Vui lòng nhập tên đăng nhập và mật khẩu Demo hợp lệ.' });
+      return;
+    }
+
+    const row = pushDb
+      .prepare('SELECT * FROM demo_accounts WHERE username = ?')
+      .get(username) as StoredDemoAccountRow | undefined;
+
+    if (!row || !verifyDemoPassword(password, row.password_hash)) {
+      res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu Demo không đúng.' });
+      return;
+    }
+
+    if (row.is_active !== 1) {
+      res.status(403).json({ error: 'Tài khoản Demo này đang tạm khóa bởi Quản trị viên.' });
+      return;
+    }
+
+    const { todayVN } = getVietnamTimeState();
+    if (isDemoAccountExpired(row.expires_at, todayVN)) {
+      res.status(403).json({ error: 'Tài khoản Demo này đã hết hạn trải nghiệm.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    pushDb
+      .prepare('UPDATE demo_accounts SET login_count = login_count + 1, last_used_at = ?, updated_at = ? WHERE id = ?')
+      .run(nowIso, nowIso, row.id);
+
+    const { token, claims } = signDemoToken(
+      {
+        accountId: row.id,
+        username: row.username,
+        displayName: row.display_name,
+      },
+      demoHmacSecret
+    );
+
+    const session: DemoSessionInfo = {
+      token,
+      accountId: row.id,
+      username: row.username,
+      displayName: row.display_name,
+      expiresAt: row.expires_at || '',
+      issuedAt: claims.iat,
+      tokenExpiresAt: claims.exp,
+    };
+    res.json({ ok: true, session });
+  });
+
+  app.get('/api/demo/session', (req: Request, res: Response) => {
+    const authHeader = String(req.headers.authorization || '');
+    const headerToken = String(req.headers['x-demo-token'] || '').trim();
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : headerToken;
+    const claims = verifyDemoToken(token, demoHmacSecret);
+    if (!claims) {
+      res.status(401).json({ error: 'Phiên Demo đã hết hạn hoặc không hợp lệ.' });
+      return;
+    }
+
+    const row = pushDb
+      .prepare('SELECT * FROM demo_accounts WHERE id = ? AND username = ?')
+      .get(claims.accountId, claims.username) as StoredDemoAccountRow | undefined;
+    if (!row || row.is_active !== 1) {
+      res.status(401).json({ error: 'Tài khoản Demo đã bị khóa hoặc xóa.' });
+      return;
+    }
+    const { todayVN } = getVietnamTimeState();
+    if (isDemoAccountExpired(row.expires_at, todayVN)) {
+      res.status(401).json({ error: 'Tài khoản Demo đã hết hạn trải nghiệm.' });
+      return;
+    }
+
+    const session: DemoSessionInfo = {
+      token,
+      accountId: row.id,
+      username: row.username,
+      displayName: row.display_name,
+      expiresAt: row.expires_at || '',
+      issuedAt: claims.iat,
+      tokenExpiresAt: claims.exp,
+    };
+    res.json({ ok: true, session });
+  });
+
+  app.get('/api/demo/accounts', requireFirebaseAuth, requireAdminMember, (_req: AuthedRequest, res: Response) => {
+    const rows = pushDb
+      .prepare('SELECT * FROM demo_accounts ORDER BY created_at DESC')
+      .all() as StoredDemoAccountRow[];
+    res.json({ accounts: rows.map(mapDemoAccountRow) });
+  });
+
+  app.post('/api/demo/accounts', requireFirebaseAuth, requireAdminMember, (req: AuthedRequest, res: Response) => {
+    const username = normalizeDemoUsername(req.body?.username);
+    const password = validateDemoPassword(req.body?.password);
+    const displayName = String(req.body?.displayName || '').trim().slice(0, 80);
+    const note = String(req.body?.note || '').trim().slice(0, 240);
+    const expiresAtRaw = String(req.body?.expiresAt || '').trim();
+    const isActive = req.body?.isActive === false ? 0 : 1;
+
+    if (!isValidDemoUsername(username)) {
+      res.status(400).json({
+        error: 'Tên đăng nhập Demo chỉ gồm 3–32 ký tự chữ thường, số hoặc dấu ".", "_", "-".',
+      });
+      return;
+    }
+    if (!password) {
+      res.status(400).json({ error: 'Mật khẩu Demo phải từ 6 đến 128 ký tự.' });
+      return;
+    }
+    if (expiresAtRaw && !/^\d{4}-\d{2}-\d{2}$/.test(expiresAtRaw)) {
+      res.status(400).json({ error: 'Ngày hết hạn phải theo định dạng hợp lệ (YYYY-MM-DD).' });
+      return;
+    }
+
+    const existing = pushDb.prepare('SELECT id FROM demo_accounts WHERE username = ?').get(username) as
+      | { id: string }
+      | undefined;
+    if (existing) {
+      res.status(409).json({ error: `Tên đăng nhập "${username}" đã tồn tại.` });
+      return;
+    }
+
+    const id = `demo_${crypto.randomBytes(6).toString('hex')}`;
+    const nowIso = new Date().toISOString();
+    const passwordHash = hashDemoPassword(password);
+    const finalDisplayName = displayName || `Khách Demo · ${username}`;
+    const createdByUid = req.firebaseClaims?.uid || '';
+
+    pushDb
+      .prepare(
+        `INSERT INTO demo_accounts (
+          id, username, display_name, password_hash, note, is_active, expires_at,
+          login_count, last_used_at, created_by_uid, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?, ?)`
+      )
+      .run(id, username, finalDisplayName, passwordHash, note, isActive, expiresAtRaw, createdByUid, nowIso, nowIso);
+
+    const created = pushDb.prepare('SELECT * FROM demo_accounts WHERE id = ?').get(id) as StoredDemoAccountRow;
+    res.status(201).json({ account: mapDemoAccountRow(created) });
+  });
+
+  app.patch('/api/demo/accounts/:id', requireFirebaseAuth, requireAdminMember, (req: AuthedRequest, res: Response) => {
+    const id = String(req.params.id || '').trim();
+    if (!/^demo_[a-f0-9]+$/i.test(id)) {
+      res.status(400).json({ error: 'Mã tài khoản Demo không hợp lệ.' });
+      return;
+    }
+
+    const existing = pushDb.prepare('SELECT * FROM demo_accounts WHERE id = ?').get(id) as
+      | StoredDemoAccountRow
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Không tìm thấy tài khoản Demo.' });
+      return;
+    }
+
+    const nextDisplayName =
+      typeof req.body?.displayName === 'string' && req.body.displayName.trim()
+        ? req.body.displayName.trim().slice(0, 80)
+        : existing.display_name;
+    const nextNote =
+      typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 240) : existing.note;
+    const nextActive =
+      typeof req.body?.isActive === 'boolean' ? (req.body.isActive ? 1 : 0) : existing.is_active;
+    const nextExpiresAt =
+      typeof req.body?.expiresAt === 'string' ? req.body.expiresAt.trim() : existing.expires_at;
+    if (nextExpiresAt && !/^\d{4}-\d{2}-\d{2}$/.test(nextExpiresAt)) {
+      res.status(400).json({ error: 'Ngày hết hạn không hợp lệ.' });
+      return;
+    }
+
+    let nextPasswordHash = existing.password_hash;
+    if (typeof req.body?.password === 'string' && req.body.password.length > 0) {
+      const validPw = validateDemoPassword(req.body.password);
+      if (!validPw) {
+        res.status(400).json({ error: 'Mật khẩu mới phải từ 6 đến 128 ký tự.' });
+        return;
+      }
+      nextPasswordHash = hashDemoPassword(validPw);
+    }
+
+    const nowIso = new Date().toISOString();
+    pushDb
+      .prepare(
+        `UPDATE demo_accounts
+         SET display_name = ?, password_hash = ?, note = ?, is_active = ?, expires_at = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(nextDisplayName, nextPasswordHash, nextNote, nextActive, nextExpiresAt, nowIso, id);
+
+    const updated = pushDb.prepare('SELECT * FROM demo_accounts WHERE id = ?').get(id) as StoredDemoAccountRow;
+    res.json({ account: mapDemoAccountRow(updated) });
+  });
+
+  app.delete('/api/demo/accounts/:id', requireFirebaseAuth, requireAdminMember, (req: AuthedRequest, res: Response) => {
+    const id = String(req.params.id || '').trim();
+    if (!/^demo_[a-f0-9]+$/i.test(id)) {
+      res.status(400).json({ error: 'Mã tài khoản Demo không hợp lệ.' });
+      return;
+    }
+    const info = pushDb.prepare('DELETE FROM demo_accounts WHERE id = ?').run(id);
+    if (info.changes === 0) {
+      res.status(404).json({ error: 'Không tìm thấy tài khoản Demo.' });
+      return;
+    }
+    res.json({ ok: true });
   });
 
   // --- WEB PUSH & REMINDER ROUTES ---

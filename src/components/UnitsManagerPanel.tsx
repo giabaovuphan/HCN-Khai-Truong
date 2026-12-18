@@ -92,6 +92,7 @@ export const UnitsManagerPanel: React.FC<UnitsManagerPanelProps> = ({
   const [lng, setLng] = useState<number | null>(null);
   const [mapsUrl, setMapsUrl] = useState('');
   const [radiusMeters, setRadiusMeters] = useState<number>(150);
+  const [requireQrCheckIn, setRequireQrCheckIn] = useState<boolean>(true);
   const [checkInNotice, setCheckInNotice] = useState('');
   const [shiftTemplates, setShiftTemplates] = useState<TakeawayShiftTemplate[]>([]);
   const [notes, setNotes] = useState('');
@@ -209,6 +210,7 @@ export const UnitsManagerPanel: React.FC<UnitsManagerPanelProps> = ({
     setLng(null);
     setMapsUrl('');
     setRadiusMeters(150);
+    setRequireQrCheckIn(true);
     setCheckInNotice('');
     setShiftTemplates([]);
     setNotes('');
@@ -228,8 +230,13 @@ export const UnitsManagerPanel: React.FC<UnitsManagerPanelProps> = ({
     setLng(unit.lng ?? null);
     setMapsUrl(unit.mapsUrl || '');
     setRadiusMeters(unit.radiusMeters ?? 150);
+    setRequireQrCheckIn(unit.requireQrCheckIn !== false);
     setCheckInNotice(unit.checkInNotice || '');
-    setShiftTemplates(Array.isArray(unit.shiftTemplates) ? unit.shiftTemplates : []);
+    setShiftTemplates(
+      Array.isArray(unit.shiftTemplates)
+        ? unit.shiftTemplates.map((t) => ({ ...t, minStaff: t.minStaff ?? 1 }))
+        : []
+    );
     setNotes(unit.notes);
     setIsActive(unit.isActive);
     setErrorMsg(null);
@@ -253,9 +260,17 @@ export const UnitsManagerPanel: React.FC<UnitsManagerPanelProps> = ({
           endTime: item.endTime,
           earlyCheckInMinutes: item.earlyCheckInMinutes,
           lateGraceMinutes: item.lateGraceMinutes,
+          minStaff: 1,
         },
       ];
     });
+  }
+
+  function updateUnitShiftMinStaff(templateId: string, nextMinStaff: number) {
+    const safe = Math.max(1, Math.min(50, Math.round(Number(nextMinStaff) || 1)));
+    setShiftTemplates((prev) =>
+      prev.map((t) => (t.id === templateId ? { ...t, minStaff: safe } : t))
+    );
   }
 
   async function handleSave(e: React.FormEvent) {
@@ -273,8 +288,14 @@ export const UnitsManagerPanel: React.FC<UnitsManagerPanelProps> = ({
         lng: isDepartment ? null : lng,
         mapsUrl: isDepartment ? '' : mapsUrl.trim(),
         radiusMeters: isDepartment ? 150 : Math.min(5000, Math.max(10, Math.round(radiusMeters || 150))),
+        requireQrCheckIn: isDepartment ? false : requireQrCheckIn,
         checkInNotice: isDepartment ? '' : checkInNotice.trim(),
-        shiftTemplates: isDepartment ? [] : shiftTemplates,
+        shiftTemplates: isDepartment
+          ? []
+          : shiftTemplates.map((t) => ({
+              ...t,
+              minStaff: Math.max(1, Math.min(50, Math.round(Number(t.minStaff) || 1))),
+            })),
         notes: notes.trim(),
         isActive,
       };
@@ -602,6 +623,72 @@ export const UnitsManagerPanel: React.FC<UnitsManagerPanelProps> = ({
                       })}
                     </div>
                   )}
+
+                  {shiftTemplates.length > 0 && (
+                    <div className="mt-2.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 p-3 space-y-2">
+                      <div className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-300">
+                        Định biên nhân sự tối thiểu cho từng ca chính thức (dùng cảnh báo ca thiếu người)
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {shiftTemplates.map((tpl) => (
+                          <div
+                            key={tpl.id}
+                            className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                                {tpl.name}
+                              </div>
+                              <div className="text-[10px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
+                                {tpl.startTime}–{tpl.endTime}
+                              </div>
+                            </div>
+                            <label className="inline-flex items-center gap-1 shrink-0 text-[11px] text-zinc-600 dark:text-zinc-400">
+                              <span>Tối thiểu</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={50}
+                                value={tpl.minStaff ?? 1}
+                                onChange={(e) =>
+                                  updateUnitShiftMinStaff(tpl.id, Number(e.target.value) || 1)
+                                }
+                                aria-label={`Định biên tối thiểu cho ${tpl.name}`}
+                                className="w-14 h-8 px-2 rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 font-mono tabular-nums text-xs text-zinc-900 dark:text-zinc-100 text-center"
+                              />
+                              <span>người</span>
+                            </label>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="pt-2 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                        Bắt buộc quét mã QR khi chấm công tại {unitTypeLabel(unitType)}
+                      </div>
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                        Nhân viên quét QR tại quầy kết hợp GPS (ngoài bán kính GPS cần chụp ảnh selfie trực tiếp).
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={requireQrCheckIn}
+                      onClick={() => setRequireQrCheckIn((v) => !v)}
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-150 ${
+                        requireQrCheckIn ? 'bg-orange-600' : 'bg-zinc-300 dark:bg-zinc-700'
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition duration-150 ${
+                          requireQrCheckIn ? 'translate-x-5' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>

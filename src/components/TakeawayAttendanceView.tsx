@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   BarChart3,
   CalendarClock,
+  Camera,
   Check,
   CheckCircle2,
   ClipboardCheck,
@@ -60,15 +61,18 @@ import type {
 } from '../shared/types';
 import {
   addDays,
+  formatDateTime24h,
   formatFullDisplayDate,
   formatYMD,
   getGoogleMapsDirectionsUrl,
   sessionLabel,
 } from '../utils/scheduleUtils';
 import {
+  attendanceVerificationLabel,
   canActorInterveneAttendance,
   canManageAttendanceRecordsRole,
   canManagerReviewShiftSwap,
+  evaluateAttendanceVerification,
   evaluateChecklistCompletion,
   getOpeningSessionTimes,
   hasGlobalTakeawayAccessRole,
@@ -104,6 +108,7 @@ import {
 import { ClearableInput } from './ClearableFields';
 import { DateInputDMY, MonthInputMY, TimeInput24h } from './DateTimeInputs';
 import { KioskChecklistPrompt } from './KioskChecklistPrompt';
+import { AttendanceQrSelfieGate } from './AttendanceQrSelfieGate';
 import { ChecklistSubmissionDetailModal } from './ChecklistSubmissionDetailModal';
 import { OvertimeProposalModal, OvertimeQueueSection } from './OvertimePanel';
 import type { TakeawayAttendanceTrigger } from '../utils/taskNavigation';
@@ -148,6 +153,9 @@ interface TakeawayAttendanceViewProps {
     lng: number | null;
     note?: string;
     checklistEntries?: KioskChecklistSubmitInputEntry[];
+    scannedQrRaw?: string;
+    photoDataUrl?: string;
+    manualQrFallback?: boolean;
   }) => Promise<void>;
   onCheckOut: (params: {
     attendanceId: string;
@@ -156,6 +164,9 @@ interface TakeawayAttendanceViewProps {
     lng: number | null;
     note?: string;
     checklistEntries?: KioskChecklistSubmitInputEntry[];
+    scannedQrRaw?: string;
+    photoDataUrl?: string;
+    manualQrFallback?: boolean;
   }) => Promise<void>;
   onCreateManualAttendance?: (input: KioskAttendanceManualCreateInput) => Promise<void>;
   onUpdateManualAttendance?: (input: KioskAttendanceManualUpdateInput) => Promise<void>;
@@ -420,7 +431,19 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
   const [noticeAck, setNoticeAck] = useState(false);
   const [noteInput, setNoteInput] = useState('');
   const [checklistEntries, setChecklistEntries] = useState<KioskChecklistSubmitInputEntry[]>([]);
+  const [scannedQrRaw, setScannedQrRaw] = useState('');
+  const [manualQrFallback, setManualQrFallback] = useState(false);
+  const [photoDataUrl, setPhotoDataUrl] = useState('');
   const [checklistDetailAtt, setChecklistDetailAtt] = useState<KioskAttendance | null>(null);
+  const [photoPreview, setPhotoPreview] = useState<{
+    title: string;
+    subtitle: string;
+    photoDataUrl: string;
+    timestampIso: string | null;
+    distanceMeters: number | null;
+    note: string;
+    methodLabel: string;
+  } | null>(null);
   const [gpsCoords, setGpsCoords] = useState<{ lat: number | null; lng: number | null }>({
     lat: null,
     lng: null,
@@ -563,6 +586,9 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
     setNoticeAck(false);
     setNoteInput('');
     setChecklistEntries([]);
+    setScannedQrRaw('');
+    setManualQrFallback(false);
+    setPhotoDataUrl('');
     setSubmitError(null);
     setGpsCoords({ lat: null, lng: null });
     captureDeviceGps();
@@ -575,6 +601,9 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
     setNoticeAck(true);
     setNoteInput('');
     setChecklistEntries([]);
+    setScannedQrRaw('');
+    setManualQrFallback(false);
+    setPhotoDataUrl('');
     setSubmitError(null);
     setGpsCoords({ lat: null, lng: null });
     captureDeviceGps();
@@ -1192,6 +1221,20 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
     return isWorkDateLocked(modal.shift.workDate, modal.shift.kioskId);
   }, [modal, isWorkDateLocked]);
 
+  const modalVerificationEvaluation = useMemo(() => {
+    if (!modal) return null;
+    return evaluateAttendanceVerification({
+      expectedKioskId: modal.kiosk?.id || modal.shift.kioskId,
+      expectedQrToken: modal.kiosk?.qrToken,
+      requireQrCheckIn: modal.kiosk?.requireQrCheckIn,
+      scannedQrRaw,
+      gpsWarning: Boolean(gpsEvaluation?.gpsWarning),
+      photoDataUrl,
+      note: noteInput,
+      manualFallback: manualQrFallback,
+    });
+  }, [modal, scannedQrRaw, gpsEvaluation?.gpsWarning, photoDataUrl, noteInput, manualQrFallback]);
+
   async function handleConfirmAttendance() {
     if (!modal) return;
     setSubmitError(null);
@@ -1212,6 +1255,13 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
       );
       return;
     }
+    if (modalVerificationEvaluation && !modalVerificationEvaluation.valid) {
+      setSubmitError(
+        modalVerificationEvaluation.errorMessage ||
+          'Vui lòng hoàn tất bước xác thực mã QR / ảnh selfie trước khi chấm công.'
+      );
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -1224,6 +1274,9 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
           lng: gpsCoords.lng,
           note: noteInput.trim(),
           checklistEntries,
+          scannedQrRaw: scannedQrRaw || undefined,
+          photoDataUrl: photoDataUrl || undefined,
+          manualQrFallback,
         });
       } else {
         await onCheckOut({
@@ -1233,6 +1286,9 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
           lng: gpsCoords.lng,
           note: noteInput.trim(),
           checklistEntries,
+          scannedQrRaw: scannedQrRaw || undefined,
+          photoDataUrl: photoDataUrl || undefined,
+          manualQrFallback,
         });
       }
       setModal(null);
@@ -4442,6 +4498,60 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                               Ngoài bán kính / Thiếu GPS
                             </div>
                           )}
+                          {(att.checkInVerificationMethod || att.checkOutVerificationMethod) && (
+                            <div className="text-[11px] font-sans text-zinc-600 dark:text-zinc-400 mt-0.5">
+                              {att.checkInVerificationMethod
+                                ? `Vào: ${attendanceVerificationLabel(att.checkInVerificationMethod)}`
+                                : ''}
+                              {att.checkOutVerificationMethod
+                                ? `${att.checkInVerificationMethod ? ' · ' : ''}Ra: ${attendanceVerificationLabel(att.checkOutVerificationMethod)}`
+                                : ''}
+                            </div>
+                          )}
+                          {(att.checkInPhotoDataUrl || att.checkOutPhotoDataUrl) && (
+                            <div className="mt-1 flex flex-wrap items-center gap-2 font-sans">
+                              {att.checkInPhotoDataUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPhotoPreview({
+                                      title: `Ảnh Check-in · ${staff?.internalName || att.userId}`,
+                                      subtitle: `${kiosk?.code || att.kioskId} · ${att.shiftName} (${formatFullDisplayDate(att.workDate)})`,
+                                      photoDataUrl: att.checkInPhotoDataUrl!,
+                                      timestampIso: att.checkInAt,
+                                      distanceMeters: att.checkInDistanceMeters,
+                                      note: att.checkInNote,
+                                      methodLabel: attendanceVerificationLabel(att.checkInVerificationMethod),
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-orange-700 dark:text-orange-400 hover:underline cursor-pointer"
+                                >
+                                  <Camera className="w-3 h-3 shrink-0" />
+                                  <span>Ảnh vào</span>
+                                </button>
+                              )}
+                              {att.checkOutPhotoDataUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPhotoPreview({
+                                      title: `Ảnh Check-out · ${staff?.internalName || att.userId}`,
+                                      subtitle: `${kiosk?.code || att.kioskId} · ${att.shiftName} (${formatFullDisplayDate(att.workDate)})`,
+                                      photoDataUrl: att.checkOutPhotoDataUrl!,
+                                      timestampIso: att.checkOutAt,
+                                      distanceMeters: att.checkOutDistanceMeters,
+                                      note: att.checkOutNote,
+                                      methodLabel: attendanceVerificationLabel(att.checkOutVerificationMethod),
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-orange-700 dark:text-orange-400 hover:underline cursor-pointer"
+                                >
+                                  <Camera className="w-3 h-3 shrink-0" />
+                                  <span>Ảnh ra</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
                           {(() => {
                             const subs = checklistSubmissionsByShiftId.get(att.shiftId) || [];
                             if (subs.length === 0) return null;
@@ -4775,6 +4885,19 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                 ) : null}
               </div>
 
+              <AttendanceQrSelfieGate
+                location={modal.kiosk}
+                staffName={currentUser.internalName}
+                gpsWarning={Boolean(gpsEvaluation?.gpsWarning)}
+                distanceMeters={gpsEvaluation?.distanceMeters ?? null}
+                scannedQrRaw={scannedQrRaw}
+                onScannedQrChange={setScannedQrRaw}
+                manualQrFallback={manualQrFallback}
+                onManualQrFallbackChange={setManualQrFallback}
+                photoDataUrl={photoDataUrl}
+                onPhotoDataUrlChange={setPhotoDataUrl}
+              />
+
               <KioskChecklistPrompt
                 kioskId={modal.shift.kioskId}
                 phase={modal.kind === 'checkin' ? 'opening' : 'closing'}
@@ -4786,7 +4909,9 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
 
               <div>
                 <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
-                  Ghi chú khi {modal.kind === 'checkin' ? 'Check-in' : 'Check-out'} (khuyên nhập nếu đứng xa quầy)
+                  {gpsEvaluation?.gpsWarning || manualQrFallback
+                    ? `Lý do giải trình khi ${modal.kind === 'checkin' ? 'Check-in' : 'Check-out'} (Bắt buộc tối thiểu 5 ký tự)`
+                    : `Ghi chú khi ${modal.kind === 'checkin' ? 'Check-in' : 'Check-out'} (tuỳ chọn)`}
                 </label>
                 <ClearableInput
                   type="text"
@@ -4794,7 +4919,7 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                   onChange={(e) => setNoteInput(e.target.value)}
                   onClear={() => setNoteInput('')}
                   clearButtonLabel="Xóa ghi chú chấm công"
-                  placeholder="VD: Đang lấy đá tại kho bên cạnh / Chấm bù do mất sóng 4G..."
+                  placeholder="VD: Đang lấy đá tại kho bên cạnh / GPS bị lệch trong hẻm..."
                   className="w-full h-10 px-3 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
                 />
               </div>
@@ -4812,9 +4937,11 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                 type="button"
                 disabled={
                   submitting ||
+                  gpsLoading ||
                   modalLockStatus.locked ||
                   (modal.kind === 'checkin' && !noticeAck) ||
-                  Boolean(modalChecklistEvaluation && !modalChecklistEvaluation.valid)
+                  Boolean(modalChecklistEvaluation && !modalChecklistEvaluation.valid) ||
+                  Boolean(modalVerificationEvaluation && !modalVerificationEvaluation.valid)
                 }
                 onClick={() => void handleConfirmAttendance()}
                 className="min-h-[44px] px-5 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
@@ -4828,6 +4955,69 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                     : 'Xác nhận Check-out'}
                 </span>
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Selfie Verification Photo Preview Modal */}
+      {photoPreview && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setPhotoPreview(null)}
+          className="fixed inset-0 z-50 bg-zinc-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100 truncate">
+                  {photoPreview.title}
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+                  {photoPreview.subtitle}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPhotoPreview(null)}
+                aria-label="Đóng ảnh xác thực"
+                className="min-w-[40px] min-h-[40px] rounded-xl text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3">
+              <img
+                src={photoPreview.photoDataUrl}
+                alt={photoPreview.title}
+                className="w-full max-h-[60vh] object-contain rounded-xl bg-zinc-950 border border-zinc-200 dark:border-zinc-800"
+              />
+              <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums text-zinc-600 dark:text-zinc-300">
+                <div>
+                  <span className="text-zinc-400 font-sans block text-[11px]">Thời điểm</span>
+                  {photoPreview.timestampIso ? formatDateTime24h(photoPreview.timestampIso) : '—'}
+                </div>
+                <div>
+                  <span className="text-zinc-400 font-sans block text-[11px]">Khoảng cách GPS</span>
+                  {photoPreview.distanceMeters !== null ? `${photoPreview.distanceMeters}m` : 'Không có GPS'}
+                </div>
+              </div>
+              <div className="text-xs text-zinc-700 dark:text-zinc-300 space-y-1">
+                <div>
+                  <span className="text-zinc-400 text-[11px] block">Phương thức xác thực</span>
+                  <strong>{photoPreview.methodLabel}</strong>
+                </div>
+                {photoPreview.note && (
+                  <div>
+                    <span className="text-zinc-400 text-[11px] block">Ghi chú nhân viên</span>
+                    <span>{photoPreview.note}</span>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>

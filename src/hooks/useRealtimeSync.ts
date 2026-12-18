@@ -88,6 +88,7 @@ import {
   mapPayrollPeriodDoc,
   mapPayrollStandardDaysDoc,
   mapSalaryAdvanceDoc,
+  mapShiftAvailabilityDoc,
   mapShiftCatalogDoc,
   mapStaffCodeConfigDoc,
   mapStaffPayrollRateDoc,
@@ -115,6 +116,7 @@ import {
   sortPayrollEntriesList,
   sortPayrollPeriodsList,
   sortSalaryAdvancesList,
+  sortShiftAvailabilitiesList,
   sortShiftCatalogsList,
   sortStoresList,
   sortTakeawayKiosksList,
@@ -138,6 +140,7 @@ import {
   buildDirectConversationId,
   buildDirectPairKey,
   buildPayrollPeriodKey,
+  buildShiftAvailabilityDocId,
   buildUnifiedWorkLocations,
   buildUserChatStateDocId,
   canAccessConfigTabRole,
@@ -180,7 +183,10 @@ import {
   computeNextAvailableStaffCode,
   DEFAULT_OPENING_RADIUS_METERS,
   DEFAULT_STAFF_CODE_CONFIG,
+  evaluateAttendanceVerification,
   evaluateChecklistCompletion,
+  extractStoreIdFromUnitLocationId,
+  generateQrToken,
   getCreatableRolesForActor,
   getOpeningSessionTimes,
   getRoleHierarchyRank,
@@ -193,9 +199,11 @@ import {
   isManagerOrAboveRole,
   isPayrollPeriodLockedForMonthAndStore,
   isSelfAttendanceRole,
+  isUnitLocationId,
   isValidAvatarDataUrl,
   isValidBirthDateYMD,
   isValidChatImageDataUrl,
+  isValidSelfiePhotoDataUrl,
   mergeScopedStoreAssignments,
   normalizeChatChannelMode,
   normalizePayrollPeriodStoreId,
@@ -228,7 +236,9 @@ import {
   sanitizeKioskIds,
   sanitizeOvertimeMultiplier,
   sanitizePayrollShiftRates,
+  sanitizeQrToken,
   sanitizeSafeHttpUrl,
+  sanitizeShiftAvailabilitySlots,
   sanitizeShiftTemplates,
   sanitizeStaffCodeForDoc,
   sanitizeStoreIds,
@@ -336,6 +346,8 @@ import type {
   SendChatMessageInput,
   SendUpcoming24hRemindersResult,
   SessionCapabilities,
+  ShiftAvailabilityDoc,
+  ShiftAvailabilityPayloadInput,
   ShiftCatalogItem,
   ShiftCatalogPayloadInput,
   StaffCodeConfig,
@@ -706,6 +718,7 @@ export function useRealtimeSync() {
     AttendanceAdjustmentRequest[]
   >([]);
   const [overtimeRequests, setOvertimeRequests] = useState<OvertimeRequest[]>([]);
+  const [shiftAvailabilities, setShiftAvailabilities] = useState<ShiftAvailabilityDoc[]>([]);
   const [salaryAdvanceRequests, setSalaryAdvanceRequests] = useState<SalaryAdvanceRequest[]>([]);
   const [payrollStandardDays, setPayrollStandardDays] = useState<PayrollStandardDaysConfig[]>([]);
   const [staffPayrollRates, setStaffPayrollRates] = useState<StaffPayrollRateConfig[]>([]);
@@ -780,6 +793,7 @@ export function useRealtimeSync() {
   const initialBroadcastLoadedRef = useRef(false);
   const seenBroadcastIdsRef = useRef<Set<string>>(new Set());
   const claimingInviteRef = useRef<string | null>(null);
+  const lastSyncWarnAtRef = useRef<Map<string, number>>(new Map());
 
   const pushToast = useCallback((toast: Omit<ToastAlert, 'id'>) => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -788,6 +802,26 @@ export function useRealtimeSync() {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 7000);
   }, []);
+
+  const reportNonFatalSyncError = useCallback(
+    (err: unknown, opType: OperationType, path: string, label: string) => {
+      try {
+        handleFirestoreError(err, opType, path);
+      } catch {
+        // Structured JSON diagnostic logged cleanly by handleFirestoreError
+      }
+      const now = Date.now();
+      const prevAt = lastSyncWarnAtRef.current.get(path) || 0;
+      if (now - prevAt < 30_000) return;
+      lastSyncWarnAtRef.current.set(path, now);
+      pushToast({
+        title: 'Đồng bộ một phần bị hạn chế',
+        message: `Không thể tải ${label}. Các chức năng khác vẫn hoạt động bình thường.`,
+        tone: 'warning',
+      });
+    },
+    [pushToast]
+  );
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -1192,10 +1226,14 @@ export function useRealtimeSync() {
     }
 
     // Check if Firestore already has staffProfiles (e.g., from previous deployments)
+    let linkedAdminSnap;
     let existingProfilesSnap;
     try {
-      existingProfilesSnap = await withTimeout(
-        getDocs(query(collection(db, 'staffProfiles'), limit(50))),
+      [linkedAdminSnap, existingProfilesSnap] = await withTimeout(
+        Promise.all([
+          getDocs(query(collection(db, 'staffProfiles'), where('linkedUid', '==', uid), limit(5))),
+          getDocs(query(collection(db, 'staffProfiles'), limit(50))),
+        ]),
         10000,
         'staffProfiles'
       );
@@ -1203,8 +1241,9 @@ export function useRealtimeSync() {
       handleFirestoreError(err, OperationType.LIST, 'staffProfiles');
     }
 
-    if (!existingProfilesSnap.empty) {
+    if (!linkedAdminSnap.empty || !existingProfilesSnap.empty) {
       const matched =
+        linkedAdminSnap.docs[0] ||
         existingProfilesSnap.docs.find((d) => d.data().linkedUid === uid) ||
         existingProfilesSnap.docs.find((d) => d.data().role === 'admin') ||
         existingProfilesSnap.docs[0];
@@ -2100,11 +2139,8 @@ export function useRealtimeSync() {
         setWsConnected(true);
       },
       (err) => {
-        try {
-          handleFirestoreError(err, OperationType.LIST, 'staffProfiles');
-        } catch (wrapped) {
-          setFatalError(wrapped as Error);
-        }
+        setWsConnected(true);
+        reportNonFatalSyncError(err, OperationType.LIST, 'staffProfiles', 'danh sách nhân sự');
       }
     );
 
@@ -2147,11 +2183,8 @@ export function useRealtimeSync() {
         setOpeningsLoaded(true);
       },
       (err) => {
-        try {
-          handleFirestoreError(err, OperationType.LIST, 'openings');
-        } catch (wrapped) {
-          setFatalError(wrapped as Error);
-        }
+        setOpeningsLoaded(true);
+        reportNonFatalSyncError(err, OperationType.LIST, 'openings', 'lịch Khai Trương');
       }
     );
 
@@ -2171,11 +2204,8 @@ export function useRealtimeSync() {
         emitAssignments();
       },
       (err) => {
-        try {
-          handleFirestoreError(err, OperationType.LIST, 'assignments');
-        } catch (wrapped) {
-          setFatalError(wrapped as Error);
-        }
+        setAssignmentsLoaded(true);
+        reportNonFatalSyncError(err, OperationType.LIST, 'assignments', 'phân công Khai Trương');
       }
     );
 
@@ -2347,11 +2377,7 @@ export function useRealtimeSync() {
             attachNotifsListener(false);
             return;
           }
-          try {
-            handleFirestoreError(err, OperationType.LIST, 'notifications');
-          } catch (wrapped) {
-            setFatalError(wrapped as Error);
-          }
+          reportNonFatalSyncError(err, OperationType.LIST, 'notifications', 'thông báo');
         }
       );
     };
@@ -2378,11 +2404,8 @@ export function useRealtimeSync() {
         setDayOffs(sortDayOffsList(snap.docs.map(mapDayOffDoc)));
       },
       (err) => {
-        try {
-          handleFirestoreError(err, OperationType.LIST, 'staffDayOffs');
-        } catch (wrapped) {
-          setFatalError(wrapped as Error);
-        }
+        setDayOffs([]);
+        reportNonFatalSyncError(err, OperationType.LIST, 'staffDayOffs', 'lịch nghỉ');
       }
     );
 
@@ -2602,6 +2625,54 @@ export function useRealtimeSync() {
         )
       : () => {};
 
+    const mgrAvailMap = new Map<string, ShiftAvailabilityDoc>();
+    const ownAvailMap = new Map<string, ShiftAvailabilityDoc>();
+    const emitShiftAvailabilities = () => {
+      const merged = new Map<string, ShiftAvailabilityDoc>(ownAvailMap);
+      for (const [id, item] of mgrAvailMap.entries()) merged.set(id, item);
+      setShiftAvailabilities(sortShiftAvailabilitiesList(Array.from(merged.values())));
+    };
+
+    const primaryAvailQuery = isGlobalTakeawayViewer
+      ? query(collection(db, 'shiftAvailabilities'), limit(250))
+      : isScopedAttendanceMgr
+      ? query(
+          collection(db, 'shiftAvailabilities'),
+          where('managerUids', 'array-contains', uid),
+          limit(180)
+        )
+      : query(
+          collection(db, 'shiftAvailabilities'),
+          where('userId', '==', myStaffId),
+          limit(60)
+        );
+
+    const unsubAvailPrimary = onSnapshot(
+      primaryAvailQuery,
+      (snap) => {
+        mgrAvailMap.clear();
+        for (const d of snap.docs) mgrAvailMap.set(d.id, mapShiftAvailabilityDoc(d));
+        emitShiftAvailabilities();
+      },
+      () => {}
+    );
+
+    const unsubAvailOwn = isScopedAttendanceMgr
+      ? onSnapshot(
+          query(
+            collection(db, 'shiftAvailabilities'),
+            where('userId', '==', myStaffId),
+            limit(60)
+          ),
+          (snap) => {
+            ownAvailMap.clear();
+            for (const d of snap.docs) ownAvailMap.set(d.id, mapShiftAvailabilityDoc(d));
+            emitShiftAvailabilities();
+          },
+          () => {}
+        )
+      : () => {};
+
     // One-time read for rarely changing appConfig/staffCode instead of permanent listener
     void getDoc(doc(db, 'appConfig', 'staffCode'))
       .then((snap) => {
@@ -2649,11 +2720,8 @@ export function useRealtimeSync() {
           setTakeawayKiosks(sortTakeawayKiosksList(snap.docs.map(mapTakeawayKioskDoc)));
         },
         (err) => {
-          try {
-            handleFirestoreError(err, OperationType.LIST, 'takeawayKiosks');
-          } catch (wrapped) {
-            setFatalError(wrapped as Error);
-          }
+          setTakeawayKiosks([]);
+          reportNonFatalSyncError(err, OperationType.LIST, 'takeawayKiosks', 'danh sách Quầy');
         }
       );
 
@@ -2697,11 +2765,7 @@ export function useRealtimeSync() {
           emitKioskShifts();
         },
         (err) => {
-          try {
-            handleFirestoreError(err, OperationType.LIST, 'kioskShifts');
-          } catch (wrapped) {
-            setFatalError(wrapped as Error);
-          }
+          reportNonFatalSyncError(err, OperationType.LIST, 'kioskShifts', 'ca làm việc');
         }
       );
 
@@ -2753,11 +2817,7 @@ export function useRealtimeSync() {
           emitKioskAttendances();
         },
         (err) => {
-          try {
-            handleFirestoreError(err, OperationType.LIST, 'kioskAttendances');
-          } catch (wrapped) {
-            setFatalError(wrapped as Error);
-          }
+          reportNonFatalSyncError(err, OperationType.LIST, 'kioskAttendances', 'dữ liệu chấm công');
         }
       );
 
@@ -3023,11 +3083,7 @@ export function useRealtimeSync() {
         setChatConversations(list);
       },
       (err) => {
-        try {
-          handleFirestoreError(err, OperationType.LIST, 'conversations');
-        } catch (wrapped) {
-          setFatalError(wrapped as Error);
-        }
+        reportNonFatalSyncError(err, OperationType.LIST, 'conversations', 'hội thoại');
       }
     );
 
@@ -3037,11 +3093,7 @@ export function useRealtimeSync() {
         setUserChatStates(snap.docs.map(mapUserChatStateDoc));
       },
       (err) => {
-        try {
-          handleFirestoreError(err, OperationType.LIST, 'userChatStates');
-        } catch (wrapped) {
-          setFatalError(wrapped as Error);
-        }
+        reportNonFatalSyncError(err, OperationType.LIST, 'userChatStates', 'trạng thái tin nhắn');
       }
     );
 
@@ -3069,6 +3121,8 @@ export function useRealtimeSync() {
       unsubAdjustmentsOwn();
       unsubOvertimePrimary();
       unsubOvertimeOwn();
+      unsubAvailPrimary();
+      unsubAvailOwn();
       unsubConversations();
       unsubUserChatStates();
       unsubMember();
@@ -4309,11 +4363,8 @@ export function useRealtimeSync() {
           setStaffPrivateMap(map);
         },
         (err) => {
-          try {
-            handleFirestoreError(err, OperationType.LIST, 'staffPrivate');
-          } catch (wrapped) {
-            setFatalError(wrapped as Error);
-          }
+          setStaffPrivateMap({});
+          reportNonFatalSyncError(err, OperationType.LIST, 'staffPrivate', 'thông tin liên hệ nội bộ');
         }
       );
     } else {
@@ -4328,11 +4379,8 @@ export function useRealtimeSync() {
           setJoinRequests(reqs);
         },
         (err) => {
-          try {
-            handleFirestoreError(err, OperationType.LIST, 'joinRequests');
-          } catch (wrapped) {
-            setFatalError(wrapped as Error);
-          }
+          setJoinRequests([]);
+          reportNonFatalSyncError(err, OperationType.LIST, 'joinRequests', 'yêu cầu liên kết Google');
         }
       );
     } else {
@@ -10162,6 +10210,13 @@ export function useRealtimeSync() {
       }
 
       const storeId = `str_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+      const qrToken =
+        unitType === 'department'
+          ? ''
+          : sanitizeQrToken(payload.qrToken) || generateQrToken(code || 'CH');
+      const qrRotatedAt = unitType === 'department' ? '' : new Date().toISOString();
+      const requireQrCheckIn =
+        unitType === 'department' ? false : payload.requireQrCheckIn !== false;
       try {
         await setDoc(doc(db, 'stores', storeId), {
           id: storeId,
@@ -10175,6 +10230,13 @@ export function useRealtimeSync() {
           radiusMeters,
           checkInNotice,
           shiftTemplates,
+          ...(unitType !== 'department'
+            ? {
+                qrToken,
+                qrRotatedAt,
+                requireQrCheckIn,
+              }
+            : {}),
           notes,
           isActive: payload.isActive !== false,
           createdBy: currentUser.id,
@@ -10267,6 +10329,21 @@ export function useRealtimeSync() {
         throw new Error('Tên Đơn vị này đã tồn tại.');
       }
 
+      const nextQrToken =
+        unitType === 'department'
+          ? ''
+          : sanitizeQrToken(payload.qrToken) || existing.qrToken || generateQrToken(code || 'CH');
+      const nextQrRotatedAt =
+        unitType === 'department'
+          ? ''
+          : payload.qrRotatedAt || existing.qrRotatedAt || new Date().toISOString();
+      const nextRequireQrCheckIn =
+        unitType === 'department'
+          ? false
+          : typeof payload.requireQrCheckIn === 'boolean'
+          ? payload.requireQrCheckIn
+          : existing.requireQrCheckIn === true;
+
       try {
         const ops: Array<(batch: WriteBatch) => void> = [
           (batch) =>
@@ -10284,6 +10361,13 @@ export function useRealtimeSync() {
                     radiusMeters,
                     checkInNotice,
                     shiftTemplates,
+                    ...(unitType !== 'department'
+                      ? {
+                          qrToken: nextQrToken,
+                          qrRotatedAt: nextQrRotatedAt,
+                          requireQrCheckIn: nextRequireQrCheckIn,
+                        }
+                      : {}),
                     notes,
                     isActive: payload.isActive !== false,
                     teamUids: activeTeamUids,
@@ -10293,6 +10377,13 @@ export function useRealtimeSync() {
                     radiusMeters,
                     checkInNotice,
                     shiftTemplates,
+                    ...(unitType !== 'department'
+                      ? {
+                          qrToken: nextQrToken,
+                          qrRotatedAt: nextQrRotatedAt,
+                          requireQrCheckIn: nextRequireQrCheckIn,
+                        }
+                      : {}),
                     updatedAt: serverTimestamp(),
                   }
             ),
@@ -11115,6 +11206,9 @@ export function useRealtimeSync() {
       const kioskId = `ksk_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
       const managerUids = resolveKioskScopedManagerUids(kioskId, storeId);
       const viewerUids = resolveKioskScopedViewerUids(kioskId, storeId);
+      const qrToken = sanitizeQrToken(payload.qrToken) || generateQrToken(code || 'QR');
+      const qrRotatedAt = new Date().toISOString();
+      const requireQrCheckIn = payload.requireQrCheckIn !== false;
 
       try {
         await setDoc(doc(db, 'takeawayKiosks', kioskId), {
@@ -11129,6 +11223,9 @@ export function useRealtimeSync() {
           radiusMeters,
           checkInNotice,
           shiftTemplates,
+          qrToken,
+          qrRotatedAt,
+          requireQrCheckIn,
           isActive: payload.isActive !== false,
           createdBy: currentUser.id,
           createdByUid: firebaseUser.uid,
@@ -11227,6 +11324,15 @@ export function useRealtimeSync() {
         throw new Error('Vui lòng nhập đầy đủ thông tin quầy và ít nhất 1 khung giờ ca.');
       }
 
+      const nextQrToken =
+        sanitizeQrToken(payload.qrToken) || existingKiosk?.qrToken || generateQrToken(code || 'QR');
+      const nextQrRotatedAt =
+        payload.qrRotatedAt || existingKiosk?.qrRotatedAt || new Date().toISOString();
+      const nextRequireQrCheckIn =
+        typeof payload.requireQrCheckIn === 'boolean'
+          ? payload.requireQrCheckIn
+          : existingKiosk?.requireQrCheckIn === true;
+
       try {
         await updateDoc(doc(db, 'takeawayKiosks', id), {
           code,
@@ -11238,6 +11344,9 @@ export function useRealtimeSync() {
           radiusMeters,
           checkInNotice,
           shiftTemplates,
+          qrToken: nextQrToken,
+          qrRotatedAt: nextQrRotatedAt,
+          requireQrCheckIn: nextRequireQrCheckIn,
           isActive: payload.isActive !== false,
           ...(canEditStore
             ? {
@@ -12238,6 +12347,191 @@ export function useRealtimeSync() {
     ]
   );
 
+  const rotateLocationQrConfig = useCallback(
+    async (input: {
+      locationId: string;
+      rotateToken?: boolean;
+      requireQrCheckIn?: boolean;
+    }) => {
+      if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      assertValidId(input.locationId, 'ID điểm bán');
+
+      const location = unifiedWorkLocations.find((loc) => loc.id === input.locationId);
+      if (!location) throw new Error('Không tìm thấy điểm bán.');
+
+      const isUnitLoc = isUnitLocationId(location.id);
+      const targetStoreId = isUnitLoc
+        ? extractStoreIdFromUnitLocationId(location.id)
+        : location.storeId || '';
+
+      const canManage =
+        sessionCapabilities.canManageCatalogs ||
+        sessionCapabilities.canManageTakeawayChain ||
+        canActorManageUnitScope({
+          actorRole: sessionCapabilities.role,
+          actorAssignedStoreIds: sessionCapabilities.assignedStoreIds,
+          actorAssignedKioskIds: sessionCapabilities.assignedKioskIds,
+          storeId: targetStoreId,
+          kioskId: location.id,
+          kioskStoreId: targetStoreId,
+        });
+      if (!canManage) {
+        throw new Error('Bạn không có quyền quản lý mã QR của điểm bán này.');
+      }
+
+      const nextToken =
+        input.rotateToken || !location.qrToken
+          ? generateQrToken(location.code || 'HCN')
+          : location.qrToken;
+      const nextRotatedAt =
+        input.rotateToken || !location.qrToken
+          ? new Date().toISOString()
+          : location.qrRotatedAt || new Date().toISOString();
+      const nextRequireQr =
+        typeof input.requireQrCheckIn === 'boolean'
+          ? input.requireQrCheckIn
+          : location.requireQrCheckIn !== false;
+
+      try {
+        if (isUnitLoc && targetStoreId) {
+          await updateDoc(doc(db, 'stores', targetStoreId), {
+            qrToken: nextToken,
+            qrRotatedAt: nextRotatedAt,
+            requireQrCheckIn: nextRequireQr,
+            updatedAt: serverTimestamp(),
+          });
+          void recordAuditLog({
+            module: 'catalog',
+            actionType: 'unit_update',
+            targetType: 'unit',
+            targetId: targetStoreId,
+            storeId: targetStoreId,
+            targetLabel: `${location.code} · ${location.name}`,
+            summary: input.rotateToken
+              ? `Xoay vòng mã QR chấm công mới cho ${location.name}`
+              : `Cập nhật yêu cầu quét QR (${nextRequireQr ? 'Bắt buộc' : 'Tùy chọn'}) cho ${location.name}`,
+          });
+        } else {
+          await updateDoc(doc(db, 'takeawayKiosks', location.id), {
+            qrToken: nextToken,
+            qrRotatedAt: nextRotatedAt,
+            requireQrCheckIn: nextRequireQr,
+            updatedAt: serverTimestamp(),
+          });
+          void recordAuditLog({
+            module: 'takeaway',
+            actionType: 'kiosk_update',
+            targetType: 'kiosk',
+            targetId: location.id,
+            kioskId: location.id,
+            storeId: targetStoreId || undefined,
+            targetLabel: `${location.code} · ${location.name}`,
+            summary: input.rotateToken
+              ? `Xoay vòng mã QR chấm công mới cho ${location.name}`
+              : `Cập nhật yêu cầu quét QR (${nextRequireQr ? 'Bắt buộc' : 'Tùy chọn'}) cho ${location.name}`,
+          });
+        }
+
+        pushToast({
+          title: input.rotateToken ? 'Đã tạo mã QR điểm bán mới' : 'Đã lưu cấu hình mã QR',
+          message: input.rotateToken
+            ? `${location.name}: Mã QR cũ đã bị vô hiệu hóa ngay lập tức.`
+            : `${location.name}: ${nextRequireQr ? 'Bắt buộc quét QR khi chấm công' : 'Không bắt buộc quét QR'}.`,
+          tone: 'success',
+        });
+        return { qrToken: nextToken, qrRotatedAt: nextRotatedAt, requireQrCheckIn: nextRequireQr };
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          OperationType.UPDATE,
+          isUnitLoc ? `stores/${targetStoreId}` : `takeawayKiosks/${location.id}`
+        );
+        throw err;
+      }
+    },
+    [
+      firebaseUser,
+      currentUser,
+      unifiedWorkLocations,
+      sessionCapabilities.canManageCatalogs,
+      sessionCapabilities.canManageTakeawayChain,
+      sessionCapabilities.role,
+      sessionCapabilities.assignedStoreIds,
+      sessionCapabilities.assignedKioskIds,
+      recordAuditLog,
+      pushToast,
+    ]
+  );
+
+  const saveShiftAvailability = useCallback(
+    async (input: ShiftAvailabilityPayloadInput) => {
+      if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      assertValidId(input.kioskId, 'ID điểm làm việc');
+      const weekStartYMD = validateDateYMD(input.weekStartYMD, 'Ngày đầu tuần');
+
+      const location = unifiedWorkLocations.find((loc) => loc.id === input.kioskId);
+      if (!location) throw new Error('Không tìm thấy điểm làm việc.');
+
+      const sanitizedSlots = sanitizeShiftAvailabilitySlots(input.slots);
+      const availId = buildShiftAvailabilityDocId(currentUser.id, location.id, weekStartYMD);
+      const storeId = resolveStoreIdForLocation({
+        kioskId: location.id,
+        storeId: location.storeId,
+        kiosks: takeawayKiosks,
+      });
+      const directMgrUids = computeDirectManagerUidsForTarget(currentUser, undefined, storeId);
+      const scopedMgrUids = resolveKioskScopedManagerUids(location.id, storeId);
+      const managerUids = boundTeamUids([...directMgrUids, ...scopedMgrUids]);
+
+      const existing = shiftAvailabilities.find((a) => a.id === availId);
+      try {
+        if (existing) {
+          await updateDoc(doc(db, 'shiftAvailabilities', availId), {
+            slots: sanitizedSlots,
+            updatedByUserId: currentUser.id,
+            managerUids,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(doc(db, 'shiftAvailabilities', availId), {
+            id: availId,
+            userId: currentUser.id,
+            userUid: firebaseUser.uid,
+            kioskId: location.id,
+            storeId,
+            weekStartYMD,
+            slots: sanitizedSlots,
+            updatedByUserId: currentUser.id,
+            managerUids,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        pushToast({
+          title: 'Đã lưu lịch rảnh tuần',
+          message: `${location.name} · ${sanitizedSlots.length} khung ca đăng ký (tuần từ ${formatDisplayDate(weekStartYMD)}).`,
+          tone: 'success',
+        });
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          existing ? OperationType.UPDATE : OperationType.CREATE,
+          `shiftAvailabilities/${availId}`
+        );
+      }
+    },
+    [
+      firebaseUser,
+      currentUser,
+      unifiedWorkLocations,
+      takeawayKiosks,
+      shiftAvailabilities,
+      computeDirectManagerUidsForTarget,
+      resolveKioskScopedManagerUids,
+      pushToast,
+    ]
+  );
+
   const checkInKioskShift = useCallback(
     async (input: {
       shiftId: string;
@@ -12246,6 +12540,9 @@ export function useRealtimeSync() {
       lat: number | null;
       lng: number | null;
       note?: string;
+      scannedQrRaw?: string;
+      photoDataUrl?: string;
+      manualQrFallback?: boolean;
       checklistEntries?: KioskChecklistSubmitInputEntry[];
     }) => {
       if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
@@ -12312,6 +12609,24 @@ export function useRealtimeSync() {
         userLat,
         userLng,
       });
+      const cleanPhoto = String(input.photoDataUrl || '').trim();
+      if (cleanPhoto && !isValidSelfiePhotoDataUrl(cleanPhoto)) {
+        throw new Error('Ảnh xác thực không hợp lệ hoặc vượt quá dung lượng cho phép.');
+      }
+      const verif = evaluateAttendanceVerification({
+        expectedKioskId: kiosk.id,
+        expectedQrToken: kiosk.qrToken,
+        requireQrCheckIn: kiosk.requireQrCheckIn,
+        scannedQrRaw: input.scannedQrRaw,
+        gpsWarning: gpsEval.gpsWarning,
+        photoDataUrl: cleanPhoto,
+        note: input.note,
+        manualFallback: input.manualQrFallback,
+      });
+      if (!verif.valid) {
+        throw new Error(verif.errorMessage);
+      }
+
       const timing = evaluateCheckInTiming({
         workDate: shift.workDate,
         startTime: shift.startTime,
@@ -12347,6 +12662,9 @@ export function useRealtimeSync() {
             checkInGpsWarning: gpsEval.gpsWarning,
             checkInStatus: timing.status,
             checkInNote: clampString(input.note || '', 300),
+            checkInVerificationMethod: verif.verificationMethod,
+            checkInQrMatched: verif.qrMatched,
+            ...(cleanPhoto ? { checkInPhotoDataUrl: cleanPhoto } : {}),
             noticeAcknowledged: true,
             checkOutAt: null,
             checkOutLat: null,
@@ -12558,6 +12876,9 @@ export function useRealtimeSync() {
       lat: number | null;
       lng: number | null;
       note?: string;
+      scannedQrRaw?: string;
+      photoDataUrl?: string;
+      manualQrFallback?: boolean;
       checklistEntries?: KioskChecklistSubmitInputEntry[];
     }) => {
       if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
@@ -12614,6 +12935,24 @@ export function useRealtimeSync() {
         userLat,
         userLng,
       });
+      const cleanPhoto = String(input.photoDataUrl || '').trim();
+      if (cleanPhoto && !isValidSelfiePhotoDataUrl(cleanPhoto)) {
+        throw new Error('Ảnh xác thực không hợp lệ hoặc vượt quá dung lượng cho phép.');
+      }
+      const verif = evaluateAttendanceVerification({
+        expectedKioskId: kiosk.id,
+        expectedQrToken: kiosk.qrToken,
+        requireQrCheckIn: kiosk.requireQrCheckIn,
+        scannedQrRaw: input.scannedQrRaw,
+        gpsWarning: gpsEval.gpsWarning,
+        photoDataUrl: cleanPhoto,
+        note: input.note,
+        manualFallback: input.manualQrFallback,
+      });
+      if (!verif.valid) {
+        throw new Error(verif.errorMessage);
+      }
+
       const timing = evaluateCheckOutTiming({
         workDate: att.workDate,
         startTime: att.expectedStartTime,
@@ -12636,6 +12975,9 @@ export function useRealtimeSync() {
             checkOutGpsWarning: gpsEval.gpsWarning,
             checkOutStatus: timing.status,
             checkOutNote: clampString(input.note || '', 300),
+            checkOutVerificationMethod: verif.verificationMethod,
+            checkOutQrMatched: verif.qrMatched,
+            ...(cleanPhoto ? { checkOutPhotoDataUrl: cleanPhoto } : {}),
             updatedAt: serverTimestamp(),
           }),
       ];
@@ -13727,7 +14069,8 @@ export function useRealtimeSync() {
         assignmentId = asg.id;
         kioskId = '';
         shiftId = '';
-        storeId = storeId || resolveEffectiveUserStoreIds(currentUser)[0] || '';
+        const candidateStore = storeId || resolveEffectiveUserStoreIds(currentUser)[0] || '';
+        storeId = stores.some((s) => s.id === candidateStore) ? candidateStore : '';
         workDate = asg.workDate;
         openingLabel = opening.locationName || opening.customerName || 'Điểm khai trương';
         shiftName = clampString(`Khai trương · ${sessionLabel(asg.session)}`, 80);
@@ -19459,6 +19802,7 @@ export function useRealtimeSync() {
     staffCodeConfig,
     attendanceAdjustmentRequests,
     overtimeRequests,
+    shiftAvailabilities,
     salaryAdvanceRequests,
     payrollStandardDays,
     staffPayrollRates,
@@ -19534,6 +19878,8 @@ export function useRealtimeSync() {
     createKiosk,
     updateKiosk,
     toggleKioskActive,
+    rotateLocationQrConfig,
+    saveShiftAvailability,
     createKioskShifts,
     cloneWeeklyKioskShifts,
     deleteKioskShift,
@@ -19590,3 +19936,6 @@ export function useRealtimeSync() {
     ensureHistoryForDate,
   };
 }
+
+export type RealtimeSyncReturn = ReturnType<typeof useRealtimeSync>;
+

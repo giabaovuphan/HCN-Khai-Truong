@@ -375,6 +375,9 @@ export interface TakeawayStore {
   radiusMeters?: number;
   checkInNotice?: string;
   shiftTemplates?: TakeawayShiftTemplate[];
+  qrToken?: string;
+  qrRotatedAt?: string;
+  requireQrCheckIn?: boolean;
   notes: string;
   isActive: boolean;
   createdBy: string;
@@ -393,6 +396,9 @@ export interface TakeawayStorePayloadInput {
   radiusMeters?: number;
   checkInNotice?: string;
   shiftTemplates?: TakeawayShiftTemplate[];
+  qrToken?: string;
+  qrRotatedAt?: string;
+  requireQrCheckIn?: boolean;
   notes: string;
   isActive: boolean;
 }
@@ -468,6 +474,7 @@ export interface TakeawayShiftTemplate {
   endTime: string; // HH:mm
   earlyCheckInMinutes: number;
   lateGraceMinutes: number;
+  minStaff?: number; // minimum headcount per shift (default 1)
 }
 
 export type WorkLocationKind = 'kiosk' | 'store' | 'shop';
@@ -485,6 +492,9 @@ export interface TakeawayKiosk {
   radiusMeters: number;
   checkInNotice: string;
   shiftTemplates: TakeawayShiftTemplate[];
+  qrToken?: string;
+  qrRotatedAt?: string;
+  requireQrCheckIn?: boolean;
   isActive: boolean;
   createdBy: string;
   createdAt: string;
@@ -502,6 +512,9 @@ export interface TakeawayKioskPayloadInput {
   radiusMeters: number;
   checkInNotice: string;
   shiftTemplates: TakeawayShiftTemplate[];
+  qrToken?: string;
+  qrRotatedAt?: string;
+  requireQrCheckIn?: boolean;
   isActive: boolean;
 }
 
@@ -581,6 +594,12 @@ export type AttendanceCheckStatus =
   | 'completed'
   | 'early_checkout';
 
+export type AttendanceVerificationMethod =
+  | 'qr_gps'
+  | 'qr_selfie'
+  | 'gps_selfie'
+  | 'manual_fallback';
+
 export interface KioskAttendance {
   id: string;
   shiftId: string;
@@ -598,6 +617,9 @@ export interface KioskAttendance {
   checkInGpsWarning: boolean;
   checkInStatus: 'early' | 'on_time' | 'late' | null;
   checkInNote: string;
+  checkInVerificationMethod?: AttendanceVerificationMethod | null;
+  checkInQrMatched?: boolean;
+  checkInPhotoDataUrl?: string;
   noticeAcknowledged: boolean;
   checkOutAt: string | null; // ISO timestamp
   checkOutLat: number | null;
@@ -606,6 +628,9 @@ export interface KioskAttendance {
   checkOutGpsWarning: boolean;
   checkOutStatus: 'completed' | 'early_checkout' | null;
   checkOutNote: string;
+  checkOutVerificationMethod?: AttendanceVerificationMethod | null;
+  checkOutQrMatched?: boolean;
+  checkOutPhotoDataUrl?: string;
   sourceType?: 'kiosk_qr_gps' | 'supplemental_request' | 'manual_manager';
   adjustmentRequestId?: string;
   editedByUserId?: string;
@@ -1445,5 +1470,58 @@ export interface CreateChatBroadcastInput {
   body: string;
   imageDataUrl?: string;
   isPinned?: boolean;
+}
+
+export type ShiftAvailabilityStatus = 'available' | 'preferred';
+
+export interface ShiftAvailabilitySlot {
+  workDate: string; // YYYY-MM-DD
+  shiftTemplateId: string;
+  shiftName: string;
+  status: ShiftAvailabilityStatus;
+  note?: string;
+}
+
+export interface ShiftAvailabilityDoc {
+  id: string; // `${userId}__${kioskId}__${weekStartYMD}`
+  userId: string;
+  userUid: string;
+  kioskId: string; // unit_<storeId> or takeawayKiosk id
+  storeId: string;
+  weekStartYMD: string; // Monday YYYY-MM-DD
+  slots: ShiftAvailabilitySlot[];
+  updatedByUserId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ShiftAvailabilityPayloadInput {
+  kioskId: string;
+  weekStartYMD: string;
+  slots: ShiftAvailabilitySlot[];
+}
+
+export interface DemoAccountSummary {
+  id: string;
+  username: string;
+  displayName: string;
+  note: string;
+  isActive: boolean;
+  expiresAt: string; // YYYY-MM-DD or ''
+  loginCount: number;
+  lastUsedAt: string;
+  createdByUid: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DemoSessionInfo {
+  token: string;
+  accountId: string;
+  username: string;
+  displayName: string;
+  expiresAt: string;
+  issuedAt: number;
+  tokenExpiresAt: number;
 }
 

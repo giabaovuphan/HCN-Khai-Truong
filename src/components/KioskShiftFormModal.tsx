@@ -7,6 +7,7 @@ import {
   Loader2,
   Lock,
   Search,
+  Sparkles,
   Store,
   Users,
   X,
@@ -17,6 +18,7 @@ import type {
   KioskShiftPayloadInput,
   OpeningEvent,
   PayrollPeriod,
+  ShiftAvailabilityDoc,
   ShiftCatalogItem,
   StaffDayOff,
   TakeawayKiosk,
@@ -34,6 +36,7 @@ import {
   compareUsersByRoleAndVietnameseName,
   sortTakeawayKiosksList,
 } from '../lib/firestoreSyncMappers';
+import { rankStaffByShiftAvailability } from '../utils/availabilityScheduleUtils';
 
 interface KioskShiftFormModalProps {
   isOpen: boolean;
@@ -45,7 +48,10 @@ interface KioskShiftFormModalProps {
   assignments: Assignment[];
   dayOffs: StaffDayOff[];
   payrollPeriods?: PayrollPeriod[];
+  shiftAvailabilities?: ShiftAvailabilityDoc[];
   defaultKioskId?: string | null;
+  defaultWorkDate?: string | null;
+  defaultShiftTemplateId?: string | null;
   onClose: () => void;
   onSubmit: (payload: KioskShiftPayloadInput) => Promise<void>;
 }
@@ -60,7 +66,10 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
   assignments,
   dayOffs,
   payrollPeriods = [],
+  shiftAvailabilities = [],
   defaultKioskId,
+  defaultWorkDate,
+  defaultShiftTemplateId,
   onClose,
   onSubmit,
 }) => {
@@ -81,6 +90,7 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
   const [shiftTemplateId, setShiftTemplateId] = useState<string>('');
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
   const [staffSearch, setStaffSearch] = useState('');
+  const [onlyAvailableFilter, setOnlyAvailableFilter] = useState(false);
   const [includeOtherStoreStaff, setIncludeOtherStoreStaff] = useState(false);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
@@ -94,15 +104,21 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
       kiosks[0] ||
       null;
     setKioskId(preferredKiosk?.id || '');
-    setShiftTemplateId(preferredKiosk?.shiftTemplates[0]?.id || '');
-    setWorkDates([formatYMD(new Date())]);
+    setShiftTemplateId(
+      (defaultShiftTemplateId &&
+        preferredKiosk?.shiftTemplates.some((t) => t.id === defaultShiftTemplateId)
+        ? defaultShiftTemplateId
+        : defaultShiftTemplateId || preferredKiosk?.shiftTemplates[0]?.id) || ''
+    );
+    setWorkDates(defaultWorkDate ? [defaultWorkDate] : [formatYMD(new Date())]);
     setSelectedUserIds([]);
     setStaffSearch('');
+    setOnlyAvailableFilter(false);
     setIncludeOtherStoreStaff(false);
     setNotes('');
     setError(null);
     setSaving(false);
-  }, [isOpen, defaultKioskId, activeKiosks, kiosks]);
+  }, [isOpen, defaultKioskId, defaultWorkDate, defaultShiftTemplateId, activeKiosks, kiosks]);
 
   const selectedKiosk = useMemo(
     () => kiosks.find((k) => k.id === kioskId) || null,
@@ -178,6 +194,51 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
         u.department.toLowerCase().includes(q)
     );
   }, [scopedUsers, staffSearch]);
+
+  const dayOffUserIdsForDates = useMemo(() => {
+    const dateSet = new Set(workDates);
+    const ids = new Set<string>();
+    for (const d of dayOffs) {
+      if (dateSet.has(d.workDate)) ids.add(d.userId);
+    }
+    return ids;
+  }, [dayOffs, workDates]);
+
+  const rankedCandidates = useMemo(
+    () =>
+      rankStaffByShiftAvailability({
+        candidates: filteredUsers,
+        availabilities: shiftAvailabilities,
+        kioskId: selectedKiosk?.id || '',
+        workDates,
+        shiftTemplateId: selectedTemplate?.id || '',
+        dayOffUserIds: dayOffUserIdsForDates,
+      }),
+    [
+      filteredUsers,
+      shiftAvailabilities,
+      selectedKiosk?.id,
+      workDates,
+      selectedTemplate?.id,
+      dayOffUserIdsForDates,
+    ]
+  );
+
+  const availableCandidatesCount = useMemo(
+    () =>
+      rankedCandidates.filter((c) => c.tier === 'preferred' || c.tier === 'available').length,
+    [rankedCandidates]
+  );
+
+  const visibleCandidates = useMemo(() => {
+    if (!onlyAvailableFilter) return rankedCandidates;
+    return rankedCandidates.filter(
+      (c) =>
+        c.tier === 'preferred' ||
+        c.tier === 'available' ||
+        selectedUserIds.includes(c.user.id)
+    );
+  }, [rankedCandidates, onlyAvailableFilter, selectedUserIds]);
 
   const conflicts = useMemo(() => {
     if (!selectedKiosk || !selectedTemplate || selectedUserIds.length === 0 || workDates.length === 0) {
@@ -404,13 +465,19 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
                           </div>
                           {active && <Check className="w-4 h-4 text-orange-600 shrink-0" />}
                         </div>
-                        <div className="mt-1 flex items-center gap-1.5 text-xs font-mono tabular-nums text-zinc-600 dark:text-zinc-400">
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs font-mono tabular-nums text-zinc-600 dark:text-zinc-400">
                           <Clock className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                           <span>
                             {tpl.startTime} – {tpl.endTime}
                           </span>
                           <span>·</span>
                           <span>Trễ {tpl.lateGraceMinutes}p</span>
+                          {'minStaff' in tpl && typeof tpl.minStaff === 'number' && tpl.minStaff > 0 && (
+                            <>
+                              <span>·</span>
+                              <span>Định biên ≥ {tpl.minStaff}</span>
+                            </>
+                          )}
                         </div>
                       </button>
                     );
@@ -457,28 +524,58 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
               </div>
             )}
 
-            <ClearableInput
-              type="text"
-              value={staffSearch}
-              onChange={(e) => setStaffSearch(e.target.value)}
-              onClear={() => setStaffSearch('')}
-              clearButtonLabel="Xóa tìm nhân viên"
-              leftIcon={<Search className="w-3.5 h-3.5 text-zinc-400" />}
-              placeholder="Tìm tên nhân viên hoặc bộ phận..."
-              className="w-full h-9 pl-8 pr-3 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
-            />
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+              <div className="flex-1 min-w-0">
+                <ClearableInput
+                  type="text"
+                  value={staffSearch}
+                  onChange={(e) => setStaffSearch(e.target.value)}
+                  onClear={() => setStaffSearch('')}
+                  clearButtonLabel="Xóa tìm nhân viên"
+                  leftIcon={<Search className="w-3.5 h-3.5 text-zinc-400" />}
+                  placeholder="Tìm tên nhân viên hoặc bộ phận..."
+                  className="w-full h-9 pl-8 pr-3 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                />
+              </div>
+              {shiftAvailabilities.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setOnlyAvailableFilter((v) => !v)}
+                  className={`h-9 px-3 rounded-lg border text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                    onlyAvailableFilter
+                      ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                      : 'border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-900'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span className="tabular-nums">Chỉ NV rảnh ({availableCandidatesCount})</span>
+                </button>
+              )}
+            </div>
 
-            <div className="max-h-48 overflow-y-auto border border-zinc-200 dark:border-zinc-800 rounded-xl divide-y divide-zinc-100 dark:divide-zinc-800 bg-white dark:bg-zinc-950">
-              {filteredUsers.length === 0 ? (
+            <div className="max-h-56 overflow-y-auto border border-zinc-200 dark:border-zinc-800 rounded-xl divide-y divide-zinc-100 dark:divide-zinc-800 bg-white dark:bg-zinc-950">
+              {visibleCandidates.length === 0 ? (
                 <div className="p-4 text-center text-xs text-zinc-500 dark:text-zinc-400 space-y-2">
                   <div>
                     {activeUsers.length === 0
                       ? 'Không có nhân viên nào thuộc quyền quản lý trực tiếp của bạn.'
+                      : onlyAvailableFilter
+                      ? 'Chưa có nhân viên nào đăng ký rảnh cho khung ca và ngày này.'
                       : scopedUsers.length === 0 && selectedKiosk?.storeId && !includeOtherStoreStaff
                       ? 'Chưa có nhân sự nào được gắn vào Cửa hàng của quầy này.'
                       : 'Không tìm thấy nhân sự phù hợp.'}
                   </div>
-                  {scopedUsers.length === 0 &&
+                  {onlyAvailableFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setOnlyAvailableFilter(false)}
+                      className="text-orange-600 dark:text-orange-400 font-semibold hover:underline cursor-pointer"
+                    >
+                      Hiện toàn bộ nhân sự ({rankedCandidates.length})
+                    </button>
+                  )}
+                  {!onlyAvailableFilter &&
+                    scopedUsers.length === 0 &&
                     selectedKiosk?.storeId &&
                     !includeOtherStoreStaff &&
                     activeUsers.length > 0 && (
@@ -492,23 +589,28 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
                     )}
                 </div>
               ) : (
-                filteredUsers.map((u) => {
+                visibleCandidates.map((cand) => {
+                  const u = cand.user;
                   const checked = selectedUserIds.includes(u.id);
+                  const matchRatio =
+                    cand.totalDatesCount > 1 && cand.matchedDatesCount > 0
+                      ? ` (${cand.matchedDatesCount}/${cand.totalDatesCount} ngày)`
+                      : '';
                   return (
                     <label
                       key={u.id}
-                      className={`px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                      className={`px-3 py-2.5 flex items-start justify-between gap-2 cursor-pointer transition-colors ${
                         checked
                           ? 'bg-orange-50/70 dark:bg-orange-950/25'
                           : 'hover:bg-zinc-50 dark:hover:bg-zinc-900'
                       }`}
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="flex items-start gap-2.5 min-w-0">
                         <input
                           type="checkbox"
                           checked={checked}
                           onChange={() => toggleUser(u.id)}
-                          className="w-4 h-4 accent-orange-600 rounded cursor-pointer shrink-0"
+                          className="w-4 h-4 mt-0.5 accent-orange-600 rounded cursor-pointer shrink-0"
                         />
                         <div className="min-w-0">
                           <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
@@ -517,7 +619,34 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
                           <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
                             {u.department || 'Nhân sự'} · {u.username}
                           </div>
+                          {cand.notes.length > 0 && (
+                            <div className="mt-0.5 text-[11px] italic text-zinc-600 dark:text-zinc-400 line-clamp-1">
+                              &ldquo;{cand.notes.join(' · ')}&rdquo;
+                            </div>
+                          )}
                         </div>
+                      </div>
+                      <div className="shrink-0 text-right pt-0.5">
+                        {cand.tier === 'preferred' && (
+                          <span className="text-[11px] font-semibold text-[#c2410c] dark:text-orange-400 tabular-nums">
+                            Ưu tiên{matchRatio}
+                          </span>
+                        )}
+                        {cand.tier === 'available' && (
+                          <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                            Rảnh{matchRatio}
+                          </span>
+                        )}
+                        {cand.tier === 'day_off' && (
+                          <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+                            Đang báo nghỉ
+                          </span>
+                        )}
+                        {cand.tier === 'none' && shiftAvailabilities.length > 0 && (
+                          <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                            Chưa ĐK
+                          </span>
+                        )}
                       </div>
                     </label>
                   );

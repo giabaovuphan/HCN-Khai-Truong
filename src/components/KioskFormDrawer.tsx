@@ -53,9 +53,10 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
   const [lng, setLng] = useState<number | null>(null);
   const [mapsUrl, setMapsUrl] = useState('');
   const [radiusMeters, setRadiusMeters] = useState<number>(150);
+  const [requireQrCheckIn, setRequireQrCheckIn] = useState<boolean>(true);
   const [checkInNotice, setCheckInNotice] = useState('');
   const [shiftTemplates, setShiftTemplates] = useState<TakeawayShiftTemplate[]>(
-    () => DEFAULT_TAKEAWAY_SHIFT_TEMPLATES.map((t) => ({ ...t }))
+    () => DEFAULT_TAKEAWAY_SHIFT_TEMPLATES.map((t) => ({ ...t, minStaff: t.minStaff ?? 1 }))
   );
   const [isActive, setIsActive] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -75,11 +76,12 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
       setLng(editingKiosk.lng);
       setMapsUrl(editingKiosk.mapsUrl || '');
       setRadiusMeters(editingKiosk.radiusMeters || 150);
+      setRequireQrCheckIn(editingKiosk.requireQrCheckIn !== false);
       setCheckInNotice(editingKiosk.checkInNotice || '');
       setShiftTemplates(
         editingKiosk.shiftTemplates.length > 0
-          ? editingKiosk.shiftTemplates.map((t) => ({ ...t }))
-          : DEFAULT_TAKEAWAY_SHIFT_TEMPLATES.map((t) => ({ ...t }))
+          ? editingKiosk.shiftTemplates.map((t) => ({ ...t, minStaff: t.minStaff ?? 1 }))
+          : DEFAULT_TAKEAWAY_SHIFT_TEMPLATES.map((t) => ({ ...t, minStaff: t.minStaff ?? 1 }))
       );
       setIsActive(editingKiosk.isActive !== false);
     } else {
@@ -91,8 +93,9 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
       setLng(null);
       setMapsUrl('');
       setRadiusMeters(150);
+      setRequireQrCheckIn(true);
       setCheckInNotice('');
-      setShiftTemplates(DEFAULT_TAKEAWAY_SHIFT_TEMPLATES.map((t) => ({ ...t })));
+      setShiftTemplates(DEFAULT_TAKEAWAY_SHIFT_TEMPLATES.map((t) => ({ ...t, minStaff: t.minStaff ?? 1 })));
       setIsActive(true);
     }
     setError(null);
@@ -121,6 +124,7 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
         endTime: '12:00',
         earlyCheckInMinutes: 30,
         lateGraceMinutes: 10,
+        minStaff: 1,
       },
     ]);
   }
@@ -140,6 +144,7 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
         endTime: chosen.endTime,
         earlyCheckInMinutes: chosen.earlyCheckInMinutes,
         lateGraceMinutes: chosen.lateGraceMinutes,
+        minStaff: 1,
       },
     ]);
   }
@@ -192,6 +197,7 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
           lng,
           mapsUrl: mapsUrl.trim(),
           radiusMeters: Math.max(10, Math.min(5000, Math.round(Number(radiusMeters) || 150))),
+          requireQrCheckIn,
           checkInNotice: checkInNotice.trim(),
           shiftTemplates: shiftTemplates.map((t, i) => ({
             id: t.id || `tpl_${i + 1}`,
@@ -200,6 +206,7 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
             endTime: t.endTime,
             earlyCheckInMinutes: Math.max(0, Math.min(180, Math.round(Number(t.earlyCheckInMinutes) || 0))),
             lateGraceMinutes: Math.max(0, Math.min(180, Math.round(Number(t.lateGraceMinutes) || 0))),
+            minStaff: Math.max(1, Math.min(50, Math.round(Number(t.minStaff) || 1))),
           })),
           isActive,
         },
@@ -371,8 +378,33 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
               />
             </div>
             <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-              Hệ thống kiểm tra khoảng cách GPS thực tế khi nhân viên chấm công và cảnh báo nếu đứng ngoài bán kính này.
+              Hệ thống kiểm tra khoảng cách GPS thực tế khi nhân viên chấm công và yêu cầu chụp ảnh selfie nếu đứng ngoài bán kính này.
             </p>
+            <div className="pt-2 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                  Bắt buộc quét mã QR tại điểm bán khi chấm công
+                </div>
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Khuyến nghị bật để chống chấm công hộ; quản lý có thể in thẻ QR ngay trong mục Phân ca.
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={requireQrCheckIn}
+                onClick={() => setRequireQrCheckIn((v) => !v)}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-150 ${
+                  requireQrCheckIn ? 'bg-orange-600' : 'bg-zinc-300 dark:bg-zinc-700'
+                }`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition duration-150 ${
+                    requireQrCheckIn ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
           </div>
 
           {/* Shift Templates */}
@@ -479,9 +511,9 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
                         inputClassName="w-full h-9 pl-2.5 pr-8 text-xs font-mono tabular-nums bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
                       />
                     </div>
-                    <div className="sm:col-span-6">
+                    <div className="sm:col-span-4">
                       <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1">
-                        Mở Check-in sớm trước (phút)
+                        Mở Check-in sớm (phút)
                       </label>
                       <input
                         type="number"
@@ -496,9 +528,9 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
                         className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
                       />
                     </div>
-                    <div className="sm:col-span-6">
+                    <div className="sm:col-span-4">
                       <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1">
-                        Dung sai đi trễ cho phép (phút)
+                        Dung sai trễ (phút)
                       </label>
                       <input
                         type="number"
@@ -508,6 +540,23 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
                         onChange={(e) =>
                           handleUpdateTemplate(idx, {
                             lateGraceMinutes: Math.max(0, Number(e.target.value) || 0),
+                          })
+                        }
+                        className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                      />
+                    </div>
+                    <div className="sm:col-span-4">
+                      <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                        Định biên tối thiểu (người)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={50}
+                        value={tpl.minStaff ?? 1}
+                        onChange={(e) =>
+                          handleUpdateTemplate(idx, {
+                            minStaff: Math.max(1, Math.min(50, Math.round(Number(e.target.value) || 1))),
                           })
                         }
                         className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"

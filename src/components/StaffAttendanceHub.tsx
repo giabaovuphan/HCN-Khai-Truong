@@ -56,6 +56,7 @@ import {
   canApproveSalaryAdvanceRole,
   canManageAttendanceRecordsRole,
   canManagerReviewShiftSwap,
+  evaluateAttendanceVerification,
   evaluateChecklistCompletion,
   getOpeningSessionTimes,
   isDateInLockedPayrollPeriod,
@@ -64,6 +65,7 @@ import {
   resolveEffectiveChecklistItems,
   resolveEffectiveUserStoreIds,
 } from '../lib/firestoreValidation';
+import { computeUnderstaffedShifts } from '../utils/availabilityScheduleUtils';
 import {
   addDays,
   computeConflicts,
@@ -88,6 +90,7 @@ import { computeDailyPayrollSummary } from '../utils/payrollUtils';
 import { ClearableInput } from './ClearableFields';
 import { DateInputDMY } from './DateTimeInputs';
 import { KioskChecklistPrompt } from './KioskChecklistPrompt';
+import { AttendanceQrSelfieGate } from './AttendanceQrSelfieGate';
 
 interface StaffAttendanceHubProps {
   currentUser: UserProfile;
@@ -124,6 +127,9 @@ interface StaffAttendanceHubProps {
     lng: number | null;
     note?: string;
     checklistEntries?: KioskChecklistSubmitInputEntry[];
+    scannedQrRaw?: string;
+    photoDataUrl?: string;
+    manualQrFallback?: boolean;
   }) => Promise<void>;
   onCheckOut: (params: {
     attendanceId: string;
@@ -132,6 +138,9 @@ interface StaffAttendanceHubProps {
     lng: number | null;
     note?: string;
     checklistEntries?: KioskChecklistSubmitInputEntry[];
+    scannedQrRaw?: string;
+    photoDataUrl?: string;
+    manualQrFallback?: boolean;
   }) => Promise<void>;
   onCheckInOpeningAssignment?: (params: {
     assignmentId: string;
@@ -179,6 +188,7 @@ interface StaffAttendanceHubProps {
   ) => void;
   onOpenMySalary?: (options?: { focusOfficial?: boolean }) => void;
   onOpenUnifiedSchedule?: () => void;
+  onOpenShiftAvailability?: () => void;
   onOpenChecklistAudit?: () => void;
   checklistAlertCount?: number;
   onRefreshData?: () => Promise<void> | void;
@@ -322,6 +332,7 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
   onOpenPayrollEstimate,
   onOpenMySalary,
   onOpenUnifiedSchedule,
+  onOpenShiftAvailability,
   onOpenChecklistAudit,
   checklistAlertCount = 0,
   onRefreshData,
@@ -375,6 +386,16 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
     () => filterScopedKiosks(kiosks, sessionRole, assignedKioskIds, assignedStoreIds),
     [kiosks, sessionRole, assignedKioskIds, assignedStoreIds]
   );
+
+  const understaffedAlerts7d = useMemo(() => {
+    if (isStaffSelfAttendance || !canAccessTakeaway) return [];
+    return computeUnderstaffedShifts({
+      locations: scopedKiosks,
+      shifts,
+      startDateYMD: todayYMD,
+      daysCount: 7,
+    });
+  }, [isStaffSelfAttendance, canAccessTakeaway, scopedKiosks, shifts, todayYMD]);
 
   const scopedStores = useMemo(() => {
     if (isStaffSelfAttendance) return [];
@@ -1373,6 +1394,9 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
   const [noticeAck, setNoticeAck] = useState(false);
   const [noteInput, setNoteInput] = useState('');
   const [checklistEntries, setChecklistEntries] = useState<KioskChecklistSubmitInputEntry[]>([]);
+  const [scannedQrRaw, setScannedQrRaw] = useState('');
+  const [manualQrFallback, setManualQrFallback] = useState(false);
+  const [photoDataUrl, setPhotoDataUrl] = useState('');
   const [gpsCoords, setGpsCoords] = useState<{ lat: number | null; lng: number | null }>({
     lat: null,
     lng: null,
@@ -1420,6 +1444,9 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
       setNoticeAck(false);
       setNoteInput('');
       setChecklistEntries([]);
+      setScannedQrRaw('');
+      setManualQrFallback(false);
+      setPhotoDataUrl('');
       setSubmitError(null);
       setGpsCoords({ lat: null, lng: null });
       captureDeviceGps();
@@ -1435,6 +1462,9 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
       setNoticeAck(true);
       setNoteInput('');
       setChecklistEntries([]);
+      setScannedQrRaw('');
+      setManualQrFallback(false);
+      setPhotoDataUrl('');
       setSubmitError(null);
       setGpsCoords({ lat: null, lng: null });
       captureDeviceGps();
@@ -1564,6 +1594,22 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
     return evaluateChecklistCompletion(items, checklistEntries);
   }, [modal, kioskChecklistTemplates, checklistEntries]);
 
+  const modalVerificationEvaluation = useMemo(() => {
+    if (!modal || (modal.kind !== 'checkin' && modal.kind !== 'checkout')) {
+      return null;
+    }
+    return evaluateAttendanceVerification({
+      expectedKioskId: modal.kiosk?.id || modal.shift.kioskId,
+      expectedQrToken: modal.kiosk?.qrToken,
+      requireQrCheckIn: modal.kiosk?.requireQrCheckIn,
+      scannedQrRaw,
+      gpsWarning: Boolean(gpsEvaluation?.gpsWarning),
+      photoDataUrl,
+      note: noteInput,
+      manualFallback: manualQrFallback,
+    });
+  }, [modal, scannedQrRaw, gpsEvaluation?.gpsWarning, photoDataUrl, noteInput, manualQrFallback]);
+
   const isShiftDateLocked = useCallback(
     (workDate: string, kioskId?: string, storeId?: string) =>
       isDateInLockedPayrollPeriod({
@@ -1624,6 +1670,17 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
       );
       return;
     }
+    if (
+      (modal.kind === 'checkin' || modal.kind === 'checkout') &&
+      modalVerificationEvaluation &&
+      !modalVerificationEvaluation.valid
+    ) {
+      setSubmitError(
+        modalVerificationEvaluation.errorMessage ||
+          'Vui lòng hoàn tất bước xác thực mã QR / ảnh selfie trước khi chấm công.'
+      );
+      return;
+    }
     setSubmitting(true);
     try {
       if (modal.kind === 'checkin') {
@@ -1635,6 +1692,9 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
           lng: gpsCoords.lng,
           note: noteInput.trim(),
           checklistEntries,
+          scannedQrRaw: scannedQrRaw || undefined,
+          photoDataUrl: photoDataUrl || undefined,
+          manualQrFallback,
         });
       } else if (modal.kind === 'checkout') {
         await onCheckOut({
@@ -1644,6 +1704,9 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
           lng: gpsCoords.lng,
           note: noteInput.trim(),
           checklistEntries,
+          scannedQrRaw: scannedQrRaw || undefined,
+          photoDataUrl: photoDataUrl || undefined,
+          manualQrFallback,
         });
       } else if (modal.kind === 'opening_checkin') {
         if (!onCheckInOpeningAssignment) {
@@ -2419,6 +2482,11 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
                           {managerDailyStats.scheduledCount}
                         </strong>{' '}
                         ca trực quầy trong kỳ chọn.
+                        {understaffedAlerts7d.length > 0 && (
+                          <span className="block mt-1 font-semibold text-amber-700 dark:text-amber-400">
+                            Cảnh báo thiếu người: {understaffedAlerts7d.length} ca trong 7 ngày tới
+                          </span>
+                        )}
                       </p>
                     </div>
                     <div className="w-10 h-10 rounded-xl bg-orange-100/80 dark:bg-orange-500/15 text-[#c2410c] dark:text-orange-400 flex items-center justify-center shrink-0">
@@ -2439,9 +2507,18 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
                       <button
                         type="button"
                         onClick={onOpenTakeawayKiosks}
+                        className="text-[#c2410c] dark:text-orange-400 hover:underline cursor-pointer tabular-nums"
+                      >
+                        Phân ca{understaffedAlerts7d.length > 0 ? ` (Thiếu ${understaffedAlerts7d.length})` : ''}
+                      </button>
+                    )}
+                    {canAccessTakeaway && onOpenShiftAvailability && (
+                      <button
+                        type="button"
+                        onClick={onOpenShiftAvailability}
                         className="text-[#c2410c] dark:text-orange-400 hover:underline cursor-pointer"
                       >
-                        Quầy & Xếp ca
+                        Lịch rảnh NV
                       </button>
                     )}
                     {canAccessTakeaway && onOpenChecklistAudit && (
@@ -3050,6 +3127,15 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
                   </p>
                 </div>
                 <div className="flex items-center gap-3 shrink-0">
+                  {canAccessTakeaway && onOpenShiftAvailability && (
+                    <button
+                      type="button"
+                      onClick={onOpenShiftAvailability}
+                      className="text-xs font-semibold text-zinc-700 dark:text-zinc-300 hover:text-[#c2410c] dark:hover:text-orange-400 hover:underline cursor-pointer"
+                    >
+                      Đăng ký lịch rảnh
+                    </button>
+                  )}
                   {onOpenUnifiedSchedule && (
                     <button
                       type="button"
@@ -3587,6 +3673,21 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
                   </div>
 
                   {!isOpeningModal && (
+                    <AttendanceQrSelfieGate
+                      location={modal.kiosk}
+                      staffName={currentUser.internalName}
+                      gpsWarning={Boolean(gpsEvaluation?.gpsWarning)}
+                      distanceMeters={gpsEvaluation?.distanceMeters ?? null}
+                      scannedQrRaw={scannedQrRaw}
+                      onScannedQrChange={setScannedQrRaw}
+                      manualQrFallback={manualQrFallback}
+                      onManualQrFallbackChange={setManualQrFallback}
+                      photoDataUrl={photoDataUrl}
+                      onPhotoDataUrlChange={setPhotoDataUrl}
+                    />
+                  )}
+
+                  {!isOpeningModal && (
                     <KioskChecklistPrompt
                       kioskId={modal.shift.kioskId}
                       phase={modal.kind === 'checkin' ? 'opening' : 'closing'}
@@ -3599,7 +3700,9 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
 
                   <div>
                     <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
-                      Ghi chú (tuỳ chọn)
+                      {!isOpeningModal && (gpsEvaluation?.gpsWarning || manualQrFallback)
+                        ? 'Lý do giải trình (Bắt buộc tối thiểu 5 ký tự)'
+                        : 'Ghi chú (tuỳ chọn)'}
                     </label>
                     <ClearableInput
                       type="text"
@@ -3610,6 +3713,8 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
                       placeholder={
                         isOpeningModal
                           ? 'VD: Đã có mặt tại điểm khai trương...'
+                          : gpsEvaluation?.gpsWarning || manualQrFallback
+                          ? 'VD: GPS bị lệch trong hẻm / Camera lỗi không quét được QR...'
                           : 'VD: Chấm công đầu ca...'
                       }
                       className="w-full h-10 px-3 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
@@ -3629,9 +3734,15 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
                     type="button"
                     disabled={
                       submitting ||
+                      gpsLoading ||
                       modalShiftLock.locked ||
                       (modal.kind === 'checkin' && !noticeAck) ||
-                      Boolean(!isOpeningModal && modalChecklistEvaluation && !modalChecklistEvaluation.valid)
+                      Boolean(!isOpeningModal && modalChecklistEvaluation && !modalChecklistEvaluation.valid) ||
+                      Boolean(
+                        !isOpeningModal &&
+                          modalVerificationEvaluation &&
+                          !modalVerificationEvaluation.valid
+                      )
                     }
                     onClick={() => void handleConfirmModalAttendance()}
                     className="min-h-[44px] px-5 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"

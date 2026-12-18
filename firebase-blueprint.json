@@ -1007,6 +1007,17 @@
         "shiftTemplates": {
           "type": "array"
         },
+        "qrToken": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "qrRotatedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "requireQrCheckIn": {
+          "type": "boolean"
+        },
         "notes": {
           "type": "string",
           "maxLength": 1000
@@ -1101,6 +1112,17 @@
         },
         "shiftTemplates": {
           "type": "array"
+        },
+        "qrToken": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "qrRotatedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "requireQrCheckIn": {
+          "type": "boolean"
         },
         "isActive": {
           "type": "boolean"
@@ -1360,6 +1382,17 @@
           "type": "string",
           "maxLength": 300
         },
+        "checkInVerificationMethod": {
+          "type": "string",
+          "enum": ["qr_gps", "qr_selfie", "gps_selfie", "manual_fallback"]
+        },
+        "checkInQrMatched": {
+          "type": "boolean"
+        },
+        "checkInPhotoDataUrl": {
+          "type": "string",
+          "maxLength": 120000
+        },
         "noticeAcknowledged": {
           "type": "boolean"
         },
@@ -1386,6 +1419,17 @@
         "checkOutNote": {
           "type": "string",
           "maxLength": 300
+        },
+        "checkOutVerificationMethod": {
+          "type": "string",
+          "enum": ["qr_gps", "qr_selfie", "gps_selfie", "manual_fallback"]
+        },
+        "checkOutQrMatched": {
+          "type": "boolean"
+        },
+        "checkOutPhotoDataUrl": {
+          "type": "string",
+          "maxLength": 120000
         },
         "sourceType": {
           "type": "string",
@@ -2393,6 +2437,28 @@
         "approvedMinutes", "multiplier", "reviewedByUserId", "reviewedByUid", "reviewedByName",
         "reviewedAt", "reviewNote", "managerUids", "createdAt", "updatedAt"
       ]
+    },
+    "ShiftAvailability": {
+      "title": "ShiftAvailability",
+      "description": "Weekly per-location shift availability registered by staff for official shift templates.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kioskId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "weekStartYMD": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "slots": { "type": "array" },
+        "updatedByUserId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "managerUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "userId", "userUid", "kioskId", "storeId", "weekStartYMD",
+        "slots", "updatedByUserId", "managerUids", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -2641,6 +2707,12 @@
         "$ref": "#/entities/OvertimeRequest"
       },
       "description": "Overtime requests submitted by staff from early/late attendance minutes and approved by managers with 1.5x, 2x, or 3x multiplier."
+    },
+    "/shiftAvailabilities/{availId}": {
+      "schema": {
+        "$ref": "#/entities/ShiftAvailability"
+      },
+      "description": "Weekly per-location official shift availability submitted by staff (1 doc per staff x location x week) and visible to scoped managers during scheduling."
     }
   }
 }

@@ -1,15 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
+  CalendarClock,
   CalendarPlus,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Copy,
   History,
   ListChecks,
   Loader2,
   Lock,
   Plus,
+  QrCode,
   RefreshCw,
   Search,
   Store,
@@ -27,6 +32,7 @@ import type {
   OpeningEvent,
   PayrollPeriod,
   SessionCapabilities,
+  ShiftAvailabilityDoc,
   ShiftCatalogItem,
   StaffDayOff,
   TakeawayKiosk,
@@ -59,6 +65,11 @@ import { AuditHistoryTimeline } from './AuditHistoryTimeline';
 import { ClearableInput } from './ClearableFields';
 import { DateInputDMY } from './DateTimeInputs';
 import { KioskShiftFormModal } from './KioskShiftFormModal';
+import { LocationQrPosterModal } from './LocationQrPosterModal';
+import {
+  computeUnderstaffedShifts,
+  type UnderstaffedShiftAlert,
+} from '../utils/availabilityScheduleUtils';
 
 const WEEKDAY_SHORT_VI = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
 
@@ -76,6 +87,7 @@ interface TakeawayKiosksViewProps {
   stores?: TakeawayStore[];
   kiosks: TakeawayKiosk[];
   shiftCatalogs?: ShiftCatalogItem[];
+  shiftAvailabilities?: ShiftAvailabilityDoc[];
   shifts: KioskShift[];
   users: UserProfile[];
   openings: OpeningEvent[];
@@ -86,6 +98,12 @@ interface TakeawayKiosksViewProps {
   payrollPeriods?: PayrollPeriod[];
   canViewCatalogs?: boolean;
   onOpenUnitsCatalog?: () => void;
+  onOpenShiftAvailability?: () => void;
+  onRotateLocationQrConfig?: (params: {
+    locationId: string;
+    rotateToken?: boolean;
+    requireQrCheckIn?: boolean;
+  }) => Promise<{ qrToken: string; qrRotatedAt: string; requireQrCheckIn: boolean } | void>;
   onLoadKioskHistory?: (kioskId?: string) => Promise<AuditLogEntry[]>;
   apiFetch?: <T = unknown>(url: string, options?: RequestInit) => Promise<T>;
   onCreateKiosk?: (payload: TakeawayKioskPayloadInput) => Promise<void>;
@@ -108,6 +126,7 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
   stores = [],
   kiosks,
   shiftCatalogs = [],
+  shiftAvailabilities = [],
   shifts,
   users,
   openings,
@@ -117,6 +136,8 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
   payrollPeriods = [],
   canViewCatalogs = false,
   onOpenUnitsCatalog,
+  onOpenShiftAvailability,
+  onRotateLocationQrConfig,
   onLoadKioskHistory,
   onOpenChecklistAudit,
   onCreateShifts,
@@ -128,6 +149,11 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
   const [selectedStoreFilter, setSelectedStoreFilter] = useState<string>('all');
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
   const [shiftModalKioskId, setShiftModalKioskId] = useState<string | null>(null);
+  const [shiftModalWorkDate, setShiftModalWorkDate] = useState<string | null>(null);
+  const [shiftModalTemplateId, setShiftModalTemplateId] = useState<string | null>(null);
+  const [qrModalLocationId, setQrModalLocationId] = useState<string | null>(null);
+  const [alertsExpanded, setAlertsExpanded] = useState<boolean>(true);
+  const [showAllAlerts, setShowAllAlerts] = useState<boolean>(false);
   const [cloneModalOpen, setCloneModalOpen] = useState(false);
   const [cloneScopeMode, setCloneScopeMode] = useState<'all_filtered' | 'single'>('all_filtered');
   const [cloneSingleKioskId, setCloneSingleKioskId] = useState<string>('');
@@ -248,6 +274,72 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
     }
     return map;
   }, [weeklyShifts]);
+
+  const understaffedAlerts = useMemo(
+    () =>
+      computeUnderstaffedShifts({
+        locations: filteredKiosks,
+        shifts,
+        startDateYMD: windowStartYMD,
+        daysCount: 7,
+      }),
+    [filteredKiosks, shifts, windowStartYMD]
+  );
+
+  const understaffedByCell = useMemo(() => {
+    const map = new Map<string, UnderstaffedShiftAlert[]>();
+    for (const alert of understaffedAlerts) {
+      const key = `${alert.kioskId}__${alert.workDate}`;
+      const list = map.get(key);
+      if (list) list.push(alert);
+      else map.set(key, [alert]);
+    }
+    return map;
+  }, [understaffedAlerts]);
+
+  const totalUnderstaffedMissing = useMemo(
+    () => understaffedAlerts.reduce((sum, a) => sum + a.deficitCount, 0),
+    [understaffedAlerts]
+  );
+
+  const qrModalLocation = useMemo(
+    () => (qrModalLocationId ? kiosks.find((k) => k.id === qrModalLocationId) || null : null),
+    [qrModalLocationId, kiosks]
+  );
+
+  const canManageQrModalLocation = useMemo(() => {
+    if (!qrModalLocation) return false;
+    return canUserManageKiosk(
+      sessionCapabilities.role,
+      sessionCapabilities.assignedKioskIds,
+      qrModalLocation.id,
+      sessionCapabilities.assignedStoreIds,
+      qrModalLocation.storeId
+    );
+  }, [
+    qrModalLocation,
+    sessionCapabilities.role,
+    sessionCapabilities.assignedKioskIds,
+    sessionCapabilities.assignedStoreIds,
+  ]);
+
+  function openShiftForm(opts?: {
+    kioskId?: string | null;
+    workDate?: string | null;
+    shiftTemplateId?: string | null;
+  }) {
+    setShiftModalKioskId(
+      opts?.kioskId ||
+        filteredKiosks.find((k) => k.isActive)?.id ||
+        filteredKiosks[0]?.id ||
+        scopedKiosks.find((k) => k.isActive)?.id ||
+        scopedKiosks[0]?.id ||
+        null
+    );
+    setShiftModalWorkDate(opts?.workDate || null);
+    setShiftModalTemplateId(opts?.shiftTemplateId || null);
+    setShiftModalOpen(true);
+  }
 
   const canViewKioskHistory = Boolean(
     sessionCapabilities.canManageTakeawayChain ||
@@ -559,6 +651,17 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
             </button>
           )}
 
+          {onOpenShiftAvailability && (
+            <button
+              type="button"
+              onClick={onOpenShiftAvailability}
+              className="min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap shrink-0"
+            >
+              <CalendarClock className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <span>Lịch rảnh NV</span>
+            </button>
+          )}
+
           {sessionCapabilities.canManageAssignedKiosks && onCloneWeeklyShifts && (
             <button
               type="button"
@@ -573,16 +676,7 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
           {sessionCapabilities.canManageAssignedKiosks && (
             <button
               type="button"
-              onClick={() => {
-                setShiftModalKioskId(
-                  filteredKiosks.find((k) => k.isActive)?.id ||
-                    filteredKiosks[0]?.id ||
-                    scopedKiosks.find((k) => k.isActive)?.id ||
-                    scopedKiosks[0]?.id ||
-                    null
-                );
-                setShiftModalOpen(true);
-              }}
+              onClick={() => openShiftForm()}
               className="min-h-[44px] sm:min-h-[38px] px-4 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap shrink-0"
             >
               <CalendarPlus className="w-4 h-4" />
@@ -591,6 +685,111 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Understaffed Shift Alerts (7-day window) */}
+      {understaffedAlerts.length > 0 && (
+        <section className="bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/60 rounded-2xl overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setAlertsExpanded((v) => !v)}
+            className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-amber-50 dark:hover:bg-amber-950/35 transition-colors"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs sm:text-sm font-semibold text-amber-950 dark:text-amber-200 tabular-nums">
+                  Cảnh báo ca thiếu người ({understaffedAlerts.length} ca · thiếu {totalUnderstaffedMissing} vị trí)
+                </div>
+                <p className="text-[11px] text-amber-800/90 dark:text-amber-300/80 font-mono tabular-nums">
+                  Khung {formatDisplayDate(weekDates[0])} – {formatDisplayDate(weekDates[weekDates.length - 1])} · Bấm &ldquo;Xếp bù ngay&rdquo; để lọc nhân viên đăng ký rảnh
+                </p>
+              </div>
+            </div>
+            <span className="text-amber-700 dark:text-amber-300 shrink-0">
+              {alertsExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </span>
+          </button>
+
+          {alertsExpanded && (
+            <div className="border-t border-amber-200/80 dark:border-amber-800/50 bg-white/80 dark:bg-zinc-900/60 divide-y divide-amber-100 dark:divide-zinc-800">
+              {(showAllAlerts ? understaffedAlerts : understaffedAlerts.slice(0, 8)).map((alert) => {
+                const loc = kiosks.find((item) => item.id === alert.kioskId);
+                const canFillThis =
+                  Boolean(loc) &&
+                  canUserManageKiosk(
+                    sessionCapabilities.role,
+                    sessionCapabilities.assignedKioskIds,
+                    alert.kioskId,
+                    sessionCapabilities.assignedStoreIds,
+                    alert.storeId
+                  );
+                return (
+                  <div
+                    key={alert.id}
+                    className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="font-mono font-bold text-[#c2410c] dark:text-orange-400">
+                          {alert.locationCode}
+                        </span>
+                        <span className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                          {alert.shiftName}
+                        </span>
+                        <span className="font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
+                          {getWeekdayShortVi(alert.workDate)} {formatDisplayDate(alert.workDate)} · {alert.startTime}–{alert.endTime}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-zinc-600 dark:text-zinc-400 mt-0.5 tabular-nums">
+                        {alert.locationName} · Đã xếp{' '}
+                        <strong className="text-zinc-900 dark:text-zinc-100">
+                          {alert.assignedCount}/{alert.minStaff}
+                        </strong>{' '}
+                        ·{' '}
+                        <span className="font-semibold text-amber-700 dark:text-amber-400">
+                          Thiếu {alert.deficitCount} người
+                        </span>
+                      </div>
+                    </div>
+                    {canFillThis && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openShiftForm({
+                            kioskId: alert.kioskId,
+                            workDate: alert.workDate,
+                            shiftTemplateId: alert.shiftTemplateId,
+                          })
+                        }
+                        className="min-h-[34px] px-3 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <CalendarPlus className="w-3.5 h-3.5" />
+                        <span>Xếp bù ngay</span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+
+              {understaffedAlerts.length > 8 && (
+                <div className="px-4 py-2 bg-amber-50/50 dark:bg-amber-950/20 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setShowAllAlerts((v) => !v)}
+                    className="text-xs font-semibold text-amber-800 dark:text-amber-300 hover:underline cursor-pointer"
+                  >
+                    {showAllAlerts
+                      ? 'Thu gọn danh sách cảnh báo'
+                      : `Xem thêm ${understaffedAlerts.length - 8} ca thiếu người khác`}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* 7-Day Shift Allocation Matrix */}
       <section className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
@@ -741,20 +940,33 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
                             Tạm ngưng
                           </div>
                         )}
-                        {canManageThis && k.isActive && (
-                          <div className="mt-2 flex items-center gap-1.5">
+                        {k.isActive && (
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                            {canManageThis && (
+                              <button
+                                type="button"
+                                onClick={() => openShiftForm({ kioskId: k.id })}
+                                className="h-7 px-2 rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 hover:border-orange-500 text-[11px] font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              >
+                                <Plus className="w-3 h-3 text-orange-600" />
+                                <span>Xếp ca</span>
+                              </button>
+                            )}
                             <button
                               type="button"
-                              onClick={() => {
-                                setShiftModalKioskId(k.id);
-                                setShiftModalOpen(true);
-                              }}
-                              className="h-7 px-2 rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 hover:border-orange-500 text-[11px] font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              onClick={() => setQrModalLocationId(k.id)}
+                              title={`Mã QR chấm công ${k.code}`}
+                              aria-label={`Mã QR chấm công ${k.code}`}
+                              className={`h-7 px-2 rounded-md border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                                k.requireQrCheckIn
+                                  ? 'border-orange-300 dark:border-orange-700/70 bg-orange-50/70 dark:bg-orange-950/30 text-[#c2410c] dark:text-orange-300'
+                                  : 'border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 hover:border-orange-500 text-zinc-700 dark:text-zinc-200'
+                              }`}
                             >
-                              <Plus className="w-3 h-3 text-orange-600" />
-                              <span>Xếp ca</span>
+                              <QrCode className="w-3 h-3" />
+                              <span>QR</span>
                             </button>
-                            {canViewKioskHistory && (
+                            {canManageThis && canViewKioskHistory && (
                               <button
                                 type="button"
                                 onClick={() => openKioskHistoryDrawer(k.id)}
@@ -770,6 +982,7 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
                       </td>
                       {weekDates.map((d) => {
                         const cellShifts = shiftsByKioskAndDate.get(`${k.id}__${d}`) || [];
+                        const cellAlerts = understaffedByCell.get(`${k.id}__${d}`) || [];
                         return (
                           <td
                             key={d}
@@ -777,7 +990,7 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
                               d === todayYMD ? 'bg-orange-50/35 dark:bg-orange-950/10' : ''
                             }`}
                           >
-                            {cellShifts.length === 0 ? (
+                            {cellShifts.length === 0 && cellAlerts.length === 0 ? (
                               <div className="h-9 flex items-center justify-center text-[11px] text-zinc-300 dark:text-zinc-700">
                                 —
                               </div>
@@ -849,6 +1062,36 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
                                     </div>
                                   );
                                 })}
+                                {cellAlerts.map((alert) =>
+                                  canManageThis ? (
+                                    <button
+                                      key={alert.id}
+                                      type="button"
+                                      onClick={() =>
+                                        openShiftForm({
+                                          kioskId: alert.kioskId,
+                                          workDate: alert.workDate,
+                                          shiftTemplateId: alert.shiftTemplateId,
+                                        })
+                                      }
+                                      title={`Xếp bù ${alert.shiftName} (${alert.assignedCount}/${alert.minStaff})`}
+                                      className="w-full px-1.5 py-1 rounded-md border border-dashed border-amber-300 dark:border-amber-700/70 bg-amber-50/70 dark:bg-amber-950/25 hover:border-orange-500 text-left cursor-pointer transition-colors"
+                                    >
+                                      <div className="text-[10px] font-semibold text-amber-800 dark:text-amber-300 truncate tabular-nums">
+                                        Thiếu {alert.deficitCount} · {alert.shiftName}
+                                      </div>
+                                    </button>
+                                  ) : (
+                                    <div
+                                      key={alert.id}
+                                      className="px-1.5 py-1 rounded-md border border-dashed border-amber-200 dark:border-amber-800/60 bg-amber-50/40 dark:bg-amber-950/15"
+                                    >
+                                      <div className="text-[10px] font-medium text-amber-800 dark:text-amber-300 truncate tabular-nums">
+                                        Thiếu {alert.deficitCount} · {alert.shiftName}
+                                      </div>
+                                    </div>
+                                  )
+                                )}
                               </div>
                             )}
                           </td>
@@ -873,10 +1116,25 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
         assignments={assignments}
         dayOffs={dayOffs}
         payrollPeriods={payrollPeriods}
+        shiftAvailabilities={shiftAvailabilities}
         defaultKioskId={shiftModalKioskId}
+        defaultWorkDate={shiftModalWorkDate}
+        defaultShiftTemplateId={shiftModalTemplateId}
         onClose={() => setShiftModalOpen(false)}
         onSubmit={onCreateShifts}
       />
+
+      {qrModalLocation && (
+        <LocationQrPosterModal
+          location={qrModalLocation}
+          canManage={Boolean(canManageQrModalLocation && onRotateLocationQrConfig)}
+          onClose={() => setQrModalLocationId(null)}
+          onUpdateQrConfig={async (params) => {
+            if (!onRotateLocationQrConfig) return;
+            return await onRotateLocationQrConfig(params);
+          }}
+        />
+      )}
 
       {cloneModalOpen && onCloneWeeklyShifts && (
         <div

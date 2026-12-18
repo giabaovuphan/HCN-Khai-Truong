@@ -30,17 +30,22 @@ import {
 import type {
   AppNotification,
   ConfirmationStatus,
+  DemoSessionInfo,
   OpeningEvent,
   OpeningPayloadInput,
   RespondAssignmentOptions,
   TopWorkspace,
+  UserRole,
 } from './shared/types';
 import type { ConfigSectionId } from './components/ConfigWorkspaceView';
 import type { CatalogSubTab } from './components/CatalogWorkspaceView';
 import { APP_VERSION_DISPLAY_TAG } from './shared/appVersion';
 import { TASK_GROUP_VISUALS, TASK_VISUALS } from './shared/taskVisuals';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { useRealtimeSync } from './hooks/useRealtimeSync';
+import { useRealtimeSync, type RealtimeSyncReturn } from './hooks/useRealtimeSync';
+import { useDemoSandboxSync, type DemoSandboxSyncReturn } from './hooks/useDemoSandboxSync';
+import { DemoModeProvider } from './demo/DemoModeContext';
+import { DemoSandboxBar } from './components/DemoSandboxBar';
 import { usePushNotifications } from './hooks/usePushNotifications';
 import {
   addDays,
@@ -148,6 +153,11 @@ const TakeawaySalaryAdvanceView = lazy(() =>
 const TakeawayKiosksView = lazy(() =>
   import('./components/TakeawayKiosksView').then((m) => ({ default: m.TakeawayKiosksView }))
 );
+const ShiftAvailabilityView = lazy(() =>
+  import('./components/ShiftAvailabilityView').then((m) => ({
+    default: m.ShiftAvailabilityView,
+  }))
+);
 const TakeawayMapView = lazy(() =>
   import('./components/TakeawayMapView').then((m) => ({ default: m.TakeawayMapView }))
 );
@@ -194,17 +204,167 @@ import {
 
 const PUSH_BANNER_DISMISSED_KEY = 'hcn_push_banner_dismissed_v1';
 const DESKTOP_SIDEBAR_COLLAPSED_KEY = 'hcn_desktop_sidebar_collapsed_v1';
+const DEMO_SESSION_STORAGE_KEY = 'hcn_demo_session_v1';
+
+function readStoredDemoSession(): DemoSessionInfo | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(DEMO_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<DemoSessionInfo>;
+    if (!parsed || !parsed.token || !parsed.username) return null;
+    if (
+      typeof parsed.tokenExpiresAt === 'number' &&
+      parsed.tokenExpiresAt > 0 &&
+      Date.now() > parsed.tokenExpiresAt
+    ) {
+      window.localStorage.removeItem(DEMO_SESSION_STORAGE_KEY);
+      return null;
+    }
+    return parsed as DemoSessionInfo;
+  } catch {
+    return null;
+  }
+}
 
 type AppTab = 'schedule' | 'map' | 'notifications';
 type TakeawayTab =
   | 'tk_attendance'
   | 'tk_salary'
   | 'tk_kiosks'
+  | 'tk_availability'
   | 'tk_map'
   | 'tk_feedback'
   | 'notifications';
 
 export default function App() {
+  const [demoSession, setDemoSession] = useState<DemoSessionInfo | null>(() =>
+    readStoredDemoSession()
+  );
+
+  const handleExitDemo = useCallback(() => {
+    try {
+      window.localStorage.removeItem(DEMO_SESSION_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    setDemoSession(null);
+  }, []);
+
+  const handleDemoLogin = useCallback(async (username: string, password: string) => {
+    const res = await fetch('/api/demo/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    const payload = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      session?: DemoSessionInfo;
+    };
+    if (!res.ok || !payload.session) {
+      throw new Error(payload.error || 'Tên đăng nhập hoặc mật khẩu Demo không đúng.');
+    }
+    try {
+      window.localStorage.setItem(DEMO_SESSION_STORAGE_KEY, JSON.stringify(payload.session));
+    } catch {
+      // ignore storage errors
+    }
+    setDemoSession(payload.session);
+  }, []);
+
+  useEffect(() => {
+    if (!demoSession?.token) return;
+    let cancelled = false;
+    void fetch('/api/demo/session', {
+      headers: { Authorization: `Bearer ${demoSession.token}` },
+    })
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.status === 401 || res.status === 403) {
+          handleExitDemo();
+          return;
+        }
+        if (res.ok) {
+          const data = (await res.json().catch(() => ({}))) as {
+            session?: DemoSessionInfo;
+          };
+          if (data.session) {
+            try {
+              window.localStorage.setItem(DEMO_SESSION_STORAGE_KEY, JSON.stringify(data.session));
+            } catch {
+              // ignore
+            }
+          }
+        }
+      })
+      .catch(() => {
+        // Offline tolerance: keep active demo session until tokenExpiresAt
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [demoSession?.token, handleExitDemo]);
+
+  if (demoSession) {
+    return (
+      <DemoAppContainer
+        demoSession={demoSession}
+        onExitDemo={handleExitDemo}
+        onDemoLogin={handleDemoLogin}
+      />
+    );
+  }
+
+  return <RealtimeAppContainer onDemoLogin={handleDemoLogin} />;
+}
+
+function DemoAppContainer(props: {
+  demoSession: DemoSessionInfo;
+  onExitDemo: () => void;
+  onDemoLogin: (username: string, password: string) => Promise<void>;
+}) {
+  const sync: DemoSandboxSyncReturn = useDemoSandboxSync({
+    demoSession: props.demoSession,
+    onExitDemo: props.onExitDemo,
+  });
+
+  return (
+    <DemoModeProvider value={{ isDemoMode: true, demoUsername: props.demoSession.username }}>
+      <AppShell
+        sync={sync}
+        onDemoLogin={props.onDemoLogin}
+        demoControls={{
+          demoSession: sync.demoSession,
+          activeRole: sync.demoActiveRole,
+          onChangeRole: sync.setDemoActiveRole,
+          onResetSandbox: sync.resetDemoSandboxData,
+          onExitDemo: props.onExitDemo,
+        }}
+      />
+    </DemoModeProvider>
+  );
+}
+
+function RealtimeAppContainer(props: {
+  onDemoLogin: (username: string, password: string) => Promise<void>;
+}) {
+  const sync = useRealtimeSync();
+  return <AppShell sync={sync} onDemoLogin={props.onDemoLogin} />;
+}
+
+interface AppShellProps {
+  sync: RealtimeSyncReturn;
+  onDemoLogin: (username: string, password: string) => Promise<void>;
+  demoControls?: {
+    demoSession: DemoSessionInfo;
+    activeRole: UserRole;
+    onChangeRole: (role: UserRole) => void;
+    onResetSandbox: () => void;
+    onExitDemo: () => void;
+  };
+}
+
+function AppShell({ sync, onDemoLogin, demoControls }: AppShellProps) {
   const {
     firebaseUser,
     authGateState,
@@ -246,6 +406,7 @@ export default function App() {
     openingAttendances,
     kioskFeedbacks,
     kioskShiftSwaps,
+    shiftAvailabilities,
     kioskChecklistTemplates,
     kioskChecklistSubmissions,
     staffCodeConfig,
@@ -320,6 +481,8 @@ export default function App() {
     createKiosk,
     updateKiosk,
     toggleKioskActive,
+    rotateLocationQrConfig,
+    saveShiftAvailability,
     createKioskShifts,
     cloneWeeklyKioskShifts,
     deleteKioskShift,
@@ -374,11 +537,12 @@ export default function App() {
     historyCutoffYMD,
     loadFullHistory,
     ensureHistoryForDate,
-  } = useRealtimeSync();
+  } = sync;
 
-  const isRealAdmin = Boolean(
-    realSessionCapabilities.isActive && realSessionCapabilities.role === 'admin'
-  );
+  const isDemoMode = Boolean(demoControls);
+  const isRealAdmin =
+    !isDemoMode &&
+    Boolean(realSessionCapabilities.isActive && realSessionCapabilities.role === 'admin');
 
   const allowedWorkspaces = useMemo(
     () => resolveAllowedWorkspaces(sessionCapabilities.allowedWorkspaces),
@@ -547,9 +711,9 @@ export default function App() {
   }, [quickSearchOpen]);
 
   const pushState = usePushNotifications({
-    uid: firebaseUser?.uid || null,
-    staffId: currentUser?.id || null,
-    teamUids: activeTeamUids,
+    uid: isDemoMode ? null : firebaseUser?.uid || null,
+    staffId: isDemoMode ? null : currentUser?.id || null,
+    teamUids: isDemoMode ? [] : activeTeamUids,
     apiFetch,
   });
 
@@ -1039,7 +1203,7 @@ export default function App() {
         conversations: chatConversations,
         userChatStates,
         currentUserId: currentUser?.id,
-        currentUid: firebaseUser?.uid,
+        currentUid: firebaseUser?.uid || currentUser?.linkedUid,
       }),
     [
       snapshot.notifications,
@@ -1047,6 +1211,7 @@ export default function App() {
       chatConversations,
       userChatStates,
       currentUser?.id,
+      currentUser?.linkedUid,
       firebaseUser?.uid,
     ]
   );
@@ -1411,6 +1576,7 @@ export default function App() {
           firebaseUser={firebaseUser}
           joinRequestStatus={joinRequestStatus}
           onGoogleLogin={loginWithGoogle}
+          onDemoLogin={onDemoLogin}
           onSubmitJoinRequest={submitJoinRequest}
           onLogout={logout}
         />
@@ -1673,6 +1839,23 @@ export default function App() {
                   setHubMode('workspace');
                   setActiveWorkspace('takeaway');
                   setTakeawayTab('tk_kiosks');
+                },
+              },
+              {
+                id: 'sb_tk_availability',
+                label: 'Lịch rảnh theo ca',
+                Icon: TASK_VISUALS.tk_availability.icon,
+                iconToneClass: TASK_VISUALS.tk_availability.sidebarIconToneClass,
+                toneClass: TASK_VISUALS.tk_availability.toneClass,
+                dataTour: 'nav-tk_availability',
+                active:
+                  hubMode === 'workspace' &&
+                  activeWorkspace === 'takeaway' &&
+                  takeawayTab === 'tk_availability',
+                onSelect: () => {
+                  setHubMode('workspace');
+                  setActiveWorkspace('takeaway');
+                  setTakeawayTab('tk_availability');
                 },
               },
               {
@@ -2053,7 +2236,19 @@ export default function App() {
       : undefined;
 
   return (
-    <div className="min-h-[100dvh] bg-[#f6f4ef] dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 flex">
+    <div className="min-h-[100dvh] bg-[#f6f4ef] dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 flex flex-col">
+      {demoControls && (
+        <div className="lg:sticky lg:top-0 z-40">
+          <DemoSandboxBar
+            demoSession={demoControls.demoSession}
+            activeRole={demoControls.activeRole}
+            onChangeRole={demoControls.onChangeRole}
+            onResetSandbox={demoControls.onResetSandbox}
+            onExitDemo={demoControls.onExitDemo}
+          />
+        </div>
+      )}
+      <div className="flex-1 min-h-0 flex">
       {/* Desktop Sidebar — Light Clean iPOS HRM Layout in HCN Warm Neutral + Orange Palette */}
       <aside
         className={`hidden lg:flex shrink-0 bg-[#fdfcfa] dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 border-r border-[#e6dfd3] dark:border-zinc-800 flex-col justify-between sticky top-0 h-[100dvh] transition-[width] duration-200 ${
@@ -2767,7 +2962,8 @@ export default function App() {
             scope="section"
             onNavigateHome={() => setHubMode('home')}
           >
-          {!pushBannerDismissed &&
+          {!isDemoMode &&
+            !pushBannerDismissed &&
             !pushState.isSubscribed &&
             (pushState.isSupported || pushState.isIOSNeedsInstall) && (
               <div className="bg-zinc-950 dark:bg-zinc-900 text-white dark:text-zinc-100 border border-zinc-800 dark:border-zinc-700/80 rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
@@ -2872,6 +3068,11 @@ export default function App() {
                   setActiveWorkspace('takeaway');
                   setTakeawayTab('tk_kiosks');
                 }}
+                onOpenShiftAvailability={() => {
+                  setHubMode('workspace');
+                  setActiveWorkspace('takeaway');
+                  setTakeawayTab('tk_availability');
+                }}
                 onOpenTakeawayFeedback={(mode) => openTakeawayFeedbackWithMode(mode)}
                 onOpenOpeningSchedule={() => {
                   setHubMode('workspace');
@@ -2964,6 +3165,11 @@ export default function App() {
                   setHubMode('workspace');
                   setActiveWorkspace('takeaway');
                   setTakeawayTab('tk_kiosks');
+                }}
+                onOpenShiftAvailability={() => {
+                  setHubMode('workspace');
+                  setActiveWorkspace('takeaway');
+                  setTakeawayTab('tk_availability');
                 }}
                 onOpenTakeawayMap={() => {
                   setHubMode('workspace');
@@ -3372,8 +3578,15 @@ export default function App() {
                   kiosks={unifiedWorkLocations}
                   shifts={kioskShifts}
                   shiftCatalogs={shiftCatalogs}
+                  shiftAvailabilities={shiftAvailabilities}
                   canViewCatalogs={canViewCatalogs}
                   onOpenUnitsCatalog={() => openCatalogTab('units')}
+                  onOpenShiftAvailability={() => {
+                    setHubMode('workspace');
+                    setActiveWorkspace('takeaway');
+                    setTakeawayTab('tk_availability');
+                  }}
+                  onRotateLocationQrConfig={rotateLocationQrConfig}
                   kioskChecklistTemplates={kioskChecklistTemplates}
                   payrollPeriods={payrollPeriods}
                   users={snapshot.users}
@@ -3397,6 +3610,29 @@ export default function App() {
                   onUpdateStore={updateStore}
                   onToggleStoreActive={toggleStoreActive}
                   onDeleteStore={deleteStore}
+                />
+              </Suspense>
+            )}
+
+          {hubMode === 'workspace' &&
+            activeWorkspace === 'takeaway' &&
+            canAccessTakeaway &&
+            takeawayTab === 'tk_availability' && (
+              <Suspense fallback={<TakeawayTabSkeleton />}>
+                <ShiftAvailabilityView
+                  currentUser={currentUser}
+                  sessionCapabilities={sessionCapabilities}
+                  locations={unifiedWorkLocations}
+                  shiftAvailabilities={shiftAvailabilities}
+                  shifts={kioskShifts}
+                  dayOffs={snapshot.dayOffs}
+                  users={snapshot.users}
+                  onSaveShiftAvailability={saveShiftAvailability}
+                  onOpenShiftSchedule={() => {
+                    setHubMode('workspace');
+                    setActiveWorkspace('takeaway');
+                    setTakeawayTab('tk_kiosks');
+                  }}
                 />
               </Suspense>
             )}
@@ -3552,6 +3788,8 @@ export default function App() {
                 onBackfillStaffCodes={backfillMissingStaffCodes}
                 requestedSection={configSectionRequest?.section ?? null}
                 requestedSectionToken={configSectionRequest?.token}
+                apiFetch={apiFetch}
+                isDemoMode={isDemoMode}
                 onCreateUser={createUser}
                 onUpdateUser={updateUser}
                 onLinkGoogleAccount={linkGoogleAccountToStaff}
@@ -3579,6 +3817,7 @@ export default function App() {
           </footer>
           </ErrorBoundary>
         </main>
+      </div>
       </div>
 
       {/* Floating Bottom Dock (4 items: Trang chủ · Tác vụ · Thông báo · Cá nhân) */}

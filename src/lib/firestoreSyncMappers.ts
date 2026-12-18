@@ -18,11 +18,14 @@ import {
   sanitizeKioskIds,
   sanitizeOvertimeMultiplier,
   sanitizePayrollShiftRates,
+  sanitizeQrToken,
   sanitizeSafeHttpUrl,
+  sanitizeShiftAvailabilitySlots,
   sanitizeShiftTemplates,
   VALID_ATTENDANCE_ADJUSTMENT_STATUSES,
   VALID_ATTENDANCE_ADJUSTMENT_TARGETS,
   VALID_ATTENDANCE_ADJUSTMENT_TYPES,
+  VALID_ATTENDANCE_VERIFICATION_METHODS,
   VALID_AUDIT_ACTION_TYPES,
   VALID_AUDIT_MODULES,
   VALID_AUDIT_TARGET_TYPES,
@@ -61,8 +64,10 @@ import type {
   AttendanceAdjustmentRequestType,
   AttendanceAdjustmentStatus,
   AttendanceAdjustmentTarget,
+  AttendanceVerificationMethod,
   AuditLogActionType,
   AuditLogEntry,
+  ShiftAvailabilityDoc,
   AuditLogModule,
   AuditLogTargetType,
   ChatBroadcast,
@@ -411,6 +416,13 @@ export function mapStoreDoc(d: FirestoreDocLike): TakeawayStore {
           shiftTemplates: Array.isArray(data.shiftTemplates)
             ? sanitizeShiftTemplates(data.shiftTemplates)
             : [],
+          ...(sanitizeQrToken(data.qrToken) ? { qrToken: sanitizeQrToken(data.qrToken) } : {}),
+          ...(typeof data.qrRotatedAt === 'string' && data.qrRotatedAt
+            ? { qrRotatedAt: data.qrRotatedAt }
+            : {}),
+          ...(typeof data.requireQrCheckIn === 'boolean'
+            ? { requireQrCheckIn: data.requireQrCheckIn }
+            : {}),
         }
       : {}),
     notes: String(data.notes || ''),
@@ -423,6 +435,7 @@ export function mapStoreDoc(d: FirestoreDocLike): TakeawayStore {
 
 export function mapTakeawayKioskDoc(d: FirestoreDocLike): TakeawayKiosk {
   const data = d.data();
+  const qrToken = sanitizeQrToken(data.qrToken);
   return {
     id: d.id,
     storeId: String(data.storeId || ''),
@@ -435,6 +448,13 @@ export function mapTakeawayKioskDoc(d: FirestoreDocLike): TakeawayKiosk {
     radiusMeters: clampRadiusMeters(data.radiusMeters),
     checkInNotice: String(data.checkInNotice || ''),
     shiftTemplates: sanitizeShiftTemplates(data.shiftTemplates),
+    ...(qrToken ? { qrToken } : {}),
+    ...(typeof data.qrRotatedAt === 'string' && data.qrRotatedAt
+      ? { qrRotatedAt: data.qrRotatedAt }
+      : {}),
+    ...(typeof data.requireQrCheckIn === 'boolean'
+      ? { requireQrCheckIn: data.requireQrCheckIn }
+      : {}),
     isActive: data.isActive !== false,
     createdBy: String(data.createdBy || ''),
     createdAt: tsToIso(data.createdAt),
@@ -511,6 +531,17 @@ export function mapKioskAttendanceDoc(d: FirestoreDocLike): KioskAttendance {
         ? checkInStatusRaw
         : null,
     checkInNote: String(data.checkInNote || ''),
+    ...(VALID_ATTENDANCE_VERIFICATION_METHODS.includes(
+      data.checkInVerificationMethod as AttendanceVerificationMethod
+    )
+      ? { checkInVerificationMethod: data.checkInVerificationMethod as AttendanceVerificationMethod }
+      : {}),
+    ...(typeof data.checkInQrMatched === 'boolean'
+      ? { checkInQrMatched: data.checkInQrMatched }
+      : {}),
+    ...(typeof data.checkInPhotoDataUrl === 'string' && data.checkInPhotoDataUrl
+      ? { checkInPhotoDataUrl: data.checkInPhotoDataUrl }
+      : {}),
     noticeAcknowledged: Boolean(data.noticeAcknowledged),
     checkOutAt: nullableTsToIso(data.checkOutAt),
     checkOutLat:
@@ -527,6 +558,17 @@ export function mapKioskAttendanceDoc(d: FirestoreDocLike): KioskAttendance {
         ? checkOutStatusRaw
         : null,
     checkOutNote: String(data.checkOutNote || ''),
+    ...(VALID_ATTENDANCE_VERIFICATION_METHODS.includes(
+      data.checkOutVerificationMethod as AttendanceVerificationMethod
+    )
+      ? { checkOutVerificationMethod: data.checkOutVerificationMethod as AttendanceVerificationMethod }
+      : {}),
+    ...(typeof data.checkOutQrMatched === 'boolean'
+      ? { checkOutQrMatched: data.checkOutQrMatched }
+      : {}),
+    ...(typeof data.checkOutPhotoDataUrl === 'string' && data.checkOutPhotoDataUrl
+      ? { checkOutPhotoDataUrl: data.checkOutPhotoDataUrl }
+      : {}),
     sourceType:
       data.sourceType === 'supplemental_request'
         ? 'supplemental_request'
@@ -1645,3 +1687,31 @@ export function sortLeaveTypesList(list: LeaveTypeItem[]): LeaveTypeItem[] {
       compareNaturalCodeOrName(a.code, b.code, a.name, b.name)
   );
 }
+
+export function mapShiftAvailabilityDoc(d: FirestoreDocLike): ShiftAvailabilityDoc {
+  const data = d.data();
+  const kioskId = String(data.kioskId || '');
+  const storeId = String(data.storeId || extractStoreIdFromUnitLocationId(kioskId) || '');
+  return {
+    id: d.id,
+    userId: String(data.userId || ''),
+    userUid: String(data.userUid || ''),
+    kioskId,
+    storeId,
+    weekStartYMD: String(data.weekStartYMD || ''),
+    slots: sanitizeShiftAvailabilitySlots(data.slots),
+    updatedByUserId: String(data.updatedByUserId || ''),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
+export function sortShiftAvailabilitiesList(list: ShiftAvailabilityDoc[]): ShiftAvailabilityDoc[] {
+  return [...list].sort(
+    (a, b) =>
+      b.weekStartYMD.localeCompare(a.weekStartYMD) ||
+      a.kioskId.localeCompare(b.kioskId) ||
+      a.userId.localeCompare(b.userId)
+  );
+}
+

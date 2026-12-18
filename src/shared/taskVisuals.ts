@@ -9,6 +9,7 @@ import {
   Building2,
   Calculator,
   CalendarCheck2,
+  CalendarClock,
   CalendarDays,
   CalendarMinus,
   CalendarOff,
@@ -45,6 +46,7 @@ export type TaskActionId =
   | 'tk_checkin'
   | 'tk_shift_swap'
   | 'tk_adjust_req'
+  | 'tk_availability'
   | 'tk_kiosks'
   | 'tk_map'
   | 'my_salary'
@@ -159,6 +161,14 @@ export const TASK_VISUALS: Record<TaskActionId, TaskVisualMeta> = {
     toneClass:
       'bg-cyan-50/95 dark:bg-cyan-500/12 border border-cyan-200/85 dark:border-cyan-500/25 text-cyan-700 dark:text-cyan-300',
     sidebarIconToneClass: 'text-cyan-600 dark:text-cyan-400',
+  },
+  tk_availability: {
+    icon: CalendarClock,
+    iconName: 'CalendarClock',
+    group: 'schedule',
+    toneClass:
+      'bg-emerald-50/95 dark:bg-emerald-500/12 border border-emerald-200/85 dark:border-emerald-500/25 text-emerald-700 dark:text-emerald-300',
+    sidebarIconToneClass: 'text-emerald-600 dark:text-emerald-400',
   },
   tk_kiosks: {
     icon: Store,

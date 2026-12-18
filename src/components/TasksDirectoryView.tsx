@@ -63,6 +63,7 @@ interface TasksDirectoryViewProps {
   ) => void;
   onOpenTakeawaySalary: (mode?: 'default' | 'pending_queue' | 'create') => void;
   onOpenTakeawayKiosks: () => void;
+  onOpenShiftAvailability?: () => void;
   onOpenTakeawayMap: () => void;
   onOpenTakeawayFeedback: (mode?: 'default' | 'unresolved') => void;
   onOpenOpeningSchedule: () => void;
@@ -126,6 +127,7 @@ export const TasksDirectoryView: React.FC<TasksDirectoryViewProps> = ({
   onOpenTakeawayAttendance,
   onOpenTakeawaySalary,
   onOpenTakeawayKiosks,
+  onOpenShiftAvailability,
   onOpenTakeawayMap,
   onOpenTakeawayFeedback,
   onOpenOpeningSchedule,
@@ -257,6 +259,16 @@ export const TasksDirectoryView: React.FC<TasksDirectoryViewProps> = ({
             'Xếp lịch trực & quản lý ca làm việc theo tuần',
             onOpenTakeawayKiosks
           ),
+          ...(onOpenShiftAvailability
+            ? [
+                buildTaskItem(
+                  'tk_availability',
+                  'Lịch rảnh theo ca',
+                  'Đăng ký ca rảnh hàng tuần & xem nhân sự sẵn sàng',
+                  onOpenShiftAvailability
+                ),
+              ]
+            : []),
           buildTaskItem(
             'tk_map',
             'Bản đồ',
@@ -503,6 +515,7 @@ export const TasksDirectoryView: React.FC<TasksDirectoryViewProps> = ({
     onOpenTakeawayAttendance,
     onOpenTakeawaySalary,
     onOpenTakeawayKiosks,
+    onOpenShiftAvailability,
     onOpenTakeawayMap,
     onOpenTakeawayFeedback,
     onOpenOpeningSchedule,

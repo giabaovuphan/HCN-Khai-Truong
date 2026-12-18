@@ -1,7 +1,7 @@
 # Quy chuẩn Tự động Đánh giá & Cập nhật Phiên bản — HCN Staff
 
 ## 1. Chuẩn đánh số & Nguồn dữ liệu duy nhất
-- Ứng dụng sử dụng **Semantic Versioning (`MAJOR.MINOR.PATCH`)**, mốc chuẩn hiện tại là **`3.22.9`** (`v3.22.9 Beta`).
+- Ứng dụng sử dụng **Semantic Versioning (`MAJOR.MINOR.PATCH`)**, mốc chuẩn hiện tại là **`3.24.0`** (`v3.24.0 Beta`).
 - **Nguồn dữ liệu duy nhất (Single Source of Truth)**: trường `"version"` trong `package.json`.
 - Khi đóng gói/chạy phát triển (`vite.config.ts`), giá trị này tự động truyền qua `__APP_VERSION__` để hiển thị bên dưới tiêu đề **HCN Staff** và cập nhật gói PWA/Service Worker.
 
@@ -104,3 +104,5 @@ Trước khi hoàn tất bất kỳ đợt cập nhật mã nguồn nào cho ứ
 - **`v3.22.7`** (2026-12-16): Bảo trì & tinh chỉnh: bổ sung public/assets/aistudio/image_3b963545.png, public/assets/aistudio/image_61fe8375.png, public/assets/aistudio/image_f7d3d6e5.png; cập nhật public/favicon.ico, server.ts, src/App.tsx, src/components/GanttTimelineView.tsx (+2 tệp).
 - **`v3.22.8`** (2026-12-16): Bảo trì & tinh chỉnh: cập nhật src/App.tsx.
 - **`v3.22.9`** (2026-12-16): Đồng bộ logo tròn Hương Cao Nguyên Coffee nền trong suốt toàn ứng dụng, tự động gắn mã băm cập nhật biểu tượng PWA (Android/iOS), khóa chặt kiểm tra kiểu & quy tắc Firestore, tách gói tải Firebase và bổ sung kiểm thử trọn bộ đạt 100% (0 Skip).
+- **`v3.23.0`** (2026-12-18): Đổi tên phân hệ sang **HRM**, nâng cấp **Quán & Cửa hàng** thành điểm chấm công trực tiếp với danh sách ca chính thức & cấu hình lương từng ca, bổ sung quy trình đề xuất & duyệt tăng ca (`1.5x` / `2x` / `3x`) chống tính trùng lương và chuẩn hóa nghiêm ngặt định dạng ngày `dd/mm/yyyy` & giờ `24h` toàn hệ thống.
+- **`v3.24.0`** (2026-12-18): Hoàn thiện Đợt 1 nâng cấp vận hành HRM: chấm công chống gian lận kết hợp quét mã QR tại điểm bán, GPS và ảnh Selfie trực tiếp có watermark khi ngoài bán kính (kèm in poster QR khổ A5 & xoay vòng mã); đăng ký lịch rảnh hàng tuần theo ca chính thức (`Rảnh` / `Ưu tiên`, sao chép tuần trước, bảng tổng hợp đội ngũ cho quản lý); định biên nhân sự tối thiểu mỗi ca (`minStaff`) cùng cảnh báo ca thiếu người 7 ngày tới và nút **Xếp bù ngay** tự động xếp hạng ứng viên rảnh; hoàn tất rà soát kiểu dữ liệu và tối ưu triển khai Firestore Security Rules dưới ngưỡng 256 KB.

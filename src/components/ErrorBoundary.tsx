@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, Home, RotateCcw } from 'lucide-react';
+import { AlertTriangle, Home, LogOut, RotateCcw } from 'lucide-react';
 
 const CHUNK_RELOAD_GUARD_KEY = 'hcn_chunk_error_reload_v1';
 const CHUNK_RELOAD_COOLDOWN_MS = 60_000;
@@ -38,6 +38,7 @@ interface ErrorBoundaryProps {
   scope?: 'app' | 'section';
   sectionLabel?: string;
   onNavigateHome?: () => void;
+  onLogout?: () => Promise<void> | void;
 }
 
 interface ErrorBoundaryState {
@@ -83,6 +84,16 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       this.props.onNavigateHome();
     } else if (typeof window !== 'undefined') {
       window.location.href = '/';
+    }
+  };
+
+  private handleLogout = async (): Promise<void> => {
+    try {
+      await this.props.onLogout?.();
+    } catch {
+      // Ignore logout cleanup failures and still reset view
+    } finally {
+      this.setState({ hasError: false, isChunkError: false, errorMessage: '' });
     }
   };
 
@@ -139,6 +150,16 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
               <Home className="w-3.5 h-3.5" />
               <span>Về Trang chủ</span>
             </button>
+            {isAppLevel && this.props.onLogout && (
+              <button
+                type="button"
+                onClick={() => void this.handleLogout()}
+                className="min-h-[44px] px-4 rounded-xl border border-red-200 dark:border-red-900/60 bg-white dark:bg-zinc-900 hover:bg-red-50 dark:hover:bg-red-950/30 text-red-600 dark:text-red-400 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Đăng xuất</span>
+              </button>
+            )}
           </div>
         </div>
       </div>

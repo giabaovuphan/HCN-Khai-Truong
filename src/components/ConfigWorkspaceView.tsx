@@ -43,6 +43,7 @@ import {
 import { AdminUsersView } from './AdminUsersView';
 import { AuditHistoryTimeline } from './AuditHistoryTimeline';
 import { ClearableInput } from './ClearableFields';
+import { DemoAccountsManagerPanel } from './DemoAccountsManagerPanel';
 
 export type ConfigSectionId = 'users' | 'approvals' | 'system';
 
@@ -67,6 +68,8 @@ interface ConfigWorkspaceViewProps {
   onBackfillStaffCodes?: () => Promise<number>;
   requestedSection?: ConfigSectionId | null;
   requestedSectionToken?: number;
+  apiFetch?: <T = unknown>(url: string, options?: RequestInit) => Promise<T>;
+  isDemoMode?: boolean;
   onCreateUser: (data: {
     staffCode?: string;
     internalName: string;
@@ -186,6 +189,8 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
   onBackfillStaffCodes,
   requestedSection,
   requestedSectionToken,
+  apiFetch,
+  isDemoMode = false,
   onCreateUser,
   onUpdateUser,
   onLinkGoogleAccount,
@@ -654,32 +659,35 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
 
       {/* Section 3: Hệ thống & Sao lưu */}
       {activeSection === 'system' && isFullAdmin && (
-        <AdminUsersView
-          currentUser={currentUser}
-          users={users}
-          openings={openings}
-          assignments={assignments}
-          stores={stores}
-          kiosks={kiosks}
-          jobTitles={jobTitles}
-          joinRequests={joinRequests}
-          configSectionMode="system"
-          hideHeader
-          showStoreConfigButton={false}
-          onCreateUser={onCreateUser}
-          onUpdateUser={onUpdateUser}
-          onLinkGoogleAccount={onLinkGoogleAccount}
-          onApproveAndCreateUser={onApproveAndCreateUser}
-          onDismissJoinRequest={onDismissJoinRequest}
-          onSyncTeamAccess={onSyncTeamAccess}
-          onDeleteUser={onDeleteUser}
-          onCreateStore={onCreateStore}
-          onUpdateStore={onUpdateStore}
-          onToggleStoreActive={onToggleStoreActive}
-          onDeleteStore={onDeleteStore}
-          onExportBackup={onExportBackup}
-          onImportBackup={onImportBackup}
-        />
+        <div className="space-y-4">
+          <DemoAccountsManagerPanel apiFetch={apiFetch} isDemoMode={isDemoMode} />
+          <AdminUsersView
+            currentUser={currentUser}
+            users={users}
+            openings={openings}
+            assignments={assignments}
+            stores={stores}
+            kiosks={kiosks}
+            jobTitles={jobTitles}
+            joinRequests={joinRequests}
+            configSectionMode="system"
+            hideHeader
+            showStoreConfigButton={false}
+            onCreateUser={onCreateUser}
+            onUpdateUser={onUpdateUser}
+            onLinkGoogleAccount={onLinkGoogleAccount}
+            onApproveAndCreateUser={onApproveAndCreateUser}
+            onDismissJoinRequest={onDismissJoinRequest}
+            onSyncTeamAccess={onSyncTeamAccess}
+            onDeleteUser={onDeleteUser}
+            onCreateStore={onCreateStore}
+            onUpdateStore={onUpdateStore}
+            onToggleStoreActive={onToggleStoreActive}
+            onDeleteStore={onDeleteStore}
+            onExportBackup={onExportBackup}
+            onImportBackup={onImportBackup}
+          />
+        </div>
       )}
     </div>
   );

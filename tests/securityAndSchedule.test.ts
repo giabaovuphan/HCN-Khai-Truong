@@ -176,7 +176,24 @@ import {
   buildUnitLocationId,
   sanitizeHourlyRateVnd,
   sanitizeOvertimeMultiplier,
+  sanitizeShiftTemplates,
+  generateQrToken,
+  buildLocationQrPayload,
+  parseLocationQrPayload,
+  isValidSelfiePhotoDataUrl,
+  evaluateAttendanceVerification,
+  attendanceVerificationLabel,
+  buildShiftAvailabilityDocId,
+  sanitizeShiftAvailabilitySlots,
 } from '../src/lib/firestoreValidation.ts';
+import {
+  getMondayOfWeekYMD,
+  getWeekDatesFromMonday,
+  buildWeekRangeLabelDMY,
+  computeUnderstaffedShifts,
+  rankStaffByShiftAvailability,
+  clonePreviousWeekAvailabilitySlots,
+} from '../src/utils/availabilityScheduleUtils.ts';
 import {
   calculateShiftEstimatedPay,
   computeDailyPayrollSummary,
@@ -223,6 +240,22 @@ import {
   type StaffDispatchProfile,
   validateAuditLogPayload,
 } from '../src/server/securityHardening.ts';
+import {
+  hashDemoPassword,
+  isDemoAccountExpired,
+  isValidDemoUsername,
+  normalizeDemoUsername,
+  signDemoToken,
+  validateDemoPassword,
+  verifyDemoPassword,
+  verifyDemoToken,
+} from '../src/server/demoAuth.ts';
+import {
+  buildDemoSessionCapabilitiesForUser,
+  createInitialDemoSandboxState,
+  DEMO_ORDERED_ROLES,
+  getDemoActorIdForRole,
+} from '../src/demo/demoSandboxData.ts';
 import {
   auditActionLabel,
   auditModuleLabel,
@@ -9573,10 +9606,11 @@ test('v3.15.0 Round 2 Scaling & Reliability: ErrorBoundary, Atomic Approvals, Pa
   assert.equal(viteSrc.includes("lifecycle === 'build'"), true);
 });
 
-test('Task Icons & Group-Coded Colors Sync: 29 unique task icons with subtle borders synchronized across Tasks, Sidebar, Tabs & Search', () => {
+test('Task Icons & Group-Coded Colors Sync: 30 unique task icons with subtle borders synchronized across Tasks, Sidebar, Tabs & Search', () => {
   const taskEntries = Object.entries(TASK_VISUALS);
-  assert.equal(taskEntries.length, 29, 'Must cover all 29 task actions including Danh mục');
+  assert.equal(taskEntries.length, 30, 'Must cover all 30 task actions including Danh mục & Lịch rảnh theo ca');
   assert.ok(TASK_VISUALS.tk_shift_swap, 'Must include tk_shift_swap action');
+  assert.ok(TASK_VISUALS.tk_availability, 'Must include tk_availability action');
   assert.ok(TASK_VISUALS.unified_schedule, 'Must include unified_schedule action');
   assert.ok(TASK_VISUALS.tk_checklists, 'Must include tk_checklists action');
   assert.ok(TASK_VISUALS.cat_units && TASK_VISUALS.cat_shifts && TASK_VISUALS.cat_job_titles && TASK_VISUALS.cat_leave_types);
@@ -13187,4 +13221,456 @@ test('Test 115: Quán & Cửa hàng direct work locations, dynamic official shif
   assert.deepEqual(nativeDateInputViolations, [], 'All date/time/month inputs must use strict dd/mm/yyyy & 24h components');
 });
 
+test('Wave 1 Anti-Fraud Attendance: QR payload, selfie validator, and evaluateAttendanceVerification matrix', () => {
+  const token = generateQrToken('Q01');
+  assert.ok(token.startsWith('Q01-'), `expected token prefix Q01-, got ${token}`);
+  assert.ok(token.length >= 10 && token.length <= 48);
 
+  const payload = buildLocationQrPayload('kiosk_q1', token);
+  assert.equal(payload, `HCNQR1:kiosk_q1:${token}`);
+
+  const parsedFull = parseLocationQrPayload(payload);
+  assert.deepEqual(parsedFull, { kioskId: 'kiosk_q1', qrToken: token });
+
+  const parsedShort = parseLocationQrPayload(`  ${token.toLowerCase()}  `);
+  assert.deepEqual(parsedShort, { kioskId: null, qrToken: token });
+
+  const validJpeg = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/';
+  const validWebp = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ';
+  assert.equal(isValidSelfiePhotoDataUrl(''), true);
+  assert.equal(isValidSelfiePhotoDataUrl(validJpeg), true);
+  assert.equal(isValidSelfiePhotoDataUrl(validWebp), true);
+  assert.equal(isValidSelfiePhotoDataUrl('data:text/html;base64,PHNjcmlwdD4='), false);
+  assert.equal(isValidSelfiePhotoDataUrl(`data:image/jpeg;base64,${'A'.repeat(125_000)}`), false);
+
+  // 1. Valid QR + inside GPS -> qr_gps, no selfie needed
+  const okQrGps = evaluateAttendanceVerification({
+    expectedKioskId: 'kiosk_q1',
+    expectedQrToken: token,
+    requireQrCheckIn: true,
+    scannedQrRaw: payload,
+    gpsWarning: false,
+  });
+  assert.equal(okQrGps.valid, true);
+  assert.equal(okQrGps.qrMatched, true);
+  assert.equal(okQrGps.needsSelfie, false);
+  assert.equal(okQrGps.verificationMethod, 'qr_gps');
+  assert.equal(attendanceVerificationLabel(okQrGps.verificationMethod), 'QR + GPS chuẩn');
+
+  // 2. QR required but wrong kiosk payload -> rejected
+  const wrongKioskQr = evaluateAttendanceVerification({
+    expectedKioskId: 'kiosk_q1',
+    expectedQrToken: token,
+    requireQrCheckIn: true,
+    scannedQrRaw: `HCNQR1:kiosk_other:${token}`,
+    gpsWarning: false,
+  });
+  assert.equal(wrongKioskQr.valid, false);
+  assert.equal(wrongKioskQr.qrMatched, false);
+
+  // 3. Outside GPS without selfie -> rejected
+  const missingSelfie = evaluateAttendanceVerification({
+    expectedKioskId: 'kiosk_q1',
+    expectedQrToken: token,
+    requireQrCheckIn: true,
+    scannedQrRaw: payload,
+    gpsWarning: true,
+    note: 'GPS bị trôi trong tòa nhà',
+  });
+  assert.equal(missingSelfie.valid, false);
+  assert.equal(missingSelfie.needsSelfie, true);
+
+  // 4. Outside GPS with valid selfie but note too short (< 3 chars) -> rejected
+  const shortNote = evaluateAttendanceVerification({
+    expectedKioskId: 'kiosk_q1',
+    expectedQrToken: token,
+    requireQrCheckIn: true,
+    scannedQrRaw: payload,
+    gpsWarning: true,
+    photoDataUrl: validJpeg,
+    note: 'ok',
+  });
+  assert.equal(shortNote.valid, false);
+
+  // 5. Outside GPS with valid QR + valid selfie + reason -> qr_selfie
+  const okQrSelfie = evaluateAttendanceVerification({
+    expectedKioskId: 'kiosk_q1',
+    expectedQrToken: token,
+    requireQrCheckIn: true,
+    scannedQrRaw: payload,
+    gpsWarning: true,
+    photoDataUrl: validJpeg,
+    note: 'GPS trôi trong hầm',
+  });
+  assert.equal(okQrSelfie.valid, true);
+  assert.equal(okQrSelfie.verificationMethod, 'qr_selfie');
+
+  // 6. Outside GPS with manual QR fallback + valid selfie + reason -> gps_selfie
+  const okGpsSelfie = evaluateAttendanceVerification({
+    expectedKioskId: 'kiosk_q1',
+    expectedQrToken: token,
+    requireQrCheckIn: true,
+    gpsWarning: true,
+    photoDataUrl: validWebp,
+    note: 'Mã QR tại quầy bị mờ',
+    manualFallback: true,
+  });
+  assert.equal(okGpsSelfie.valid, true);
+  assert.equal(okGpsSelfie.verificationMethod, 'gps_selfie');
+
+  // 7. Inside GPS with manual fallback + reason -> manual_fallback
+  const okManual = evaluateAttendanceVerification({
+    expectedKioskId: 'kiosk_q1',
+    expectedQrToken: token,
+    requireQrCheckIn: true,
+    gpsWarning: false,
+    note: 'Camera hỏng nhẹ',
+    manualFallback: true,
+  });
+  assert.equal(okManual.valid, true);
+  assert.equal(okManual.verificationMethod, 'manual_fallback');
+});
+
+test('Wave 1 Weekly Shift Availability & Understaffed Alerts: minStaff clamp, deficit detection, ranking, and week cloning', () => {
+  // 1. minStaff sanitization on shift templates (defaults to 1, clamps 1..50)
+  const sanitizedTpls = sanitizeShiftTemplates([
+    { id: 'tpl_a', name: 'Ca Sáng', startTime: '06:00', endTime: '14:00', minStaff: 3 },
+    { id: 'tpl_b', name: 'Ca Chiều', startTime: '14:00', endTime: '22:00', minStaff: 99 },
+    { id: 'tpl_c', name: 'Ca Tối', startTime: '18:00', endTime: '22:00' },
+  ]);
+  assert.equal(sanitizedTpls[0].minStaff, 3);
+  assert.equal(sanitizedTpls[1].minStaff, 50);
+  assert.equal(sanitizedTpls[2].minStaff, 1);
+
+  // 2. Week helpers + contextual header title for tk_availability
+  assert.equal(getMondayOfWeekYMD('2026-12-16'), '2026-12-14'); // Wed -> Mon
+  assert.equal(getMondayOfWeekYMD('2026-12-20'), '2026-12-14'); // Sun -> Mon
+  assert.equal(getWeekDatesFromMonday('2026-12-16').length, 7);
+  assert.equal(buildWeekRangeLabelDMY('2026-12-14'), '14/12/2026 – 20/12/2026');
+  assert.equal(
+    getContextualHeaderTitle({
+      hubMode: 'workspace',
+      activeWorkspace: 'takeaway',
+      openingTab: 'schedule',
+      takeawayTab: 'tk_availability',
+    }),
+    'Lịch rảnh theo ca'
+  );
+
+  // 3. computeUnderstaffedShifts across Quán (unit_<storeId>) and Quầy Takeaway
+  const locShop = {
+    id: 'unit_str_1',
+    storeId: 'str_1',
+    locationKind: 'shop' as const,
+    code: 'Q-01',
+    name: 'Quán HCN Q1',
+    address: 'Q1',
+    lat: 10.77,
+    lng: 106.7,
+    radiusMeters: 150,
+    mapsUrl: '',
+    checkInNotice: '',
+    shiftTemplates: [
+      { id: 'tpl_morning', name: 'Ca Sáng', startTime: '06:00', endTime: '14:00', earlyCheckInMinutes: 15, lateGraceMinutes: 10, minStaff: 2 },
+    ],
+    isActive: true,
+    createdBy: 'admin',
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-01T00:00:00Z',
+  };
+  const locInactive = { ...locShop, id: 'kiosk_off', code: 'OFF', isActive: false };
+
+  const scheduledShifts = [
+    {
+      id: 'sh_1',
+      kioskId: 'unit_str_1',
+      userId: 'u_1',
+      workDate: '2026-12-14',
+      shiftTemplateId: 'tpl_morning',
+      shiftName: 'Ca Sáng',
+      startTime: '06:00',
+      endTime: '14:00',
+      earlyCheckInMinutes: 15,
+      lateGraceMinutes: 10,
+      status: 'scheduled' as const,
+      notes: '',
+      createdBy: 'mgr',
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt: '2026-12-10T00:00:00Z',
+    },
+    {
+      id: 'sh_2',
+      kioskId: 'unit_str_1',
+      userId: 'u_2',
+      workDate: '2026-12-14',
+      shiftTemplateId: 'tpl_morning',
+      shiftName: 'Ca Sáng',
+      startTime: '06:00',
+      endTime: '14:00',
+      earlyCheckInMinutes: 15,
+      lateGraceMinutes: 10,
+      status: 'scheduled' as const,
+      notes: '',
+      createdBy: 'mgr',
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt: '2026-12-10T00:00:00Z',
+    },
+    {
+      id: 'sh_3',
+      kioskId: 'unit_str_1',
+      userId: 'u_1',
+      workDate: '2026-12-15',
+      shiftTemplateId: 'tpl_morning',
+      shiftName: 'Ca Sáng',
+      startTime: '06:00',
+      endTime: '14:00',
+      earlyCheckInMinutes: 15,
+      lateGraceMinutes: 10,
+      status: 'scheduled' as const,
+      notes: '',
+      createdBy: 'mgr',
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt: '2026-12-10T00:00:00Z',
+    },
+  ];
+
+  const alerts = computeUnderstaffedShifts({
+    locations: [locShop, locInactive],
+    shifts: scheduledShifts,
+    startDateYMD: '2026-12-14',
+    daysCount: 2,
+  });
+  // Day 14 has 2/2 (full), Day 15 has 1/2 (deficit 1), inactive kiosk skipped
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].workDate, '2026-12-15');
+  assert.equal(alerts[0].assignedCount, 1);
+  assert.equal(alerts[0].minStaff, 2);
+  assert.equal(alerts[0].deficitCount, 1);
+
+  // 4. Availability doc ID, slot sanitization, candidate ranking & cloning
+  const docId = buildShiftAvailabilityDocId('u_1', 'unit_str_1', '2026-12-14');
+  assert.ok(docId.includes('u_1') && docId.includes('2026-12-14'));
+
+  const cleanSlots = sanitizeShiftAvailabilitySlots([
+    { workDate: '2026-12-15', shiftTemplateId: 'tpl_morning', shiftName: 'Ca Sáng', status: 'preferred', note: 'Muốn làm sáng' },
+    { workDate: '2026-12-15', shiftTemplateId: 'tpl_morning', shiftName: 'Ca Sáng', status: 'available' }, // duplicate date+tpl ignored
+    { workDate: 'invalid', shiftTemplateId: 'tpl_morning', shiftName: 'Ca Sáng', status: 'available' }, // invalid date ignored
+  ]);
+  assert.equal(cleanSlots.length, 1);
+  assert.equal(cleanSlots[0].status, 'preferred');
+
+  const uPref = makeUser('u_pref', 'An Ưu Tiên');
+  const uAvail = makeUser('u_avail', 'Bình Rảnh');
+  const uNone = makeUser('u_none', 'Chi Chưa ĐK');
+  const uOff = makeUser('u_off', 'Dũng Báo Nghỉ');
+
+  const availDocs = [
+    {
+      id: 'a_pref',
+      userId: 'u_pref',
+      userUid: 'uid_pref',
+      kioskId: 'unit_str_1',
+      storeId: 'str_1',
+      weekStartYMD: '2026-12-14',
+      slots: cleanSlots,
+      updatedByUserId: 'u_pref',
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt: '2026-12-10T00:00:00Z',
+    },
+    {
+      id: 'a_avail',
+      userId: 'u_avail',
+      userUid: 'uid_avail',
+      kioskId: 'unit_str_1',
+      storeId: 'str_1',
+      weekStartYMD: '2026-12-14',
+      slots: [
+        { workDate: '2026-12-15', shiftTemplateId: 'tpl_morning', shiftName: 'Ca Sáng', status: 'available' as const },
+      ],
+      updatedByUserId: 'u_avail',
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt: '2026-12-10T00:00:00Z',
+    },
+  ];
+
+  const ranked = rankStaffByShiftAvailability({
+    candidates: [uOff, uNone, uAvail, uPref],
+    availabilities: availDocs,
+    kioskId: 'unit_str_1',
+    workDates: ['2026-12-15'],
+    shiftTemplateId: 'tpl_morning',
+    dayOffUserIds: new Set(['u_off']),
+  });
+  assert.deepEqual(
+    ranked.map((r) => ({ id: r.user.id, tier: r.tier })),
+    [
+      { id: 'u_pref', tier: 'preferred' },
+      { id: 'u_avail', tier: 'available' },
+      { id: 'u_none', tier: 'none' },
+      { id: 'u_off', tier: 'day_off' },
+    ]
+  );
+
+  // 5. Clone previous week slots +7 days
+  const cloned = clonePreviousWeekAvailabilitySlots({
+    previousSlots: cleanSlots,
+    targetWeekStartYMD: '2026-12-21',
+    validTemplateIds: new Set(['tpl_morning']),
+  });
+  assert.equal(cloned.length, 1);
+  assert.equal(cloned[0].workDate, '2026-12-22');
+  assert.equal(cloned[0].status, 'preferred');
+  assert.equal(cloned[0].note, 'Muốn làm sáng');
+});
+
+test('Demo Auth helpers: username/password validation, scrypt hash, expiry & HMAC token signing', () => {
+  assert.equal(normalizeDemoUsername('  Demo.Guest_01 '), 'demo.guest_01');
+  assert.equal(isValidDemoUsername('demo.guest_01'), true);
+  assert.equal(isValidDemoUsername('ab'), false);
+  assert.equal(isValidDemoUsername('demo guest!'), false);
+
+  assert.equal(validateDemoPassword('12345'), null);
+  assert.equal(validateDemoPassword('Demo@2026'), 'Demo@2026');
+
+  const hash = hashDemoPassword('Demo@2026');
+  assert.ok(hash.startsWith('scrypt$'));
+  assert.equal(verifyDemoPassword('Demo@2026', hash), true);
+  assert.equal(verifyDemoPassword('WrongPass', hash), false);
+  assert.equal(verifyDemoPassword('', hash), false);
+
+  assert.equal(isDemoAccountExpired('', '2026-12-18'), false);
+  assert.equal(isDemoAccountExpired('2026-12-20', '2026-12-18'), false);
+  assert.equal(isDemoAccountExpired('2026-12-18', '2026-12-18'), false);
+  assert.equal(isDemoAccountExpired('2026-12-17', '2026-12-18'), true);
+
+  const secret = 'test-demo-secret-key-32bytes-minimum';
+  const now = 1_700_000_000_000;
+  const { token, claims } = signDemoToken(
+    {
+      accountId: 'demo_acc_1',
+      username: 'khach.vip',
+      displayName: 'Khách VIP',
+    },
+    secret,
+    now,
+    60_000
+  );
+  assert.ok(token.startsWith('demo.'));
+  assert.equal(claims.username, 'khach.vip');
+
+  const verified = verifyDemoToken(token, secret, now + 30_000);
+  assert.ok(verified);
+  assert.equal(verified?.accountId, 'demo_acc_1');
+  assert.equal(verified?.displayName, 'Khách VIP');
+
+  // Tampered or expired tokens are rejected
+  assert.equal(verifyDemoToken(token, secret, now + 61_000), null);
+  assert.equal(verifyDemoToken(token + '00', secret, now + 10_000), null);
+  assert.equal(verifyDemoToken(token, 'wrong-secret', now + 10_000), null);
+});
+
+test('Demo Sandbox Dataset: all 6 roles, capabilities, QR token, shifts & strict Firebase isolation', () => {
+  const sandbox = createInitialDemoSandboxState({
+    username: 'demo.khach',
+    displayName: 'Khách Review',
+  });
+
+  assert.equal(sandbox.username, 'demo.khach');
+  assert.ok(sandbox.stores.length >= 3);
+  assert.ok(sandbox.takeawayKiosks.length >= 2);
+  assert.ok(sandbox.takeawayKiosks.some((k) => Boolean(k.qrToken)));
+  assert.ok(sandbox.kioskShifts.length >= 3);
+  assert.ok(sandbox.shiftAvailabilities.length >= 1);
+  assert.ok(sandbox.openings.length >= 1);
+  assert.ok(sandbox.salaryAdvanceRequests.length >= 1);
+  assert.ok(sandbox.attendanceAdjustmentRequests.length >= 1);
+  assert.ok(sandbox.overtimeRequests.length >= 1);
+  assert.ok(sandbox.officialPayslips.length >= 1);
+
+  for (const role of DEMO_ORDERED_ROLES) {
+    const actorId = getDemoActorIdForRole(role);
+    const actor = sandbox.users.find((u) => u.id === actorId);
+    assert.ok(actor, `Missing demo actor for role ${role}`);
+    assert.equal(actor.role, role);
+    assert.ok(actor.linkedUid?.startsWith('demo_uid_'));
+    const caps = buildDemoSessionCapabilitiesForUser(actor, sandbox.takeawayKiosks);
+    assert.equal(caps.role, role);
+    assert.equal(caps.isActive, true);
+    assert.equal(caps.canAccessConfigTab, role !== 'staff');
+    assert.equal(caps.canManageUsers, role === 'admin');
+  }
+
+  // Verify Demo sandbox hook imports zero Firebase runtime modules
+  const demoHookSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/hooks/useDemoSandboxSync.ts'),
+    'utf8'
+  );
+  assert.equal(/from ['"]firebase\//.test(demoHookSrc), false);
+  assert.equal(/lib\/firebase/.test(demoHookSrc), false);
+
+  // Verify Firestore rules grant Admin bypass on real-mode adjustment/advance/availability creates
+  const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  assert.match(rulesSrc, /match \/attendanceAdjustmentRequests\/\{reqId\}[\s\S]*isAdmin\(\)\s*\|\|/);
+  assert.match(rulesSrc, /match \/salaryAdvanceRequests\/\{reqId\}[\s\S]*isAdmin\(\)\s*\|\|/);
+  assert.match(rulesSrc, /match \/shiftAvailabilities\/\{availId\}[\s\S]*isAdmin\(\)\s*\|\|/);
+});
+
+test('Quản lý Quán (shop_manager) with Xem Danh mục: read-only takeawayKiosks access, non-blocking sync errors & ErrorBoundary logout', () => {
+  // 1. firestore.rules: memberCanViewCatalogs() grants get/list ONLY (never create/update/delete) on takeawayKiosks
+  const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  assert.match(
+    rulesSrc,
+    /function memberCanViewCatalogs\(\)\s*\{[\s\S]*isActiveMember\(\)[\s\S]*canViewCatalogs == true/
+  );
+  const kioskMatch = rulesSrc.match(
+    /match \/takeawayKiosks\/\{kioskId\}\s*\{([\s\S]*?)\n\s*match \/kioskShifts\//
+  );
+  assert.ok(kioskMatch, 'Expected match /takeawayKiosks/{kioskId} block in firestore.rules');
+  const kioskRulesBody = kioskMatch[1];
+  assert.match(kioskRulesBody, /allow get:[\s\S]*memberCanViewCatalogs\(\)/);
+  assert.match(kioskRulesBody, /allow list:[\s\S]*memberCanViewCatalogs\(\)/);
+  const writeRulesSlice = kioskRulesBody.slice(kioskRulesBody.indexOf('allow create:'));
+  assert.equal(
+    writeRulesSlice.includes('memberCanViewCatalogs'),
+    false,
+    'takeawayKiosks write rules must never allow memberCanViewCatalogs()'
+  );
+
+  // 2. server.ts: shop_manager included in canManageAssignedKiosks in both resolveMemberAccess and /api/auth/session-context
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  const serverMatches = serverSrc.match(/role === 'shop_manager'|accessRole === 'shop_manager'/g) || [];
+  assert.ok(
+    serverMatches.length >= 2,
+    'server.ts must include shop_manager when computing canManageAssignedKiosks'
+  );
+
+  // 3. useRealtimeSync.ts: secondary collection onSnapshot errors use reportNonFatalSyncError instead of locking app via setFatalError
+  const syncSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/hooks/useRealtimeSync.ts'),
+    'utf8'
+  );
+  assert.equal(syncSrc.includes('reportNonFatalSyncError'), true);
+  assert.equal(
+    syncSrc.includes("reportNonFatalSyncError(err, OperationType.LIST, 'takeawayKiosks'"),
+    true,
+    'takeawayKiosks listener must report non-fatal sync warnings instead of blocking the app'
+  );
+  const fatalCalls = syncSrc.match(/setFatalError\(/g) || [];
+  assert.equal(
+    fatalCalls.length,
+    1,
+    `Expected setFatalError to be used only for outer auth bootstrap (found ${fatalCalls.length} occurrences)`
+  );
+
+  // 4. ErrorBoundary.tsx & main.tsx: app-level ErrorBoundary exposes emergency Đăng xuất button
+  const ebSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/ErrorBoundary.tsx'),
+    'utf8'
+  );
+  assert.equal(ebSrc.includes('onLogout?:'), true);
+  assert.equal(ebSrc.includes('Đăng xuất'), true);
+  assert.equal(ebSrc.includes('isAppLevel && this.props.onLogout'), true);
+
+  const mainSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/main.tsx'), 'utf8');
+  assert.equal(mainSrc.includes('onLogout={handleEmergencyLogout}'), true);
+});

@@ -4,6 +4,7 @@ import type {
   AttendanceAdjustmentRequestType,
   AttendanceAdjustmentStatus,
   AttendanceAdjustmentTarget,
+  AttendanceVerificationMethod,
   AuditLogActionType,
   AuditLogModule,
   AuditLogTargetType,
@@ -37,6 +38,8 @@ import type {
   PayslipStaffAckStatus,
   SalaryAdvanceStatus,
   SessionCapabilities,
+  ShiftAvailabilitySlot,
+  ShiftAvailabilityStatus,
   StaffCodeConfig,
   StaffCodeSeparator,
   TakeawayKiosk,
@@ -772,6 +775,10 @@ export function sanitizeShiftTemplates(rawList: unknown): TakeawayShiftTemplate[
     seenIds.add(id);
     const earlyRaw = Number(obj.earlyCheckInMinutes);
     const lateRaw = Number(obj.lateGraceMinutes);
+    const minStaffRaw = Number(obj.minStaff);
+    const minStaff = Number.isFinite(minStaffRaw)
+      ? Math.max(1, Math.min(50, Math.round(minStaffRaw)))
+      : 1;
     out.push({
       id,
       name,
@@ -783,6 +790,7 @@ export function sanitizeShiftTemplates(rawList: unknown): TakeawayShiftTemplate[
       lateGraceMinutes: Number.isFinite(lateRaw)
         ? Math.max(0, Math.min(180, Math.round(lateRaw)))
         : 10,
+      minStaff,
     });
   }
   return out;
@@ -1332,6 +1340,9 @@ export function buildUnifiedWorkLocations(
       radiusMeters: clampRadiusMeters(st.radiusMeters),
       checkInNotice: st.checkInNotice || '',
       shiftTemplates: Array.isArray(st.shiftTemplates) ? st.shiftTemplates : [],
+      ...(st.qrToken ? { qrToken: st.qrToken } : {}),
+      ...(st.qrRotatedAt ? { qrRotatedAt: st.qrRotatedAt } : {}),
+      ...(typeof st.requireQrCheckIn === 'boolean' ? { requireQrCheckIn: st.requireQrCheckIn } : {}),
       isActive: st.isActive,
       createdBy: st.createdBy,
       createdAt: st.createdAt,
@@ -1710,6 +1721,7 @@ export interface ContextualHeaderTitleParams {
     | 'tk_attendance'
     | 'tk_salary'
     | 'tk_kiosks'
+    | 'tk_availability'
     | 'tk_map'
     | 'tk_feedback'
     | 'notifications';
@@ -1748,6 +1760,7 @@ export function getContextualHeaderTitle(params: ContextualHeaderTitleParams): s
   if (params.takeawayTab === 'tk_attendance') return 'Chấm công';
   if (params.takeawayTab === 'tk_salary') return 'Ứng lương';
   if (params.takeawayTab === 'tk_kiosks') return 'Phân ca';
+  if (params.takeawayTab === 'tk_availability') return 'Lịch rảnh theo ca';
   if (params.takeawayTab === 'tk_map') return 'Bản đồ';
   if (params.takeawayTab === 'tk_feedback') return 'Phản hồi điểm bán';
   return 'Tin nhắn';
@@ -2649,6 +2662,245 @@ export function broadcastScopeLabel(params: {
     return params.targetKioskName ? `Quán / Quầy ${params.targetKioskName}` : 'Theo Quán / Quầy';
   }
   return params.targetDepartment ? `Bộ phận ${params.targetDepartment}` : 'Theo Bộ phận';
+}
+
+export const QR_TOKEN_REGEX = /^[A-Z0-9_-]{6,64}$/;
+export const SELFIE_PHOTO_DATA_URL_MAX_LEN = 120_000;
+export const MAX_SHIFT_AVAILABILITY_SLOTS = 35;
+
+export const VALID_ATTENDANCE_VERIFICATION_METHODS: AttendanceVerificationMethod[] = [
+  'qr_gps',
+  'qr_selfie',
+  'gps_selfie',
+  'manual_fallback',
+];
+
+export const VALID_SHIFT_AVAILABILITY_STATUSES: ShiftAvailabilityStatus[] = [
+  'available',
+  'preferred',
+];
+
+export function sanitizeQrToken(raw: unknown): string {
+  const cleaned = String(raw ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]+/g, '')
+    .slice(0, 64);
+  return QR_TOKEN_REGEX.test(cleaned) ? cleaned : '';
+}
+
+export function generateQrToken(prefix = 'HCN'): string {
+  const cleanPrefix =
+    String(prefix || 'HCN')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, '')
+      .slice(0, 8) || 'HCN';
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = new Uint8Array(10);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let body = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    body += alphabet[bytes[i] % alphabet.length];
+  }
+  return `${cleanPrefix}-${body.slice(0, 5)}-${body.slice(5, 10)}`;
+}
+
+export function buildLocationQrPayload(kioskId: string, qrToken: string): string {
+  const cleanId = String(kioskId || '').trim();
+  const cleanToken = sanitizeQrToken(qrToken);
+  if (!cleanId || !cleanToken) return '';
+  return `HCNQR1:${cleanId}:${cleanToken}`;
+}
+
+export function parseLocationQrPayload(
+  raw: string
+): { kioskId: string | null; qrToken: string } | null {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return null;
+  if (trimmed.toUpperCase().startsWith('HCNQR1:')) {
+    const parts = trimmed.split(':');
+    if (parts.length < 3) return null;
+    const kioskId = parts[1].trim();
+    const token = sanitizeQrToken(parts.slice(2).join(':'));
+    if (!kioskId || !token) return null;
+    return { kioskId, qrToken: token };
+  }
+  const directToken = sanitizeQrToken(trimmed);
+  if (directToken) {
+    return { kioskId: null, qrToken: directToken };
+  }
+  return null;
+}
+
+export function isValidSelfiePhotoDataUrl(raw: unknown): boolean {
+  const val = String(raw ?? '').trim();
+  if (!val) return true;
+  if (val.length > SELFIE_PHOTO_DATA_URL_MAX_LEN) return false;
+  return /^data:image\/(webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$/.test(val);
+}
+
+export function evaluateAttendanceVerification(params: {
+  expectedKioskId: string;
+  expectedQrToken?: string;
+  requireQrCheckIn?: boolean;
+  scannedQrRaw?: string;
+  gpsWarning: boolean;
+  photoDataUrl?: string;
+  note?: string;
+  manualFallback?: boolean;
+}): {
+  qrRequired: boolean;
+  qrMatched: boolean;
+  needsSelfie: boolean;
+  verificationMethod: AttendanceVerificationMethod;
+  valid: boolean;
+  errorMessage: string;
+} {
+  const expectedToken = sanitizeQrToken(params.expectedQrToken);
+  const qrRequired = Boolean(params.requireQrCheckIn && expectedToken);
+  const parsed = params.scannedQrRaw ? parseLocationQrPayload(params.scannedQrRaw) : null;
+
+  let qrMatched = false;
+  if (expectedToken && parsed) {
+    const idOk = !parsed.kioskId || parsed.kioskId === params.expectedKioskId;
+    qrMatched = idOk && parsed.qrToken === expectedToken;
+  }
+
+  const hasPhoto = Boolean(
+    params.photoDataUrl &&
+      params.photoDataUrl.trim().length > 0 &&
+      isValidSelfiePhotoDataUrl(params.photoDataUrl)
+  );
+  const cleanNote = String(params.note || '').trim();
+  const needsSelfie = Boolean(params.gpsWarning);
+
+  if (qrRequired && !qrMatched && !params.manualFallback) {
+    return {
+      qrRequired,
+      qrMatched: false,
+      needsSelfie,
+      verificationMethod: needsSelfie ? 'gps_selfie' : 'manual_fallback',
+      valid: false,
+      errorMessage: 'Điểm bán yêu cầu quét đúng mã QR tại quầy để xác thực chấm công.',
+    };
+  }
+
+  if (needsSelfie && !hasPhoto) {
+    return {
+      qrRequired,
+      qrMatched,
+      needsSelfie: true,
+      verificationMethod: qrMatched ? 'qr_selfie' : 'gps_selfie',
+      valid: false,
+      errorMessage:
+        'Bạn đang ngoài bán kính GPS (hoặc chưa lấy được GPS). Vui lòng chụp ảnh selfie trực tiếp để xác thực.',
+    };
+  }
+
+  if ((needsSelfie || params.manualFallback) && cleanNote.length < 3) {
+    return {
+      qrRequired,
+      qrMatched,
+      needsSelfie,
+      verificationMethod: needsSelfie
+        ? qrMatched
+          ? 'qr_selfie'
+          : 'gps_selfie'
+        : 'manual_fallback',
+      valid: false,
+      errorMessage: 'Vui lòng nhập lý do ngắn gọn (tối thiểu 3 ký tự) khi chấm công ngoại lệ.',
+    };
+  }
+
+  let verificationMethod: AttendanceVerificationMethod = 'qr_gps';
+  if (needsSelfie) {
+    verificationMethod = qrMatched ? 'qr_selfie' : 'gps_selfie';
+  } else if (qrMatched) {
+    verificationMethod = 'qr_gps';
+  } else {
+    verificationMethod = 'manual_fallback';
+  }
+
+  return {
+    qrRequired,
+    qrMatched,
+    needsSelfie,
+    verificationMethod,
+    valid: true,
+    errorMessage: '',
+  };
+}
+
+export function attendanceVerificationLabel(
+  method?: AttendanceVerificationMethod | null
+): string {
+  switch (method) {
+    case 'qr_gps':
+      return 'QR + GPS chuẩn';
+    case 'qr_selfie':
+      return 'QR + Ảnh selfie';
+    case 'gps_selfie':
+      return 'Ngoài bán kính + Ảnh';
+    case 'manual_fallback':
+      return 'GPS / Dự phòng';
+    default:
+      return 'GPS chuẩn';
+  }
+}
+
+export function buildShiftAvailabilityDocId(
+  userId: string,
+  kioskId: string,
+  weekStartYMD: string
+): string {
+  return sanitizeId(`${userId}__${kioskId}__${weekStartYMD}`, 'avail');
+}
+
+export function sanitizeShiftAvailabilitySlots(rawList: unknown): ShiftAvailabilitySlot[] {
+  if (!Array.isArray(rawList)) return [];
+  const out: ShiftAvailabilitySlot[] = [];
+  const seen = new Set<string>();
+  for (const item of rawList) {
+    if (out.length >= MAX_SHIFT_AVAILABILITY_SLOTS) break;
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<ShiftAvailabilitySlot>;
+    const workDate = String(obj.workDate || '').trim();
+    const shiftTemplateId = String(obj.shiftTemplateId || '').trim();
+    const shiftName = clampString(obj.shiftName || '', 80);
+    const status: ShiftAvailabilityStatus =
+      obj.status === 'preferred' ? 'preferred' : 'available';
+    if (
+      !DATE_YMD_REGEX.test(workDate) ||
+      !shiftTemplateId ||
+      !ID_REGEX.test(shiftTemplateId) ||
+      !shiftName
+    ) {
+      continue;
+    }
+    const key = `${workDate}::${shiftTemplateId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const note = clampString(obj.note || '', 160);
+    out.push({
+      workDate,
+      shiftTemplateId,
+      shiftName,
+      status,
+      ...(note ? { note } : {}),
+    });
+  }
+  return out.sort(
+    (a, b) =>
+      a.workDate.localeCompare(b.workDate) ||
+      a.shiftName.localeCompare(b.shiftName, 'vi')
+  );
 }
 
 
