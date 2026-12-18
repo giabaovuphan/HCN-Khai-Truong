@@ -29,6 +29,7 @@ import type {
   OfficialPayslip,
   OpeningAttendance,
   OpeningEvent,
+  OvertimeRequest,
   PayrollAdjustmentEntry,
   PayrollPeriod,
   PayrollStandardDaysConfig,
@@ -54,9 +55,15 @@ import {
   type EstimatedPayrollRow,
   type PayrollClosingDiagnostics,
 } from '../utils/payrollUtils';
-import { roleLabel } from '../utils/scheduleUtils';
+import {
+  formatDateDMY,
+  formatDateTime24h,
+  formatMonthMY,
+  roleLabel,
+} from '../utils/scheduleUtils';
 import { formatCurrencyVND } from '../utils/takeawayUtils';
 import { ClearableInput } from './ClearableFields';
+import { MonthInputMY } from './DateTimeInputs';
 import type { PayrollEstimateTrigger } from '../utils/taskNavigation';
 
 interface EstimatedPayrollViewProps {
@@ -69,6 +76,7 @@ interface EstimatedPayrollViewProps {
   users: UserProfile[];
   shifts: KioskShift[];
   attendances: KioskAttendance[];
+  overtimeRequests?: OvertimeRequest[];
   openings?: OpeningEvent[];
   assignments?: Assignment[];
   openingAttendances?: OpeningAttendance[];
@@ -117,6 +125,7 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
   users,
   shifts,
   attendances,
+  overtimeRequests = [],
   openings = [],
   assignments = [],
   openingAttendances = [],
@@ -244,6 +253,7 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
         kiosks,
         shifts,
         attendances,
+        overtimeRequests,
         openings,
         assignments,
         openingAttendances,
@@ -266,6 +276,7 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
       kiosks,
       shifts,
       attendances,
+      overtimeRequests,
       openings,
       assignments,
       openingAttendances,
@@ -300,6 +311,7 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
         kiosks,
         shifts,
         attendances,
+        overtimeRequests,
         openings,
         assignments,
         openingAttendances,
@@ -325,6 +337,7 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
       kiosks,
       shifts,
       attendances,
+      overtimeRequests,
       openings,
       assignments,
       openingAttendances,
@@ -513,6 +526,7 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
         kiosks,
         shifts,
         attendances,
+        overtimeRequests,
         openings,
         assignments,
         openingAttendances,
@@ -539,6 +553,7 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
     kiosks,
     shifts,
     attendances,
+    overtimeRequests,
     openings,
     assignments,
     openingAttendances,
@@ -679,6 +694,8 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
       'Ca xếp lịch',
       'Giờ công thực tế',
       'Lương ca tạm tính (VNĐ)',
+      'Phút tăng ca duyệt',
+      'Lương tăng ca (VNĐ)',
       'Lương ca dự kiến tháng (VNĐ)',
       'Phụ cấp (VNĐ)',
       'Thưởng (VNĐ)',
@@ -707,6 +724,8 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
           r.scheduledShiftCount,
           r.workedHoursTotal,
           r.workedShiftPayVnd,
+          r.overtimeMinutesTotal || 0,
+          r.overtimePayVnd || 0,
           r.projectedShiftPayVnd,
           r.allowancesVnd,
           r.bonusesVnd,
@@ -873,11 +892,11 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
             <label htmlFor="est-payroll-month" className="block text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 mb-1">
               Kỳ lương tháng
             </label>
-            <input
+            <MonthInputMY
               id="est-payroll-month"
-              type="month"
               value={targetMonth}
-              onChange={(e) => setTargetMonth(e.target.value || getCurrentYearMonth())}
+              onChange={(ym) => setTargetMonth(ym || getCurrentYearMonth())}
+              ariaLabel="Chọn kỳ lương tháng"
               className="w-full h-10 px-3 rounded-xl border border-[#dfd5c5] dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs font-mono font-semibold tabular-nums text-zinc-900 dark:text-zinc-100"
             />
           </div>
@@ -948,7 +967,7 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
               <>
                 <span className="font-bold text-zinc-900 dark:text-zinc-50 inline-flex items-center gap-1.5">
                   <FileCheck2 className="w-4 h-4 text-[#c2410c] dark:text-orange-400 shrink-0" />
-                  <span>Trạng thái chốt kỳ {targetMonth}</span>
+                  <span>Trạng thái chốt kỳ {formatMonthMY(targetMonth)}</span>
                 </span>
                 <span aria-hidden="true" className="text-zinc-400">·</span>
                 <span className="font-mono tabular-nums text-zinc-700 dark:text-zinc-300">
@@ -974,9 +993,7 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
                 <span aria-hidden="true" className="text-zinc-400">·</span>
                 <span className="text-zinc-600 dark:text-zinc-300 tabular-nums">
                   Chốt bởi {currentPeriod.closedByName} lúc{' '}
-                  {currentPeriod.closedAt
-                    ? new Date(currentPeriod.closedAt).toLocaleString('vi-VN')
-                    : '—'}
+                  {currentPeriod.closedAt ? formatDateTime24h(currentPeriod.closedAt) : '—'}
                 </span>
               </>
             ) : currentPeriod?.status === 'reopened' ? (
@@ -1000,7 +1017,7 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
                 </span>
                 <span aria-hidden="true" className="text-zinc-400">·</span>
                 <span className="text-zinc-500 dark:text-zinc-400">
-                  Số liệu đang cập nhật trực tiếp theo chấm công, phụ cấp và ứng lương
+                  Số liệu đang cập nhật trực tiếp theo chấm công, tăng ca, phụ cấp và ứng lương
                 </span>
               </>
             )}
@@ -1013,7 +1030,7 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
           )}
           {selectedStoreKey !== 'all' && currentPeriod?.status === 'locked' && (
             <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-              Chấm công, điều chỉnh công, phân ca/đổi ca, phụ cấp/thưởng/khấu trừ và ứng lương tháng {targetMonth} của đơn vị này đang được khóa.
+              Chấm công, điều chỉnh công, phân ca/đổi ca, phụ cấp/thưởng/khấu trừ và ứng lương tháng {formatMonthMY(targetMonth)} của đơn vị này đang được khóa.
             </p>
           )}
           {!canCloseSelectedUnit && (
@@ -1086,7 +1103,10 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
             {formatCurrencyVND(summary.totalEstimatedNetToDateVnd)}
           </div>
           <div className="text-[11px] text-orange-100/90 mt-1 tabular-nums">
-            Lương ca đã chấm: {formatCurrencyVND(summary.totalWorkedShiftPayVnd)}
+            Lương ca: {formatCurrencyVND(summary.totalWorkedShiftPayVnd)}
+            {summary.totalOvertimePayVnd > 0
+              ? ` · Tăng ca: +${formatCurrencyVND(summary.totalOvertimePayVnd)}`
+              : ''}
           </div>
         </div>
 
@@ -1100,12 +1120,15 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
           </div>
           <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1 tabular-nums">
             Lương ca đủ lịch: {formatCurrencyVND(summary.totalProjectedShiftPayVnd)}
+            {summary.totalOvertimePayVnd > 0
+              ? ` · OT: +${formatCurrencyVND(summary.totalOvertimePayVnd)}`
+              : ''}
           </div>
         </div>
 
         <div className="rounded-2xl bg-[#fdfcfa] dark:bg-[#28292c] border border-[#e6dfd3] dark:border-zinc-800 p-4">
           <div className="flex items-center justify-between gap-2 text-zinc-500 dark:text-zinc-400">
-            <span className="text-xs font-semibold">Nhân sự &amp; Ca làm kỳ {targetMonth}</span>
+            <span className="text-xs font-semibold">Nhân sự &amp; Ca làm kỳ {formatMonthMY(targetMonth)}</span>
             <Users className="w-4 h-4 text-[#c2410c] dark:text-orange-400 shrink-0" />
           </div>
           <div className="text-2xl font-bold font-mono tabular-nums text-zinc-900 dark:text-zinc-50 mt-1.5">
@@ -1292,6 +1315,11 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
                         </td>
                         <td className="py-3 px-3 text-right font-mono font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
                           <div>{formatCurrencyVND(row.workedShiftPayVnd)}</div>
+                          {row.overtimePayVnd > 0 && (
+                            <div className="text-[10.5px] font-semibold text-amber-700 dark:text-amber-400">
+                              +OT ({row.overtimeMinutesTotal}p): {formatCurrencyVND(row.overtimePayVnd)}
+                            </div>
+                          )}
                           {!row.hasRateConfigured && (
                             <div className="text-[10px] font-sans text-amber-700 dark:text-amber-400">
                               Chưa cấu hình giá ca
@@ -1406,6 +1434,11 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
                       <div className="font-mono font-semibold text-zinc-900 dark:text-zinc-100">
                         {formatCurrencyVND(row.workedShiftPayVnd)}
                       </div>
+                      {row.overtimePayVnd > 0 && (
+                        <div className="text-[10px] font-mono font-semibold text-amber-700 dark:text-amber-400">
+                          +OT {formatCurrencyVND(row.overtimePayVnd)}
+                        </div>
+                      )}
                     </div>
                     <div>
                       <div className="text-zinc-500 dark:text-zinc-400">PC &amp; Thưởng</div>
@@ -1434,7 +1467,7 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <h3 className="text-base font-bold text-zinc-900 dark:text-zinc-50 truncate">
-                  Chi tiết bảng lương kỳ {targetMonth} · {detailRow.user.internalName}
+                  Chi tiết bảng lương kỳ {formatMonthMY(targetMonth)} · {detailRow.user.internalName}
                 </h3>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
                   {roleLabel(detailRow.role)} · {detailRow.primaryStoreName} · Chuẩn {detailRow.standardDays} ngày công ({detailRow.standardDaysSourceLabel})
@@ -1488,7 +1521,7 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
                             Chốt thực lĩnh: <span className="font-mono font-bold text-zinc-900 dark:text-zinc-100">{formatCurrencyVND(payslip.netPayVnd)}</span>
                             {' · '}
                             {payslip.periodStatus === 'locked'
-                              ? `Chốt lúc ${new Date(payslip.closedAt).toLocaleString('vi-VN')} bởi ${payslip.closedByName}`
+                              ? `Chốt lúc ${formatDateTime24h(payslip.closedAt)} bởi ${payslip.closedByName}`
                               : 'Đã mở khóa điều chỉnh (chờ chốt lại)'}
                           </div>
                         </div>
@@ -1573,12 +1606,15 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
             {/* Summary Strip */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <div className="rounded-xl border border-[#e6dfd3] dark:border-zinc-800 bg-white dark:bg-zinc-950 p-3">
-                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">Lương ca tạm tính</div>
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">Lương ca &amp; Tăng ca</div>
                 <div className="text-sm font-mono font-bold tabular-nums text-zinc-900 dark:text-zinc-100 mt-0.5">
-                  {formatCurrencyVND(detailRow.workedShiftPayVnd)}
+                  {formatCurrencyVND(detailRow.workedShiftPayVnd + (detailRow.overtimePayVnd || 0))}
                 </div>
                 <div className="text-[10px] text-zinc-400 tabular-nums">
                   {detailRow.workedShiftCount}/{detailRow.scheduledShiftCount} ca ({detailRow.workedHoursTotal}h)
+                  {detailRow.overtimePayVnd > 0
+                    ? ` · OT ${detailRow.overtimeMinutesTotal}p (+${formatCurrencyVND(detailRow.overtimePayVnd)})`
+                    : ''}
                 </div>
               </div>
               <div className="rounded-xl border border-[#e6dfd3] dark:border-zinc-800 bg-white dark:bg-zinc-950 p-3">
@@ -1621,7 +1657,7 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
 
               {detailRow.shiftDetails.length === 0 ? (
                 <div className="rounded-xl border border-[#e6dfd3] dark:border-zinc-800 bg-white dark:bg-zinc-950 p-4 text-xs text-zinc-500 dark:text-zinc-400 text-center">
-                  Nhân sự chưa được phân ca làm việc nào trong tháng {targetMonth}.
+                  Nhân sự chưa được phân ca làm việc nào trong tháng {formatMonthMY(targetMonth)}.
                 </div>
               ) : (
                 <div className="rounded-xl border border-[#e6dfd3] dark:border-zinc-800 bg-white dark:bg-zinc-950 overflow-hidden divide-y divide-[#efe8dc] dark:divide-zinc-800 max-h-64 overflow-y-auto">
@@ -1629,10 +1665,10 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
                     <div key={s.shiftId} className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
                       <div className="min-w-0">
                         <div className="font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
-                          {s.workDate} · {s.shiftName} ({s.startTime}–{s.endTime})
+                          {formatDateDMY(s.workDate)} · {s.shiftName} ({s.startTime}–{s.endTime})
                         </div>
                         <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                          {kioskNameMap.get(s.kioskId) || 'Quầy Takeaway'} ·{' '}
+                          {kioskNameMap.get(s.kioskId) || 'Điểm làm việc'} ·{' '}
                           {s.isConfigured
                             ? `${s.matchedSlotName}: ${formatCurrencyVND(s.rateAmount)}/${s.unitType === 'per_hour' ? 'h' : 'ca'}`
                             : 'Chưa đặt đơn giá ca'}
@@ -1643,13 +1679,18 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
                               : `Đang trong ca (${s.workedHours}h)`
                             : 'Chưa chấm công'}
                         </div>
+                        {s.overtimePayVnd > 0 && (
+                          <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 tabular-nums mt-0.5">
+                            Tăng ca đã duyệt: {s.overtimeMinutes} phút × {s.overtimeMultiplier}x (+{formatCurrencyVND(s.overtimePayVnd)})
+                          </div>
+                        )}
                       </div>
                       <div className="text-right font-mono tabular-nums shrink-0">
                         <div className="font-bold text-zinc-900 dark:text-zinc-100">
-                          {formatCurrencyVND(s.accruedToNowPayVnd)}
+                          {formatCurrencyVND(s.accruedToNowPayVnd + (s.overtimePayVnd || 0))}
                         </div>
                         <div className="text-[10px] text-zinc-400">
-                          Dự kiến: {formatCurrencyVND(s.projectedPayVnd)}
+                          Dự kiến: {formatCurrencyVND(s.projectedPayVnd + (s.overtimePayVnd || 0))}
                         </div>
                       </div>
                     </div>
@@ -1712,7 +1753,7 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
               <div>
                 <h3 className="text-base font-bold text-zinc-900 dark:text-zinc-50 flex items-center gap-2">
                   <Lock className="w-4 h-4 text-[#c2410c] dark:text-orange-400" />
-                  <span>Chốt kỳ lương tháng {targetMonth}</span>
+                  <span>Chốt kỳ lương tháng {formatMonthMY(targetMonth)}</span>
                 </h3>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
                   Kiểm tra cảnh báo dữ liệu trước khi phát hành phiếu lương chính thức và khóa kỳ lương.
@@ -1840,7 +1881,7 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
             </div>
 
             <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-              Sau khi chốt kỳ lương, toàn bộ chấm công, đơn điều chỉnh, phân ca/đổi ca, phụ cấp/thưởng/khấu trừ và ứng lương của tháng {targetMonth} tại đơn vị đã chọn sẽ bị khóa.
+              Sau khi chốt kỳ lương, toàn bộ chấm công, đơn điều chỉnh, phân ca/đổi ca, phụ cấp/thưởng/khấu trừ và ứng lương của tháng {formatMonthMY(targetMonth)} tại đơn vị đã chọn sẽ bị khóa.
             </p>
 
             {closingError && (
@@ -1884,7 +1925,7 @@ export const EstimatedPayrollView: React.FC<EstimatedPayrollViewProps> = ({
               <div>
                 <h3 className="text-base font-bold text-zinc-900 dark:text-zinc-50 flex items-center gap-2">
                   <Unlock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                  <span>Mở khóa kỳ lương tháng {targetMonth}</span>
+                  <span>Mở khóa kỳ lương tháng {formatMonthMY(targetMonth)}</span>
                 </h3>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
                   Cho phép chỉnh sửa lại chấm công, phụ cấp và ứng lương cho kỳ đã chốt.

@@ -39,7 +39,9 @@ export function auditModuleLabel(module: AuditLogModule): string {
     case 'opening':
       return 'Khai Trương';
     case 'takeaway':
-      return 'Quầy Takeaway';
+      return 'HRM';
+    case 'catalog':
+      return 'Danh mục';
     case 'config':
       return 'Cấu hình';
     default:
@@ -60,7 +62,7 @@ export function auditTargetTypeLabel(targetType: AuditLogTargetType): string {
     case 'kiosk_shift':
       return 'Ca Takeaway';
     case 'kiosk_shift_swap':
-      return 'Đổi / Nhường ca';
+      return 'Đổi / Thay ca';
     case 'kiosk_checklist_template':
       return 'Mẫu Checklist quầy';
     case 'kiosk_checklist_submission':
@@ -69,6 +71,8 @@ export function auditTargetTypeLabel(targetType: AuditLogTargetType): string {
       return 'Chấm công GPS';
     case 'attendance_adjustment':
       return 'Bổ sung chấm công';
+    case 'overtime_request':
+      return 'Đề xuất tăng ca (OT)';
     case 'salary_advance':
       return 'Ứng lương';
     case 'payroll_standard_days':
@@ -89,6 +93,12 @@ export function auditTargetTypeLabel(targetType: AuditLogTargetType): string {
       return 'Cấu hình mã nhân viên';
     case 'unit':
       return 'Đơn vị';
+    case 'shift_catalog':
+      return 'Ca làm việc';
+    case 'job_title':
+      return 'Chức danh';
+    case 'leave_type':
+      return 'Loại ngày nghỉ';
     case 'google_request':
       return 'Duyệt Google';
     case 'system':
@@ -131,11 +141,11 @@ export function auditActionLabel(actionType: AuditLogActionType): string {
     case 'kiosk_shift_delete':
       return 'Hủy ca Takeaway';
     case 'kiosk_shift_swap_request':
-      return 'Đề xuất đổi / nhường ca';
+      return 'Đề xuất đổi / thay ca';
     case 'kiosk_shift_swap_respond':
       return 'Đồng nghiệp phản hồi đổi ca';
     case 'kiosk_shift_swap_review':
-      return 'Duyệt đổi / nhường ca';
+      return 'Duyệt đổi / thay ca';
     case 'kiosk_shift_swap_cancel':
       return 'Hủy yêu cầu đổi ca';
     case 'kiosk_checklist_template_save':
@@ -152,6 +162,12 @@ export function auditActionLabel(actionType: AuditLogActionType): string {
       return 'Duyệt bổ sung chấm công';
     case 'attendance_adjust_cancel':
       return 'Hủy đề xuất bổ sung công';
+    case 'overtime_request':
+      return 'Đề xuất tăng ca (OT)';
+    case 'overtime_review':
+      return 'Duyệt tăng ca (OT)';
+    case 'overtime_cancel':
+      return 'Hủy đề xuất tăng ca (OT)';
     case 'salary_advance_request':
       return 'Đề xuất ứng lương';
     case 'salary_advance_review':
@@ -204,6 +220,30 @@ export function auditActionLabel(actionType: AuditLogActionType): string {
       return 'Đổi trạng thái đơn vị';
     case 'unit_delete':
       return 'Xóa đơn vị';
+    case 'shift_catalog_create':
+      return 'Tạo ca làm việc';
+    case 'shift_catalog_update':
+      return 'Cập nhật ca làm việc';
+    case 'shift_catalog_toggle':
+      return 'Đổi trạng thái ca làm việc';
+    case 'shift_catalog_delete':
+      return 'Xóa ca làm việc';
+    case 'job_title_create':
+      return 'Tạo chức danh';
+    case 'job_title_update':
+      return 'Cập nhật chức danh';
+    case 'job_title_toggle':
+      return 'Đổi trạng thái chức danh';
+    case 'job_title_delete':
+      return 'Xóa chức danh';
+    case 'leave_type_create':
+      return 'Tạo loại ngày nghỉ';
+    case 'leave_type_update':
+      return 'Cập nhật loại ngày nghỉ';
+    case 'leave_type_toggle':
+      return 'Đổi trạng thái loại ngày nghỉ';
+    case 'leave_type_delete':
+      return 'Xóa loại ngày nghỉ';
     case 'system_sync':
       return 'Đồng bộ hệ thống';
     case 'system_import':
@@ -299,6 +339,11 @@ export function computeUserChanges(
   if (patch.department !== undefined) {
     candidates.push(createAuditChange('department', 'Bộ phận', prev.department, patch.department));
   }
+  if (patch.jobTitleName !== undefined) {
+    candidates.push(
+      createAuditChange('jobTitleName', 'Chức danh', prev.jobTitleName || '', patch.jobTitleName)
+    );
+  }
   if (patch.phone !== undefined) {
     candidates.push(createAuditChange('phone', 'Số điện thoại', prev.phone, patch.phone));
   }
@@ -322,9 +367,19 @@ export function computeUserChanges(
       )
     );
   }
+  if (patch.canViewCatalogs !== undefined) {
+    candidates.push(
+      createAuditChange(
+        'canViewCatalogs',
+        'Quyền xem Danh mục',
+        prev.canViewCatalogs ? 'Bật' : 'Tắt',
+        patch.canViewCatalogs ? 'Bật' : 'Tắt'
+      )
+    );
+  }
   if (patch.allowedWorkspaces !== undefined) {
     const fmt = (ws?: string[]) =>
-      (ws || []).map((w) => (w === 'takeaway' ? 'Quầy Takeaway' : 'Khai Trương')).join(', ');
+      (ws || []).map((w) => (w === 'takeaway' ? 'HRM' : 'Khai Trương')).join(', ');
     candidates.push(
       createAuditChange(
         'allowedWorkspaces',

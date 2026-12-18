@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CalendarOff, Check, Pencil, Plus, Trash2, UserCheck, X } from 'lucide-react';
 import type {
+  LeaveTypeItem,
   StaffDayOff,
   StaffDayOffPayloadInput,
   StaffDayOffUpdateInput,
@@ -15,6 +16,7 @@ import {
   toggleDayOffSession,
 } from '../utils/scheduleUtils';
 import { DateRangeInput } from './DateRangeInput';
+import { DateInputDMY } from './DateTimeInputs';
 import { ClearableInput } from './ClearableFields';
 import { compareUsersByRoleAndVietnameseName } from '../lib/firestoreSyncMappers';
 
@@ -24,6 +26,7 @@ interface DayOffDrawerProps {
   canManageSchedule: boolean;
   users: UserProfile[];
   dayOffs: StaffDayOff[];
+  leaveTypes?: LeaveTypeItem[];
   onClose: () => void;
   onSaveDayOffs: (payload: StaffDayOffPayloadInput) => Promise<void>;
   onUpdateDayOff: (payload: StaffDayOffUpdateInput) => Promise<void>;
@@ -43,6 +46,7 @@ export const DayOffDrawer: React.FC<DayOffDrawerProps> = ({
   canManageSchedule,
   users,
   dayOffs,
+  leaveTypes = [],
   onClose,
   onSaveDayOffs,
   onUpdateDayOff,
@@ -53,6 +57,7 @@ export const DayOffDrawer: React.FC<DayOffDrawerProps> = ({
   const [startDate, setStartDate] = useState<string>(todayYMD);
   const [endDate, setEndDate] = useState<string>(todayYMD);
   const [sessions, setSessions] = useState<WorkSession[]>(['full_day']);
+  const [leaveTypeId, setLeaveTypeId] = useState<string>('');
   const [reason, setReason] = useState<string>('');
   const [listFilterUser, setListFilterUser] = useState<string>('all');
   const [submitting, setSubmitting] = useState(false);
@@ -60,9 +65,15 @@ export const DayOffDrawer: React.FC<DayOffDrawerProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editWorkDate, setEditWorkDate] = useState<string>(todayYMD);
   const [editSession, setEditSession] = useState<WorkSession>('full_day');
+  const [editLeaveTypeId, setEditLeaveTypeId] = useState<string>('');
   const [editReason, setEditReason] = useState<string>('');
   const [savingEdit, setSavingEdit] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const activeLeaveTypes = useMemo(
+    () => leaveTypes.filter((lt) => lt.isActive),
+    [leaveTypes]
+  );
 
   useEffect(() => {
     if (isOpen) {
@@ -70,9 +81,11 @@ export const DayOffDrawer: React.FC<DayOffDrawerProps> = ({
       setStartDate(todayYMD);
       setEndDate(todayYMD);
       setSessions(['full_day']);
+      setLeaveTypeId('');
       setReason('');
       setListFilterUser(canManageSchedule ? 'all' : currentUser.id);
       setEditingId(null);
+      setEditLeaveTypeId('');
       setError(null);
     }
   }, [isOpen, currentUser.id, canManageSchedule, todayYMD]);
@@ -104,13 +117,17 @@ export const DayOffDrawer: React.FC<DayOffDrawerProps> = ({
     setError(null);
     setSubmitting(true);
     try {
+      const matchedLeave = leaveTypes.find((lt) => lt.id === leaveTypeId);
       await onSaveDayOffs({
         userId: canManageSchedule ? targetUserId : currentUser.id,
         startDate,
         endDate,
         sessions,
+        leaveTypeId: matchedLeave?.id || '',
+        leaveTypeName: matchedLeave?.name || '',
         reason: reason.trim(),
       });
+      setLeaveTypeId('');
       setReason('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể lưu lịch off.');
@@ -124,6 +141,7 @@ export const DayOffDrawer: React.FC<DayOffDrawerProps> = ({
     setEditingId(item.id);
     setEditWorkDate(item.workDate);
     setEditSession(item.session);
+    setEditLeaveTypeId(item.leaveTypeId || '');
     setEditReason(item.reason || '');
   }
 
@@ -133,10 +151,13 @@ export const DayOffDrawer: React.FC<DayOffDrawerProps> = ({
     setError(null);
     setSavingEdit(true);
     try {
+      const matchedLeave = leaveTypes.find((lt) => lt.id === editLeaveTypeId);
       await onUpdateDayOff({
         id: editingId,
         workDate: editWorkDate,
         session: editSession,
+        leaveTypeId: matchedLeave?.id || '',
+        leaveTypeName: matchedLeave?.name || '',
         reason: editReason.trim(),
       });
       setEditingId(null);
@@ -268,6 +289,27 @@ export const DayOffDrawer: React.FC<DayOffDrawerProps> = ({
               </p>
             </div>
 
+            {activeLeaveTypes.length > 0 && (
+              <div>
+                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                  Loại ngày nghỉ (từ Danh mục)
+                </label>
+                <select
+                  value={leaveTypeId}
+                  onChange={(e) => setLeaveTypeId(e.target.value)}
+                  className="w-full h-10 px-3 text-sm bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
+                >
+                  <option value="">-- Không chọn / Nghỉ thường --</option>
+                  {activeLeaveTypes.map((lt) => (
+                    <option key={lt.id} value={lt.id}>
+                      {lt.name}
+                      {lt.isPaid ? ' (Có lương)' : ' (Không lương)'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <div>
               <div className="flex items-center justify-between gap-2 mb-1">
                 <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
@@ -368,12 +410,13 @@ export const DayOffDrawer: React.FC<DayOffDrawerProps> = ({
                             <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1">
                               Ngày nghỉ
                             </label>
-                            <input
-                              type="date"
+                            <DateInputDMY
                               required
                               value={editWorkDate}
-                              onChange={(e) => setEditWorkDate(e.target.value)}
-                              className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
+                              onChange={(next) => setEditWorkDate(next)}
+                              ariaLabel="Ngày nghỉ"
+                              className="w-full"
+                              inputClassName="w-full h-9 pl-2.5 pr-8 text-xs font-mono tabular-nums bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
                             />
                           </div>
                           <div>
@@ -393,6 +436,29 @@ export const DayOffDrawer: React.FC<DayOffDrawerProps> = ({
                             </select>
                           </div>
                         </div>
+
+                        {leaveTypes.length > 0 && (
+                          <div>
+                            <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                              Loại ngày nghỉ
+                            </label>
+                            <select
+                              value={editLeaveTypeId}
+                              onChange={(e) => setEditLeaveTypeId(e.target.value)}
+                              className="w-full h-9 px-2.5 text-xs bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
+                            >
+                              <option value="">-- Không chọn --</option>
+                              {leaveTypes
+                                .filter((lt) => lt.isActive || lt.id === editLeaveTypeId)
+                                .map((lt) => (
+                                  <option key={lt.id} value={lt.id}>
+                                    {lt.name}
+                                    {lt.isPaid ? ' (Có lương)' : ' (Không lương)'}
+                                  </option>
+                                ))}
+                            </select>
+                          </div>
+                        )}
 
                         <div>
                           <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1">
@@ -449,6 +515,11 @@ export const DayOffDrawer: React.FC<DayOffDrawerProps> = ({
                           <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[11px] font-medium">
                             {sessionLabel(item.session)}
                           </span>
+                          {item.leaveTypeName && (
+                            <span className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 text-[11px] font-medium">
+                              {item.leaveTypeName}
+                            </span>
+                          )}
                           {canManageSchedule && (
                             <span className="font-medium text-orange-700 dark:text-orange-400 truncate">
                               · {person?.internalName || item.userId}

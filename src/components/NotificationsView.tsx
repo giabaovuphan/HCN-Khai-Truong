@@ -31,6 +31,7 @@ import {
   addDays,
   confirmationLabel,
   evaluateOpeningConfirmAction,
+  formatDateTime24h,
   formatFullDisplayDate,
   formatYMD,
   isUserPendingOpeningNoteConfirmation,
@@ -752,7 +753,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                     </div>
                     <p className="text-sm text-zinc-700 dark:text-zinc-300 mt-1">{notif.message}</p>
                     <div className="text-[11px] font-mono tabular-nums text-zinc-400 dark:text-zinc-500 mt-1.5">
-                      {new Date(notif.createdAt).toLocaleString('vi-VN')}
+                      {formatDateTime24h(notif.createdAt)}
                     </div>
                   </div>
 

@@ -103,14 +103,117 @@ export function getVisibleDatesForScale(anchorDate: string, scale: 'week' | 'mon
 
 export function formatDisplayDate(ymd: string): string {
   if (!ymd) return '';
-  const [, m, d] = ymd.split('-');
-  return `${d}/${m}`;
+  const match = String(ymd).trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return String(ymd);
+  return `${match[3]}/${match[2]}/${match[1]}`;
 }
 
 export function formatFullDisplayDate(ymd: string): string {
-  if (!ymd) return '';
-  const [y, m, d] = ymd.split('-');
+  return formatDisplayDate(ymd);
+}
+
+export function formatDateDMY(input: string | Date | null | undefined, fallback = ''): string {
+  if (!input) return fallback;
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (!trimmed) return fallback;
+    const ymdMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (ymdMatch) return `${ymdMatch[3]}/${ymdMatch[2]}/${ymdMatch[1]}`;
+    const dmyMatch = trimmed.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    if (dmyMatch) return trimmed;
+    const parsed = new Date(trimmed);
+    if (Number.isNaN(parsed.getTime())) return fallback || trimmed;
+    const d = String(parsed.getDate()).padStart(2, '0');
+    const m = String(parsed.getMonth() + 1).padStart(2, '0');
+    const y = parsed.getFullYear();
+    return `${d}/${m}/${y}`;
+  }
+  if (Number.isNaN(input.getTime())) return fallback;
+  const d = String(input.getDate()).padStart(2, '0');
+  const m = String(input.getMonth() + 1).padStart(2, '0');
+  const y = input.getFullYear();
   return `${d}/${m}/${y}`;
+}
+
+export function formatTime24h(input: string | Date | null | undefined, fallback = ''): string {
+  if (!input) return fallback;
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (!trimmed) return fallback;
+    const hmMatch = trimmed.match(/^([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/);
+    if (hmMatch) {
+      return `${hmMatch[1].padStart(2, '0')}:${hmMatch[2]}`;
+    }
+    const parsed = new Date(trimmed);
+    if (Number.isNaN(parsed.getTime())) return fallback || trimmed;
+    return `${String(parsed.getHours()).padStart(2, '0')}:${String(parsed.getMinutes()).padStart(2, '0')}`;
+  }
+  if (Number.isNaN(input.getTime())) return fallback;
+  return `${String(input.getHours()).padStart(2, '0')}:${String(input.getMinutes()).padStart(2, '0')}`;
+}
+
+export function formatDateTime24h(input: string | Date | null | undefined, fallback = ''): string {
+  if (!input) return fallback;
+  const dt = typeof input === 'string' ? new Date(input) : input;
+  if (Number.isNaN(dt.getTime())) {
+    return typeof input === 'string' && input.trim() ? input.trim() : fallback;
+  }
+  return `${formatDateDMY(dt)} ${formatTime24h(dt)}`;
+}
+
+export function formatMonthMY(ym: string | null | undefined, fallback = ''): string {
+  if (!ym) return fallback;
+  const match = String(ym).trim().match(/^(\d{4})-(0[1-9]|1[0-2])$/);
+  if (!match) return String(ym).trim() || fallback;
+  return `${match[2]}/${match[1]}`;
+}
+
+export function parseDateDMYToYMD(dmy: string): string | null {
+  const trimmed = String(dmy || '').trim();
+  const match = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (!match) return null;
+  const day = Number(match[1]);
+  const month = Number(match[2]);
+  const year = Number(match[3]);
+  if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
+  const dt = new Date(year, month - 1, day);
+  if (
+    Number.isNaN(dt.getTime()) ||
+    dt.getFullYear() !== year ||
+    dt.getMonth() !== month - 1 ||
+    dt.getDate() !== day
+  ) {
+    return null;
+  }
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+export function isValidTime24h(val: string): boolean {
+  return /^([01]\d|2[0-3]):([0-5]\d)$/.test(String(val || '').trim());
+}
+
+export function normalizeTime24hInput(val: string): string | null {
+  const trimmed = String(val || '').trim();
+  const colonMatch = trimmed.match(/^(\d{1,2}):(\d{1,2})$/);
+  if (colonMatch) {
+    const h = Number(colonMatch[1]);
+    const m = Number(colonMatch[2]);
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+      return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    }
+    return null;
+  }
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length === 4) {
+    const h = Number(digits.slice(0, 2));
+    const m = Number(digits.slice(2, 4));
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+      return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    }
+  }
+  return null;
 }
 
 export function sortUniqueDates(dates: string[]): string[] {

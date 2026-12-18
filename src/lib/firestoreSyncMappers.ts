@@ -10,10 +10,13 @@ import {
   resolveAllowedWorkspaces,
   resolveCanGoOpening,
   resolveCanScheduleOpenings,
+  resolveCanViewCatalogs,
   resolveDefaultWorkspace,
   resolveEffectiveUserStoreIds,
   sanitizeChecklistItems,
+  sanitizeHourlyRateVnd,
   sanitizeKioskIds,
+  sanitizeOvertimeMultiplier,
   sanitizePayrollShiftRates,
   sanitizeSafeHttpUrl,
   sanitizeShiftTemplates,
@@ -35,6 +38,8 @@ import {
   VALID_FEEDBACK_PRIORITIES,
   VALID_FEEDBACK_STATUSES,
   VALID_KIOSK_SHIFT_STATUSES,
+  VALID_OVERTIME_SCOPES,
+  VALID_OVERTIME_STATUSES,
   VALID_PAYROLL_ENTRY_KINDS,
   VALID_PAYROLL_PERIOD_STATUSES,
   VALID_PAYROLL_RECURRENCES,
@@ -45,6 +50,7 @@ import {
   VALID_SHIFT_SWAP_MODES,
   VALID_SHIFT_SWAP_STATUSES,
   VALID_USER_CHAT_STATE_TARGET_TYPES,
+  extractStoreIdFromUnitLocationId,
   inferAuditModuleFromAction,
 } from './firestoreValidation';
 import type {
@@ -70,6 +76,7 @@ import type {
   ChatScopeType,
   ConfirmationStatus,
   JoinRequestItem,
+  JobTitleItem,
   KioskAttendance,
   KioskChecklistItemOutcomeStatus,
   KioskChecklistPhase,
@@ -85,6 +92,7 @@ import type {
   KioskShiftSwapMode,
   KioskShiftSwapRequest,
   KioskShiftSwapStatus,
+  LeaveTypeItem,
   NotificationType,
   OfficialPayslip,
   OfficialPayslipLineItem,
@@ -93,6 +101,9 @@ import type {
   OpeningAttendance,
   OpeningEvent,
   OpeningStatus,
+  OvertimeRequest,
+  OvertimeRequestStatus,
+  OvertimeScopeKind,
   PayrollAdjustmentEntry,
   PayrollEntryKind,
   PayrollEntryRecurrence,
@@ -103,6 +114,7 @@ import type {
   PayslipStaffAckStatus,
   SalaryAdvanceRequest,
   SalaryAdvanceStatus,
+  ShiftCatalogItem,
   StaffCodeConfig,
   StaffDayOff,
   StaffPayrollRateConfig,
@@ -127,12 +139,15 @@ export interface RawStaffProfile {
   role: UserRole;
   canScheduleOpenings: boolean;
   canGoOpening: boolean;
+  canViewCatalogs: boolean;
   allowedWorkspaces: AppModuleId[];
   defaultWorkspace: AppModuleId;
   storeId: string;
   assignedStoreIds: string[];
   assignedKioskIds: string[];
   department: string;
+  jobTitleId?: string;
+  jobTitleName?: string;
   bio: string;
   avatarDataUrl: string;
   isActive: boolean;
@@ -251,6 +266,7 @@ export function mapStaffProfileDoc(d: FirestoreDocLike): RawStaffProfile {
     role,
     canScheduleOpenings: resolveCanScheduleOpenings(role, data.canScheduleOpenings),
     canGoOpening: resolveCanGoOpening(data.canGoOpening),
+    canViewCatalogs: resolveCanViewCatalogs(role, data.canViewCatalogs),
     allowedWorkspaces,
     defaultWorkspace: resolveDefaultWorkspace(data.defaultWorkspace, allowedWorkspaces),
     storeId: String(data.storeId || ''),
@@ -260,6 +276,10 @@ export function mapStaffProfileDoc(d: FirestoreDocLike): RawStaffProfile {
     }),
     assignedKioskIds: sanitizeKioskIds(data.assignedKioskIds),
     department: String(data.department || ''),
+    ...(typeof data.jobTitleId === 'string' && data.jobTitleId ? { jobTitleId: data.jobTitleId } : {}),
+    ...(typeof data.jobTitleName === 'string' && data.jobTitleName
+      ? { jobTitleName: data.jobTitleName }
+      : {}),
     bio: String(data.bio || ''),
     avatarDataUrl: String(data.avatarDataUrl || ''),
     isActive: Boolean(data.isActive),
@@ -340,6 +360,12 @@ export function mapDayOffDoc(d: FirestoreDocLike): StaffDayOff {
     userId: String(data.userId || ''),
     workDate: String(data.workDate || ''),
     session: (data.session as WorkSession) || 'full_day',
+    ...(typeof data.leaveTypeId === 'string' && data.leaveTypeId
+      ? { leaveTypeId: data.leaveTypeId }
+      : {}),
+    ...(typeof data.leaveTypeName === 'string' && data.leaveTypeName
+      ? { leaveTypeName: data.leaveTypeName }
+      : {}),
     reason: String(data.reason || ''),
     createdByUserId: String(data.createdByUserId || ''),
     createdAt: tsToIso(data.createdAt),
@@ -362,12 +388,31 @@ export function mapJoinRequestDoc(d: FirestoreDocLike): JoinRequestItem {
 
 export function mapStoreDoc(d: FirestoreDocLike): TakeawayStore {
   const data = d.data();
+  const unitType = normalizeUnitType(data.unitType);
   return {
     id: d.id,
     code: String(data.code || ''),
     name: String(data.name || ''),
-    unitType: normalizeUnitType(data.unitType),
+    unitType,
     address: String(data.address || ''),
+    lat:
+      unitType !== 'department' && data.lat !== null && data.lat !== undefined
+        ? Number(data.lat)
+        : null,
+    lng:
+      unitType !== 'department' && data.lng !== null && data.lng !== undefined
+        ? Number(data.lng)
+        : null,
+    mapsUrl: unitType !== 'department' ? sanitizeSafeHttpUrl(data.mapsUrl, 1000) : '',
+    ...(unitType !== 'department'
+      ? {
+          radiusMeters: clampRadiusMeters(data.radiusMeters),
+          checkInNotice: String(data.checkInNotice || ''),
+          shiftTemplates: Array.isArray(data.shiftTemplates)
+            ? sanitizeShiftTemplates(data.shiftTemplates)
+            : [],
+        }
+      : {}),
     notes: String(data.notes || ''),
     isActive: data.isActive !== false,
     createdBy: String(data.createdBy || ''),
@@ -400,9 +445,12 @@ export function mapTakeawayKioskDoc(d: FirestoreDocLike): TakeawayKiosk {
 export function mapKioskShiftDoc(d: FirestoreDocLike): KioskShift {
   const data = d.data();
   const rawStatus = String(data.status || 'scheduled') as KioskShiftStatus;
+  const kioskId = String(data.kioskId || '');
+  const storeId = String(data.storeId || extractStoreIdFromUnitLocationId(kioskId) || '');
   return {
     id: d.id,
-    kioskId: String(data.kioskId || ''),
+    kioskId,
+    ...(storeId ? { storeId } : {}),
     userId: String(data.userId || ''),
     workDate: String(data.workDate || ''),
     shiftTemplateId: String(data.shiftTemplateId || ''),
@@ -436,10 +484,13 @@ export function mapKioskAttendanceDoc(d: FirestoreDocLike): KioskAttendance {
   const data = d.data();
   const checkInStatusRaw = data.checkInStatus ? String(data.checkInStatus) : null;
   const checkOutStatusRaw = data.checkOutStatus ? String(data.checkOutStatus) : null;
+  const kioskId = String(data.kioskId || '');
+  const storeId = String(data.storeId || extractStoreIdFromUnitLocationId(kioskId) || '');
   return {
     id: d.id,
     shiftId: String(data.shiftId || ''),
-    kioskId: String(data.kioskId || ''),
+    kioskId,
+    ...(storeId ? { storeId } : {}),
     userId: String(data.userId || ''),
     workDate: String(data.workDate || ''),
     shiftName: String(data.shiftName || ''),
@@ -869,6 +920,57 @@ export function sortAttendanceAdjustmentsList(
   );
 }
 
+export function mapOvertimeRequestDoc(d: FirestoreDocLike): OvertimeRequest {
+  const data = d.data();
+  const rawStatus = String(data.status || 'pending') as OvertimeRequestStatus;
+  const rawScope = String(data.scope || data.scopeKind || 'both') as OvertimeScopeKind;
+  return {
+    id: d.id,
+    attendanceId: String(data.attendanceId || ''),
+    shiftId: String(data.shiftId || ''),
+    storeId: String(data.storeId || ''),
+    kioskId: String(data.kioskId || ''),
+    userId: String(data.userId || ''),
+    userUid: String(data.userUid || ''),
+    userName: String(data.userName || ''),
+    userCode: String(data.userCode || ''),
+    workDate: String(data.workDate || ''),
+    shiftName: String(data.shiftName || ''),
+    expectedStartTime: String(data.expectedStartTime || ''),
+    expectedEndTime: String(data.expectedEndTime || ''),
+    earlyMinutes: Math.max(0, Math.round(Number(data.earlyMinutes ?? 0) || 0)),
+    lateMinutes: Math.max(0, Math.round(Number(data.lateMinutes ?? 0) || 0)),
+    scope: VALID_OVERTIME_SCOPES.includes(rawScope) ? rawScope : 'both',
+    requestedMinutes: Math.max(0, Math.round(Number(data.requestedMinutes ?? 0) || 0)),
+    approvedMinutes: Math.max(0, Math.round(Number(data.approvedMinutes ?? 0) || 0)),
+    multiplier: data.multiplier == null ? null : sanitizeOvertimeMultiplier(data.multiplier),
+    reason: String(data.reason || ''),
+    status: VALID_OVERTIME_STATUSES.includes(rawStatus) ? rawStatus : 'pending',
+    reviewedByUserId: String(data.reviewedByUserId || ''),
+    reviewedByUid: String(data.reviewedByUid || ''),
+    reviewedByName: String(data.reviewedByName || ''),
+    reviewedAt: nullableTsToIso(data.reviewedAt),
+    reviewNote: String(data.reviewNote || ''),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
+
+export function sortOvertimeRequestsList(list: OvertimeRequest[]): OvertimeRequest[] {
+  const statusWeight: Record<OvertimeRequestStatus, number> = {
+    pending: 0,
+    approved: 1,
+    rejected: 2,
+    cancelled: 3,
+  };
+  return [...list].sort(
+    (a, b) =>
+      statusWeight[a.status] - statusWeight[b.status] ||
+      b.workDate.localeCompare(a.workDate) ||
+      b.createdAt.localeCompare(a.createdAt)
+  );
+}
+
 export function mapSalaryAdvanceDoc(d: FirestoreDocLike): SalaryAdvanceRequest {
   const data = d.data();
   const rawStatus = String(data.status || 'pending') as SalaryAdvanceStatus;
@@ -1037,12 +1139,14 @@ export function mapPayrollStandardDaysDoc(d: FirestoreDocLike): PayrollStandardD
 
 export function mapStaffPayrollRateDoc(d: FirestoreDocLike): StaffPayrollRateConfig {
   const data = d.data();
+  const hourlyRateVnd = sanitizeHourlyRateVnd(data.hourlyRateVnd);
   return {
     id: d.id,
     userId: String(data.userId || d.id),
     userName: String(data.userName || ''),
     storeId: String(data.storeId || ''),
     shiftRates: sanitizePayrollShiftRates(data.shiftRates),
+    ...(hourlyRateVnd > 0 ? { hourlyRateVnd } : {}),
     note: String(data.note || ''),
     updatedByUserId: String(data.updatedByUserId || ''),
     updatedByUid: String(data.updatedByUid || ''),
@@ -1281,6 +1385,13 @@ export function mapOfficialPayslipDoc(d: FirestoreDocLike): OfficialPayslip {
         hasCheckedIn: Boolean(s.hasCheckedIn),
         hasCheckedOut: Boolean(s.hasCheckedOut),
         ...(Boolean(s.hasTimeAnomaly) ? { hasTimeAnomaly: true } : {}),
+        ...(Number(s.overtimeMinutes ?? 0) > 0
+          ? {
+              overtimeMinutes: Math.max(0, Math.round(Number(s.overtimeMinutes ?? 0))),
+              overtimeMultiplier: sanitizeOvertimeMultiplier(s.overtimeMultiplier),
+              overtimePayVnd: Math.max(0, Math.round(Number(s.overtimePayVnd ?? 0))),
+            }
+          : {}),
       };
     });
 
@@ -1304,6 +1415,12 @@ export function mapOfficialPayslipDoc(d: FirestoreDocLike): OfficialPayslip {
     plannedHoursTotal: Math.round((Number(data.plannedHoursTotal ?? 0) || 0) * 100) / 100,
     workedHoursTotal: Math.round((Number(data.workedHoursTotal ?? 0) || 0) * 100) / 100,
     workedShiftPayVnd: Math.max(0, Math.round(Number(data.workedShiftPayVnd ?? 0) || 0)),
+    ...(Number(data.overtimeMinutesTotal ?? 0) > 0 || Number(data.overtimePayVnd ?? 0) > 0
+      ? {
+          overtimeMinutesTotal: Math.max(0, Math.round(Number(data.overtimeMinutesTotal ?? 0))),
+          overtimePayVnd: Math.max(0, Math.round(Number(data.overtimePayVnd ?? 0))),
+        }
+      : {}),
     allowancesVnd: Math.max(0, Math.round(Number(data.allowancesVnd ?? 0) || 0)),
     bonusesVnd: Math.max(0, Math.round(Number(data.bonusesVnd ?? 0) || 0)),
     deductionsVnd: Math.max(0, Math.round(Number(data.deductionsVnd ?? 0) || 0)),
@@ -1451,8 +1568,80 @@ export function mapUserChatStateDoc(d: FirestoreDocLike): UserChatState {
   };
 }
 
+export function mapShiftCatalogDoc(d: FirestoreDocLike): ShiftCatalogItem {
+  const data = d.data();
+  const earlyRaw = Number(data.earlyCheckInMinutes);
+  const lateRaw = Number(data.lateGraceMinutes);
+  return {
+    id: d.id,
+    code: String(data.code || ''),
+    name: String(data.name || ''),
+    startTime: String(data.startTime || '07:00'),
+    endTime: String(data.endTime || '12:00'),
+    earlyCheckInMinutes: Number.isFinite(earlyRaw)
+      ? Math.max(0, Math.min(180, Math.round(earlyRaw)))
+      : 30,
+    lateGraceMinutes: Number.isFinite(lateRaw)
+      ? Math.max(0, Math.min(180, Math.round(lateRaw)))
+      : 10,
+    notes: String(data.notes || ''),
+    isActive: data.isActive !== false,
+    createdBy: String(data.createdBy || ''),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
 
+export function sortShiftCatalogsList(list: ShiftCatalogItem[]): ShiftCatalogItem[] {
+  return [...list].sort(
+    (a, b) =>
+      Number(b.isActive) - Number(a.isActive) ||
+      a.startTime.localeCompare(b.startTime) ||
+      compareNaturalCodeOrName(a.code, b.code, a.name, b.name)
+  );
+}
 
+export function mapJobTitleDoc(d: FirestoreDocLike): JobTitleItem {
+  const data = d.data();
+  return {
+    id: d.id,
+    code: String(data.code || ''),
+    name: String(data.name || ''),
+    notes: String(data.notes || ''),
+    isActive: data.isActive !== false,
+    createdBy: String(data.createdBy || ''),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
 
+export function sortJobTitlesList(list: JobTitleItem[]): JobTitleItem[] {
+  return [...list].sort(
+    (a, b) =>
+      Number(b.isActive) - Number(a.isActive) ||
+      compareNaturalCodeOrName(a.code, b.code, a.name, b.name)
+  );
+}
 
+export function mapLeaveTypeDoc(d: FirestoreDocLike): LeaveTypeItem {
+  const data = d.data();
+  return {
+    id: d.id,
+    code: String(data.code || ''),
+    name: String(data.name || ''),
+    isPaid: data.isPaid === true,
+    notes: String(data.notes || ''),
+    isActive: data.isActive !== false,
+    createdBy: String(data.createdBy || ''),
+    createdAt: tsToIso(data.createdAt),
+    updatedAt: tsToIso(data.updatedAt),
+  };
+}
 
+export function sortLeaveTypesList(list: LeaveTypeItem[]): LeaveTypeItem[] {
+  return [...list].sort(
+    (a, b) =>
+      Number(b.isActive) - Number(a.isActive) ||
+      compareNaturalCodeOrName(a.code, b.code, a.name, b.name)
+  );
+}

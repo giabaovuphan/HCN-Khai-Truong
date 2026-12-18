@@ -14,6 +14,7 @@ import { payslipAckStatusLabel } from '../lib/firestoreValidation';
 import {
   confirmationLabel,
   formatDateRunsSummary,
+  formatDateTime24h,
   formatFullDisplayDate,
   formatSessionsList,
   formatYMD,
@@ -213,7 +214,7 @@ export async function exportScheduleToExcel({
   workbook.creator = 'HCN Staff';
   workbook.created = new Date();
 
-  const generatedAtLabel = new Date().toLocaleString('vi-VN');
+  const generatedAtLabel = formatDateTime24h(new Date());
   const applySheetContextBanner = (
     ws: {
       columnCount: number;
@@ -463,7 +464,7 @@ export async function exportScheduleToPdf({
   doc.setFont(fontName, 'normal');
   doc.setFontSize(9.5);
   doc.setTextColor(71, 85, 105);
-  const generatedAt = new Date().toLocaleString('vi-VN');
+  const generatedAt = formatDateTime24h(new Date());
   doc.text(`Khung thời gian: ${dateWindowLabel}   |   Xuất lúc: ${generatedAt}`, 14, 22);
 
   const activeOpeningsCount = openings.filter((o) => o.status === 'active').length;
@@ -674,7 +675,7 @@ export async function exportAttendanceToPdf({
   });
 
   const summary = summarizeAttendancesForPdfReport(sortedAttendances, users);
-  const generatedAt = new Date().toLocaleString('vi-VN');
+  const generatedAt = formatDateTime24h(new Date());
 
   // Header
   doc.setFont(fontName, 'bold');
@@ -934,7 +935,11 @@ export async function exportEstimatedPayrollToExcel({
         stt: index + 1,
         code: neutralizeSpreadsheetCell(row.user.staffCode || ''),
         name: neutralizeSpreadsheetCell(row.user.internalName),
-        role: neutralizeSpreadsheetCell(roleLabel(row.role)),
+        role: neutralizeSpreadsheetCell(
+          row.user.jobTitleName
+            ? `${roleLabel(row.role)} · ${row.user.jobTitleName}`
+            : roleLabel(row.role)
+        ),
         store: neutralizeSpreadsheetCell(row.primaryStoreName),
         stdDays: row.standardDays,
         workedShifts: row.workedShiftCount,
@@ -973,7 +978,7 @@ export async function exportEstimatedPayrollToExcel({
     });
   }
 
-  const generatedAtLabel = new Date().toLocaleString('vi-VN');
+  const generatedAtLabel = formatDateTime24h(new Date());
   const metaParts = [`Kỳ lương: ${summary.targetMonth}`];
   if (scopeLabel && scopeLabel.trim()) metaParts.push(`Phạm vi: ${scopeLabel.trim()}`);
   metaParts.push(`Xuất lúc: ${generatedAtLabel}`);
@@ -1026,7 +1031,7 @@ export async function exportEstimatedPayrollToPdf({
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const hasUnicodeFont = await ensureVietnameseFonts(doc);
   const fontName = hasUnicodeFont ? 'DejaVuSans' : 'helvetica';
-  const generatedAt = new Date().toLocaleString('vi-VN');
+  const generatedAt = formatDateTime24h(new Date());
 
   doc.setFont(fontName, 'bold');
   doc.setFontSize(14.5);
@@ -1065,7 +1070,11 @@ export async function exportEstimatedPayrollToPdf({
   const bodyRows = summary.rows.map((r, i) => [
     String(i + 1),
     r.user.staffCode ? `${r.user.staffCode}\n${r.user.internalName}` : r.user.internalName,
-    `${roleLabel(r.role)}\n${r.primaryStoreName}`,
+    `${
+      r.user.jobTitleName
+        ? `${roleLabel(r.role)} (${r.user.jobTitleName})`
+        : roleLabel(r.role)
+    }\n${r.primaryStoreName}`,
     `${r.workedShiftCount}/${r.scheduledShiftCount}\n(${r.workedHoursTotal}h)`,
     fmtVnd(r.workedShiftPayVnd),
     fmtVnd(r.allowancesVnd + r.bonusesVnd),
@@ -1164,7 +1173,7 @@ export async function exportOfficialPayslipToPdf(params: {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const hasUnicodeFont = await ensureVietnameseFonts(doc);
   const fontName = hasUnicodeFont ? 'DejaVuSans' : 'helvetica';
-  const generatedAt = new Date().toLocaleString('vi-VN');
+  const generatedAt = formatDateTime24h(new Date());
 
   const [yearPart, monthPart] = (payslip.targetMonth || '').split('-');
   const monthLabel = monthPart && yearPart ? `${monthPart}/${yearPart}` : payslip.targetMonth;
@@ -1183,7 +1192,7 @@ export async function exportOfficialPayslipToPdf(params: {
     22.5
   );
   doc.text(
-    `Chốt kỳ lúc: ${new Date(payslip.closedAt).toLocaleString('vi-VN')} bởi ${payslip.closedByName || 'Quản lý'} · Xuất PDF: ${generatedAt}`,
+    `Chốt kỳ lúc: ${formatDateTime24h(payslip.closedAt)} bởi ${payslip.closedByName || 'Quản lý'} · Xuất PDF: ${generatedAt}`,
     14,
     27.5
   );
@@ -1380,7 +1389,7 @@ export async function exportMonthlyPunctualityToExcel({
   workbook.creator = 'HCN Staff';
   workbook.created = new Date();
 
-  const generatedAtLabel = new Date().toLocaleString('vi-VN');
+  const generatedAtLabel = formatDateTime24h(new Date());
   const applyBanner = (
     ws: {
       columnCount: number;
@@ -1560,7 +1569,7 @@ export async function exportMonthlyPunctualityToPdf({
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const hasUnicodeFont = await ensureVietnameseFonts(doc);
   const fontName = hasUnicodeFont ? 'DejaVuSans' : 'helvetica';
-  const generatedAt = new Date().toLocaleString('vi-VN');
+  const generatedAt = formatDateTime24h(new Date());
 
   doc.setFont(fontName, 'bold');
   doc.setFontSize(14.5);
@@ -1801,7 +1810,7 @@ export async function exportUnifiedScheduleToExcel(params: {
   ];
 
   const sourceText = (s: 'opening' | 'takeaway' | 'dayoff') =>
-    s === 'opening' ? 'Khai Trương' : s === 'takeaway' ? 'Quầy Takeaway' : 'Ngày nghỉ OFF';
+    s === 'opening' ? 'Khai Trương' : s === 'takeaway' ? 'HRM' : 'Ngày nghỉ OFF';
 
   if (params.items.length === 0) {
     ws.addRow({ title: 'Không có lịch trình khớp bộ lọc hiện tại' });
@@ -1834,7 +1843,7 @@ export async function exportUnifiedScheduleToExcel(params: {
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF4F4F5' } };
   });
 
-  const generatedAtLabel = new Date().toLocaleString('vi-VN');
+  const generatedAtLabel = formatDateTime24h(new Date());
   const metaTitle = `HCN STAFF — LỊCH TỔNG HỢP (${params.periodLabel})`;
   const metaSub = `${params.scopeLabel ? `Phạm vi: ${params.scopeLabel}   |   ` : ''}Xuất lúc: ${generatedAtLabel}`;
   ws.spliceRows(1, 0, [neutralizeSpreadsheetCell(metaTitle)], [neutralizeSpreadsheetCell(metaSub)], ['']);
@@ -1948,7 +1957,7 @@ export async function exportChecklistComplianceToExcel(params: {
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF4F4F5' } };
   });
 
-  const generatedAtLabel = new Date().toLocaleString('vi-VN');
+  const generatedAtLabel = formatDateTime24h(new Date());
   const metaTitle = `HCN STAFF — BÁO CÁO GIÁM SÁT CHECKLIST (${params.periodLabel})`;
   const metaSub = `${params.scopeLabel ? `Phạm vi: ${params.scopeLabel}   |   ` : ''}Xuất lúc: ${generatedAtLabel}`;
   ws.spliceRows(1, 0, [neutralizeSpreadsheetCell(metaTitle)], [neutralizeSpreadsheetCell(metaSub)], ['']);

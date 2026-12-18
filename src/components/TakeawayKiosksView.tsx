@@ -4,17 +4,12 @@ import {
   CalendarPlus,
   ChevronLeft,
   ChevronRight,
-  ClipboardCheck,
-  Clock,
   Copy,
-  Edit3,
   History,
   ListChecks,
   Loader2,
   Lock,
-  MapPin,
   Plus,
-  Power,
   RefreshCw,
   Search,
   Store,
@@ -32,6 +27,7 @@ import type {
   OpeningEvent,
   PayrollPeriod,
   SessionCapabilities,
+  ShiftCatalogItem,
   StaffDayOff,
   TakeawayKiosk,
   TakeawayKioskPayloadInput,
@@ -47,6 +43,22 @@ import {
   formatYMD,
   parseYMD,
 } from '../utils/scheduleUtils';
+import {
+  canUserManageKiosk,
+  filterScopedKiosks,
+  planWeeklyKioskShiftClone,
+} from '../utils/takeawayUtils';
+import { sortAuditLogsList, sortTakeawayKiosksList } from '../lib/firestoreSyncMappers';
+import {
+  canActorInterveneAttendance,
+  isDateInLockedPayrollPeriod,
+  unitTypeLabel,
+} from '../lib/firestoreValidation';
+import { auditActionLabel } from '../utils/auditUtils';
+import { AuditHistoryTimeline } from './AuditHistoryTimeline';
+import { ClearableInput } from './ClearableFields';
+import { DateInputDMY } from './DateTimeInputs';
+import { KioskShiftFormModal } from './KioskShiftFormModal';
 
 const WEEKDAY_SHORT_VI = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
 
@@ -57,31 +69,13 @@ function getSevenDayWindow(startYMD: string): string[] {
 function getWeekdayShortVi(ymd: string): string {
   return WEEKDAY_SHORT_VI[parseYMD(ymd).getDay()] || '';
 }
-import {
-  canUserManageKiosk,
-  filterScopedKiosks,
-  groupKiosksByStore,
-  planWeeklyKioskShiftClone,
-} from '../utils/takeawayUtils';
-import { sortAuditLogsList } from '../lib/firestoreSyncMappers';
-import {
-  canActorInterveneAttendance,
-  isDateInLockedPayrollPeriod,
-  unitTypeLabel,
-} from '../lib/firestoreValidation';
-import { auditActionLabel } from '../utils/auditUtils';
-import { AuditHistoryTimeline } from './AuditHistoryTimeline';
-import { ClearableInput } from './ClearableFields';
-import { KioskFormDrawer } from './KioskFormDrawer';
-import { KioskShiftFormModal } from './KioskShiftFormModal';
-import { StoreConfigModal } from './StoreConfigModal';
-import { ChecklistTemplateModal } from './ChecklistTemplateModal';
 
 interface TakeawayKiosksViewProps {
   currentUser?: UserProfile;
   sessionCapabilities: SessionCapabilities;
   stores?: TakeawayStore[];
   kiosks: TakeawayKiosk[];
+  shiftCatalogs?: ShiftCatalogItem[];
   shifts: KioskShift[];
   users: UserProfile[];
   openings: OpeningEvent[];
@@ -90,11 +84,13 @@ interface TakeawayKiosksViewProps {
   auditLogs?: AuditLogEntry[];
   kioskChecklistTemplates?: KioskChecklistTemplate[];
   payrollPeriods?: PayrollPeriod[];
+  canViewCatalogs?: boolean;
+  onOpenUnitsCatalog?: () => void;
   onLoadKioskHistory?: (kioskId?: string) => Promise<AuditLogEntry[]>;
-  apiFetch: <T = unknown>(url: string, options?: RequestInit) => Promise<T>;
-  onCreateKiosk: (payload: TakeawayKioskPayloadInput) => Promise<void>;
-  onUpdateKiosk: (id: string, payload: TakeawayKioskPayloadInput) => Promise<void>;
-  onToggleKioskActive: (id: string, isActive: boolean) => Promise<void>;
+  apiFetch?: <T = unknown>(url: string, options?: RequestInit) => Promise<T>;
+  onCreateKiosk?: (payload: TakeawayKioskPayloadInput) => Promise<void>;
+  onUpdateKiosk?: (id: string, payload: TakeawayKioskPayloadInput) => Promise<void>;
+  onToggleKioskActive?: (id: string, isActive: boolean) => Promise<void>;
   onCreateShifts: (payload: KioskShiftPayloadInput) => Promise<void>;
   onCloneWeeklyShifts?: (input: WeeklyCloneShiftsInput) => Promise<WeeklyCloneShiftsResult>;
   onDeleteShift: (shiftId: string) => Promise<void>;
@@ -111,37 +107,24 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
   sessionCapabilities,
   stores = [],
   kiosks,
+  shiftCatalogs = [],
   shifts,
   users,
   openings,
   assignments,
   dayOffs,
   auditLogs = [],
-  kioskChecklistTemplates = [],
   payrollPeriods = [],
+  canViewCatalogs = false,
+  onOpenUnitsCatalog,
   onLoadKioskHistory,
   onOpenChecklistAudit,
-  apiFetch,
-  onCreateKiosk,
-  onUpdateKiosk,
-  onToggleKioskActive,
   onCreateShifts,
   onCloneWeeklyShifts,
   onDeleteShift,
-  onCreateStore,
-  onUpdateStore,
-  onToggleStoreActive,
-  onDeleteStore,
-  onSaveChecklistTemplate,
 }) => {
   const todayYMD = useMemo(() => formatYMD(new Date()), []);
   const [windowStartYMD, setWindowStartYMD] = useState<string>(() => todayYMD);
-  const [kioskFormOpen, setKioskFormOpen] = useState(false);
-  const [editingKiosk, setEditingKiosk] = useState<TakeawayKiosk | null>(null);
-  const [checklistModalState, setChecklistModalState] = useState<
-    { mode: 'global'; kiosk?: null } | { mode: 'kiosk'; kiosk: TakeawayKiosk } | null
-  >(null);
-  const [storeConfigOpen, setStoreConfigOpen] = useState(false);
   const [selectedStoreFilter, setSelectedStoreFilter] = useState<string>('all');
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
   const [shiftModalKioskId, setShiftModalKioskId] = useState<string | null>(null);
@@ -155,34 +138,12 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
   const [cloneBusy, setCloneBusy] = useState<boolean>(false);
   const [cloneError, setCloneError] = useState<string | null>(null);
   const [deletingShiftId, setDeletingShiftId] = useState<string | null>(null);
-  const [togglingKioskId, setTogglingKioskId] = useState<string | null>(null);
   const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
   const [historyKioskFilter, setHistoryKioskFilter] = useState<string>('all');
   const [historyTargetFilter, setHistoryTargetFilter] = useState<'all' | AuditLogTargetType>('all');
   const [historySearch, setHistorySearch] = useState('');
   const [historyLoading, setHistoryLoading] = useState(false);
   const [fetchedHistoryLogs, setFetchedHistoryLogs] = useState<AuditLogEntry[]>([]);
-
-  const canEditGlobalChecklist = Boolean(
-    onSaveChecklistTemplate &&
-      (sessionCapabilities.role === 'admin' ||
-        sessionCapabilities.role === 'owner' ||
-        (sessionCapabilities.role === 'chain_manager' &&
-          (sessionCapabilities.assignedStoreIds?.length ?? 0) === 0 &&
-          sessionCapabilities.assignedKioskIds.length === 0))
-  );
-
-  const checklistByKioskId = useMemo(() => {
-    const map = new Map<string, KioskChecklistTemplate>();
-    for (const tpl of kioskChecklistTemplates) {
-      if (tpl.scopeType === 'kiosk' && tpl.kioskId) {
-        map.set(tpl.kioskId, tpl);
-      } else if (tpl.id && tpl.id !== 'global') {
-        map.set(tpl.id, tpl);
-      }
-    }
-    return map;
-  }, [kioskChecklistTemplates]);
 
   const userMap = useMemo(() => new Map(users.map((u) => [u.id, u])), [users]);
   const assignableShiftUsers = useMemo(
@@ -218,11 +179,13 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
 
   const scopedKiosks = useMemo(
     () =>
-      filterScopedKiosks(
-        kiosks,
-        sessionCapabilities.role,
-        sessionCapabilities.assignedKioskIds,
-        sessionCapabilities.assignedStoreIds
+      sortTakeawayKiosksList(
+        filterScopedKiosks(
+          kiosks,
+          sessionCapabilities.role,
+          sessionCapabilities.assignedKioskIds,
+          sessionCapabilities.assignedStoreIds
+        )
       ),
     [
       kiosks,
@@ -240,19 +203,15 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
     return scopedKiosks.filter((k) => k.storeId === selectedStoreFilter);
   }, [scopedKiosks, selectedStoreFilter, storeMap]);
 
-  const groupedKiosks = useMemo(
-    () => groupKiosksByStore(filteredKiosks, stores),
-    [filteredKiosks, stores]
-  );
-
   const availableFilterStores = useMemo(() => {
     const usedIds = new Set(scopedKiosks.map((k) => k.storeId).filter(Boolean));
     const assignedSet = new Set(sessionCapabilities.assignedStoreIds || []);
     return stores.filter(
       (s) =>
-        sessionCapabilities.canManageTakeawayChain ||
-        usedIds.has(s.id) ||
-        (sessionCapabilities.role === 'chain_manager' && assignedSet.has(s.id))
+        s.unitType !== 'department' &&
+        (sessionCapabilities.canManageTakeawayChain ||
+          usedIds.has(s.id) ||
+          (sessionCapabilities.role === 'chain_manager' && assignedSet.has(s.id)))
     );
   }, [
     stores,
@@ -294,7 +253,8 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
     sessionCapabilities.canManageTakeawayChain ||
       sessionCapabilities.canManageAssignedKiosks ||
       sessionCapabilities.role === 'chain_manager' ||
-      sessionCapabilities.role === 'store_manager'
+      sessionCapabilities.role === 'store_manager' ||
+      sessionCapabilities.role === 'shop_manager'
   );
 
   const scopedKioskIdSet = useMemo(() => new Set(scopedKiosks.map((k) => k.id)), [scopedKiosks]);
@@ -385,23 +345,6 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
     }
   }
 
-  async function handleSaveKiosk(payload: TakeawayKioskPayloadInput, editingId?: string) {
-    if (editingId) {
-      await onUpdateKiosk(editingId, payload);
-    } else {
-      await onCreateKiosk(payload);
-    }
-  }
-
-  async function handleToggleActive(k: TakeawayKiosk) {
-    setTogglingKioskId(k.id);
-    try {
-      await onToggleKioskActive(k.id, !k.isActive);
-    } finally {
-      setTogglingKioskId(null);
-    }
-  }
-
   async function handleDeleteShift(shiftId: string) {
     setDeletingShiftId(shiftId);
     try {
@@ -451,6 +394,7 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
       dayOffs,
       skipDayOffUsers: cloneSkipDayOff,
       copyNotes: cloneCopyNotes,
+      shiftCatalogs,
       canManageShiftForTarget: ({ kiosk, staff }) =>
         canActorInterveneAttendance({
           actorUserId: currentUser?.id || sessionCapabilities.staffId || undefined,
@@ -476,6 +420,7 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
     dayOffs,
     cloneSkipDayOff,
     cloneCopyNotes,
+    shiftCatalogs,
     currentUser?.id,
     currentUser?.linkedUid,
     currentUser?.storeId,
@@ -513,7 +458,6 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
     const defaultKioskId = cloneEligibleKiosks[0]?.id || scopedKiosks[0]?.id || '';
     setCloneSingleKioskId(defaultKioskId);
     setCloneScopeMode(cloneEligibleKiosks.length <= 1 ? 'single' : 'all_filtered');
-    // Smart preset: if current viewed week has no shifts yet, default to copying previous week -> current week
     if (weeklyShifts.length === 0) {
       setCloneSourceStartYMD(addDays(windowStartYMD, -7));
       setCloneTargetStartYMD(windowStartYMD);
@@ -574,10 +518,10 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
       <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-            Quản lý điểm bán & Xếp ca Quầy Takeaway
+            Phân ca nhân viên theo Quán · Cửa hàng · Quầy Takeaway
           </h2>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 tabular-nums">
-            {scopedKiosks.length} quầy hiển thị · {scopedKiosks.filter((k) => k.isActive).length} đang hoạt động · {weeklyShifts.length} ca trong khung 7 ngày
+            {scopedKiosks.length} điểm làm việc · {scopedKiosks.filter((k) => k.isActive).length} đang hoạt động · {weeklyShifts.length} ca trong khung 7 ngày
           </p>
         </div>
 
@@ -586,21 +530,10 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
             <button
               type="button"
               onClick={() => openKioskHistoryDrawer('all')}
-              className="min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+              className="min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap shrink-0"
             >
               <History className="w-4 h-4 text-orange-600" />
               <span>Lịch sử quầy / ca</span>
-            </button>
-          )}
-
-          {canEditGlobalChecklist && (
-            <button
-              type="button"
-              onClick={() => setChecklistModalState({ mode: 'global', kiosk: null })}
-              className="min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
-            >
-              <ClipboardCheck className="w-4 h-4 text-orange-600" />
-              <span>Checklist chuẩn chung</span>
             </button>
           )}
 
@@ -608,35 +541,21 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
             <button
               type="button"
               onClick={onOpenChecklistAudit}
-              className="min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+              className="min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap shrink-0"
             >
               <ListChecks className="w-4 h-4 text-orange-600" />
               <span>Giám sát Checklist</span>
             </button>
           )}
 
-          {sessionCapabilities.canManageTakeawayChain && onCreateStore && (
+          {canViewCatalogs && onOpenUnitsCatalog && (
             <button
               type="button"
-              onClick={() => setStoreConfigOpen(true)}
-              className="min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+              onClick={onOpenUnitsCatalog}
+              className="min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap shrink-0"
             >
               <Building2 className="w-4 h-4 text-orange-600" />
-              <span>Cấu hình Cửa hàng</span>
-            </button>
-          )}
-
-          {sessionCapabilities.canManageAssignedKiosks && (
-            <button
-              type="button"
-              onClick={() => {
-                setShiftModalKioskId(filteredKiosks[0]?.id || scopedKiosks[0]?.id || null);
-                setShiftModalOpen(true);
-              }}
-              className="min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
-            >
-              <CalendarPlus className="w-4 h-4 text-orange-600" />
-              <span>Xếp ca nhân viên</span>
+              <span>Quản lý Đơn vị &amp; Quầy</span>
             </button>
           )}
 
@@ -644,66 +563,93 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
             <button
               type="button"
               onClick={openWeeklyCloneModal}
-              className="min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+              className="min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap shrink-0"
             >
               <Copy className="w-4 h-4 text-orange-600" />
               <span>Sao chép lịch tuần</span>
             </button>
           )}
 
-          {(sessionCapabilities.canManageTakeawayChain ||
-            (sessionCapabilities.role === 'chain_manager' &&
-              (sessionCapabilities.assignedStoreIds?.length ?? 0) > 0)) && (
+          {sessionCapabilities.canManageAssignedKiosks && (
             <button
               type="button"
               onClick={() => {
-                setEditingKiosk(null);
-                setKioskFormOpen(true);
+                setShiftModalKioskId(
+                  filteredKiosks.find((k) => k.isActive)?.id ||
+                    filteredKiosks[0]?.id ||
+                    scopedKiosks.find((k) => k.isActive)?.id ||
+                    scopedKiosks[0]?.id ||
+                    null
+                );
+                setShiftModalOpen(true);
               }}
-              className="min-h-[44px] sm:min-h-[38px] px-4 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+              className="min-h-[44px] sm:min-h-[38px] px-4 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap shrink-0"
             >
-              <Plus className="w-4 h-4" />
-              <span>Tạo quầy mới</span>
+              <CalendarPlus className="w-4 h-4" />
+              <span>Xếp ca nhân viên</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Kiosk Directory List */}
+      {/* 7-Day Shift Allocation Matrix */}
       <section className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Store className="w-4 h-4 text-orange-600" />
+        <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2.5">
+          <div>
             <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Danh sách điểm bán ({filteredKiosks.length})
+              Lịch phân ca nhân viên theo điểm làm việc (7 ngày)
             </h3>
-            {!sessionCapabilities.canManageTakeawayChain &&
-              (sessionCapabilities.role === 'chain_manager' ||
-                sessionCapabilities.role === 'store_manager') && (
-              <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                · Cửa hàng & quầy được gán
-              </span>
-            )}
+            <p className="text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
+              {formatDisplayDate(weekDates[0])} – {formatDisplayDate(weekDates[weekDates.length - 1])}
+            </p>
           </div>
 
-          {availableFilterStores.length > 0 && (
-            <select
-              value={selectedStoreFilter}
-              onChange={(e) => setSelectedStoreFilter(e.target.value)}
-              aria-label="Lọc quầy theo Cửa hàng"
-              className="h-9 px-2.5 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-800 dark:text-zinc-100"
-            >
-              <option value="all">Tất cả Cửa hàng ({scopedKiosks.length})</option>
-              {availableFilterStores.map((st) => (
-                <option key={st.id} value={st.id}>
-                  {st.code ? `${st.code} · ${st.name}` : st.name} ({unitTypeLabel(st.unitType)})
-                </option>
-              ))}
-              {hasUnassignedScopedKiosks && (
-                <option value="__unassigned__">Chưa gắn Cửa hàng</option>
-              )}
-            </select>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {availableFilterStores.length > 0 && (
+              <select
+                value={selectedStoreFilter}
+                onChange={(e) => setSelectedStoreFilter(e.target.value)}
+                aria-label="Lọc điểm làm việc theo Đơn vị"
+                className="h-9 px-2.5 text-xs bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-800 dark:text-zinc-100"
+              >
+                <option value="all">Tất cả Quán / Cửa hàng ({scopedKiosks.length} điểm)</option>
+                {availableFilterStores.map((st) => (
+                  <option key={st.id} value={st.id}>
+                    {st.code ? `${st.code} · ${st.name}` : st.name} ({unitTypeLabel(st.unitType)})
+                  </option>
+                ))}
+                {hasUnassignedScopedKiosks && (
+                  <option value="__unassigned__">Chưa gắn Đơn vị</option>
+                )}
+              </select>
+            )}
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setWindowStartYMD((d) => addDays(d, -7))}
+                className="h-9 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>-7 ngày</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setWindowStartYMD(todayYMD)}
+                className="h-9 px-3 rounded-lg border border-orange-300 dark:border-orange-500/40 bg-orange-50 dark:bg-orange-950/30 text-xs font-semibold text-orange-700 dark:text-orange-300 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Hôm nay
+              </button>
+              <button
+                type="button"
+                onClick={() => setWindowStartYMD((d) => addDays(d, 7))}
+                className="h-9 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <span>+7 ngày</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
         </div>
 
         {filteredKiosks.length === 0 ? (
@@ -713,252 +659,47 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
               Chưa có quầy Takeaway nào trong phạm vi hiển thị
             </p>
             <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-              {sessionCapabilities.canManageTakeawayChain
-                ? 'Nhấn "Tạo quầy mới" để định vị điểm bán và cấu hình khung giờ ca.'
-                : 'Liên hệ Quản trị viên hoặc Quản lý chuỗi để gán Cửa hàng / quầy phụ trách.'}
+              {canViewCatalogs && onOpenUnitsCatalog
+                ? 'Vào Danh mục → Đơn vị để tạo quầy mới hoặc kiểm tra bộ lọc đơn vị.'
+                : 'Liên hệ Quản trị viên hoặc Quản lý chuỗi để gán Quán / Cửa hàng / Quầy phụ trách.'}
             </p>
-          </div>
-        ) : (
-          <div>
-            {groupedKiosks.map((group) => (
-              <div key={group.storeId || '__unassigned__'}>
-                {stores.length > 0 && (
-                  <div className="px-4 py-2 bg-zinc-50 dark:bg-zinc-950/70 border-y border-zinc-200 dark:border-zinc-800 first:border-t-0 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Building2 className="w-3.5 h-3.5 text-orange-600 shrink-0" />
-                      <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200 truncate">
-                        {group.storeLabel}
-                      </span>
-                    </div>
-                    <span className="text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400 shrink-0">
-                      {group.kiosks.length} quầy
-                    </span>
-                  </div>
-                )}
-                <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
-                  {group.kiosks.map((k) => {
-                    const canManageThis = canUserManageKiosk(
-                      sessionCapabilities.role,
-                      sessionCapabilities.assignedKioskIds,
-                      k.id,
-                      sessionCapabilities.assignedStoreIds,
-                      k.storeId
-                    );
-              return (
-                <div
-                  key={k.id}
-                  className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
-                >
-                  <div className="min-w-0 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-                      <span className="font-mono font-bold text-orange-700 dark:text-orange-400">
-                        {k.code}
-                      </span>
-                      <span aria-hidden="true" className="text-zinc-400">·</span>
-                      <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                        {k.name}
-                      </span>
-                      <span aria-hidden="true" className="text-zinc-400">·</span>
-                      <span
-                        className={`font-medium ${
-                          k.isActive
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-zinc-500 dark:text-zinc-400'
-                        }`}
-                      >
-                        {k.isActive ? 'Đang hoạt động' : 'Tạm ngưng'}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-zinc-600 dark:text-zinc-400">
-                      <span className="inline-flex items-center gap-1 min-w-0">
-                        <MapPin className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
-                        <span className="truncate max-w-lg">{k.address}</span>
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums">
-                        Bán kính {k.radiusMeters}m
-                        {k.lat === null || k.lng === null ? ' (Chưa ghim GPS)' : ''}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums text-zinc-600 dark:text-zinc-300">
-                      <Clock className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                      <span>
-                        {k.shiftTemplates
-                          .map((t) => `${t.name} ${t.startTime}–${t.endTime}`)
-                          .join(' · ')}
-                      </span>
-                    </div>
-
-                    {k.checkInNotice && (
-                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 line-clamp-1">
-                        Lưu ý Check-in: {k.checkInNotice}
-                      </div>
-                    )}
-
-                    {(() => {
-                      const kTpl = checklistByKioskId.get(k.id);
-                      const isCustom = Boolean(kTpl && !kTpl.useGlobalDefault);
-                      return (
-                        <div className="text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
-                          Checklist:{' '}
-                          {isCustom && kTpl
-                            ? `Tùy chỉnh riêng (Mở ${kTpl.openingItems.length} · Đóng ${kTpl.closingItems.length})`
-                            : 'Mẫu chuẩn chung'}
-                        </div>
-                      );
-                    })()}
-                  </div>
-
-                  {canManageThis && (
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => openKioskHistoryDrawer(k.id)}
-                        className="h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
-                      >
-                        <History className="w-3.5 h-3.5 text-orange-600" />
-                        <span>Lịch sử</span>
-                      </button>
-
-                      {onSaveChecklistTemplate && (
-                        <button
-                          type="button"
-                          onClick={() => setChecklistModalState({ mode: 'kiosk', kiosk: k })}
-                          className="h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-medium text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
-                        >
-                          <ClipboardCheck className="w-3.5 h-3.5 text-orange-600" />
-                          <span>Checklist mở/đóng</span>
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShiftModalKioskId(k.id);
-                          setShiftModalOpen(true);
-                        }}
-                        className="h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-medium text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
-                      >
-                        <CalendarPlus className="w-3.5 h-3.5 text-orange-600" />
-                        <span>Xếp ca</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingKiosk(k);
-                          setKioskFormOpen(true);
-                        }}
-                        className="h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-medium text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                        <span>Sửa cấu hình</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={togglingKioskId === k.id}
-                        onClick={() => void handleToggleActive(k)}
-                        className="h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 disabled:opacity-50 text-xs font-medium text-zinc-700 dark:text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
-                      >
-                        <Power className="w-3.5 h-3.5" />
-                        <span>{k.isActive ? 'Tạm ngưng' : 'Mở lại'}</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* 7-Day Shift Allocation Matrix */}
-      <section className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Lịch phân ca nhân viên theo quầy (7 ngày)
-            </h3>
-            <p className="text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
-              {formatDisplayDate(weekDates[0])} – {formatDisplayDate(weekDates[weekDates.length - 1])}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {sessionCapabilities.canManageAssignedKiosks && onCloneWeeklyShifts && (
+            {canViewCatalogs && onOpenUnitsCatalog && (
               <button
                 type="button"
-                onClick={openWeeklyCloneModal}
-                className="h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:border-orange-400 text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 mr-1"
+                onClick={onOpenUnitsCatalog}
+                className="mt-3 min-h-[38px] px-4 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
               >
-                <Copy className="w-3.5 h-3.5 text-orange-600" />
-                <span>Sao chép tuần</span>
+                <Building2 className="w-3.5 h-3.5" />
+                <span>Mở Đơn vị &amp; Quầy</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setWindowStartYMD((d) => addDays(d, -7))}
-              className="h-9 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-              <span>-7 ngày</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setWindowStartYMD(todayYMD)}
-              className="h-9 px-3 rounded-lg border border-orange-300 dark:border-orange-500/40 bg-orange-50 dark:bg-orange-950/30 text-xs font-semibold text-orange-700 dark:text-orange-300 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              Hôm nay
-            </button>
-            <button
-              type="button"
-              onClick={() => setWindowStartYMD((d) => addDays(d, 7))}
-              className="h-9 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <span>+7 ngày</span>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
           </div>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[780px] border-collapse text-left">
-            <thead>
-              <tr className="bg-zinc-950 text-white text-[11px] font-semibold">
-                <th className="py-2.5 px-3 w-48 border-r border-zinc-800 sticky left-0 bg-zinc-950 z-10">
-                  Quầy Takeaway
-                </th>
-                {weekDates.map((d) => {
-                  const isToday = d === todayYMD;
-                  return (
-                    <th
-                      key={d}
-                      className={`py-2.5 px-2.5 text-center border-r border-zinc-800 last:border-r-0 font-mono tabular-nums ${
-                        isToday ? 'text-orange-400' : 'text-zinc-200'
-                      }`}
-                    >
-                      <div>{isToday ? 'H.nay' : getWeekdayShortVi(d)}</div>
-                      <div>{formatDisplayDate(d)}</div>
-                    </th>
-                  );
-                })}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800 text-xs">
-              {filteredKiosks.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="py-8 text-center text-zinc-500 dark:text-zinc-400">
-                    Chưa có quầy nào để hiển thị lịch phân ca.
-                  </td>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[780px] border-collapse text-left">
+              <thead>
+                <tr className="bg-zinc-950 text-white text-[11px] font-semibold">
+                  <th className="py-2.5 px-3 w-56 border-r border-zinc-800 sticky left-0 bg-zinc-950 z-10">
+                    Quán / Cửa hàng / Quầy
+                  </th>
+                  {weekDates.map((d) => {
+                    const isToday = d === todayYMD;
+                    return (
+                      <th
+                        key={d}
+                        className={`py-2.5 px-2.5 text-center border-r border-zinc-800 last:border-r-0 font-mono tabular-nums ${
+                          isToday ? 'text-orange-400' : 'text-zinc-200'
+                        }`}
+                      >
+                        <div>{isToday ? 'H.nay' : getWeekdayShortVi(d)}</div>
+                        <div>{formatDisplayDate(d)}</div>
+                      </th>
+                    );
+                  })}
                 </tr>
-              ) : (
-                filteredKiosks.map((k) => {
+              </thead>
+              <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800 text-xs">
+                {filteredKiosks.map((k) => {
                   const canManageThis = canUserManageKiosk(
                     sessionCapabilities.role,
                     sessionCapabilities.assignedKioskIds,
@@ -967,18 +708,63 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
                     k.storeId
                   );
                   const kioskStore = k.storeId ? storeMap.get(k.storeId) : undefined;
+                  const locKind = k.locationKind || 'kiosk';
+                  const locBadgeLabel =
+                    locKind === 'shop' ? 'Quán' : locKind === 'store' ? 'Cửa hàng' : 'Quầy Takeaway';
+                  const locBadgeClass =
+                    locKind === 'shop'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60'
+                      : locKind === 'store'
+                      ? 'bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800/60'
+                      : 'bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300 border-orange-200 dark:border-orange-800/60';
                   return (
-                    <tr key={k.id}>
+                    <tr key={k.id} className={!k.isActive ? 'opacity-65' : ''}>
                       <td className="py-2.5 px-3 border-r border-zinc-200 dark:border-zinc-800 sticky left-0 bg-white dark:bg-zinc-900 z-10 align-top">
-                        <div className="font-mono font-bold text-orange-700 dark:text-orange-400">
-                          {k.code}
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="font-mono font-bold text-orange-700 dark:text-orange-400">
+                            {k.code}
+                          </span>
+                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${locBadgeClass}`}>
+                            {locBadgeLabel}
+                          </span>
                         </div>
-                        <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100 line-clamp-2">
+                        <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100 line-clamp-2 mt-0.5">
                           {k.name}
                         </div>
-                        {kioskStore && (
+                        {locKind === 'kiosk' && kioskStore && (
                           <div className="text-[10px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
-                            {kioskStore.name}
+                            Thuộc: {kioskStore.name}
+                          </div>
+                        )}
+                        {!k.isActive && (
+                          <div className="text-[10px] font-medium text-zinc-500 dark:text-zinc-400 mt-0.5">
+                            Tạm ngưng
+                          </div>
+                        )}
+                        {canManageThis && k.isActive && (
+                          <div className="mt-2 flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShiftModalKioskId(k.id);
+                                setShiftModalOpen(true);
+                              }}
+                              className="h-7 px-2 rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 hover:border-orange-500 text-[11px] font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            >
+                              <Plus className="w-3 h-3 text-orange-600" />
+                              <span>Xếp ca</span>
+                            </button>
+                            {canViewKioskHistory && (
+                              <button
+                                type="button"
+                                onClick={() => openKioskHistoryDrawer(k.id)}
+                                title={`Lịch sử ${k.code}`}
+                                aria-label={`Lịch sử ${k.code}`}
+                                className="h-7 w-7 rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 hover:border-orange-500 text-zinc-600 dark:text-zinc-300 inline-flex items-center justify-center cursor-pointer"
+                              >
+                                <History className="w-3 h-3" />
+                              </button>
+                            )}
                           </div>
                         )}
                       </td>
@@ -1070,40 +856,17 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
                       })}
                     </tr>
                   );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
-
-      <KioskFormDrawer
-        isOpen={kioskFormOpen}
-        editingKiosk={editingKiosk}
-        stores={
-          sessionCapabilities.canManageTakeawayChain
-            ? stores
-            : stores.filter(
-                (s) =>
-                  sessionCapabilities.assignedStoreIds?.includes(s.id) ||
-                  editingKiosk?.storeId === s.id
-              )
-        }
-        canEditStore={
-          sessionCapabilities.canManageTakeawayChain ||
-          sessionCapabilities.role === 'chain_manager'
-        }
-        apiFetch={apiFetch}
-        onClose={() => {
-          setKioskFormOpen(false);
-          setEditingKiosk(null);
-        }}
-        onSubmit={handleSaveKiosk}
-      />
 
       <KioskShiftFormModal
         isOpen={shiftModalOpen}
         kiosks={scopedKiosks}
+        shiftCatalogs={shiftCatalogs}
         users={assignableShiftUsers}
         existingShifts={shifts}
         openings={openings}
@@ -1191,12 +954,11 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
                   <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
                     Ngày đầu tuần nguồn
                   </label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     required
                     value={cloneSourceStartYMD}
-                    onChange={(e) => setCloneSourceStartYMD(e.target.value)}
-                    className="w-full h-10 px-3 text-xs font-mono tabular-nums bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-xl text-zinc-900 dark:text-zinc-100"
+                    onChange={(val) => setCloneSourceStartYMD(val)}
+                    ariaLabel="Ngày đầu tuần nguồn"
                   />
                   {cloneSourceStartYMD && (
                     <div className="text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400 mt-1">
@@ -1210,12 +972,11 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
                   <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
                     Ngày đầu tuần đích
                   </label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     required
                     value={cloneTargetStartYMD}
-                    onChange={(e) => setCloneTargetStartYMD(e.target.value)}
-                    className="w-full h-10 px-3 text-xs font-mono tabular-nums bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-xl text-zinc-900 dark:text-zinc-100"
+                    onChange={(val) => setCloneTargetStartYMD(val)}
+                    ariaLabel="Ngày đầu tuần đích"
                   />
                   {cloneTargetStartYMD && (
                     <div className="text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400 mt-1">
@@ -1401,20 +1162,6 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
         </div>
       )}
 
-      {onCreateStore && onUpdateStore && onToggleStoreActive && onDeleteStore && (
-        <StoreConfigModal
-          open={storeConfigOpen}
-          onClose={() => setStoreConfigOpen(false)}
-          stores={stores}
-          kiosks={kiosks}
-          users={users}
-          onCreateStore={onCreateStore}
-          onUpdateStore={onUpdateStore}
-          onToggleStoreActive={onToggleStoreActive}
-          onDeleteStore={onDeleteStore}
-        />
-      )}
-
       {historyDrawerOpen && canViewKioskHistory && (
         <div className="fixed inset-0 z-50 flex justify-end bg-zinc-950/60 backdrop-blur-[2px]">
           <div className="w-full max-w-xl bg-white dark:bg-zinc-900 h-[100dvh] flex flex-col border-l border-zinc-200 dark:border-zinc-800 shadow-xl">
@@ -1422,7 +1169,7 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
               <div className="px-4 sm:px-5 py-3.5 flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="text-xs font-semibold text-orange-400">
-                    Quầy Takeaway · Lưu vết thao tác
+                    Phân ca &amp; Điểm bán · Lưu vết thao tác
                   </div>
                   <h3 className="text-base font-bold text-white truncate mt-0.5">
                     {historyKioskFilter === 'all'
@@ -1470,7 +1217,7 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
                 >
                   <option value="all">Mọi hoạt động Takeaway</option>
                   <option value="kiosk">Cấu hình Quầy Takeaway</option>
-                  <option value="kiosk_shift">Xếp & Hủy ca Takeaway</option>
+                  <option value="kiosk_shift">Xếp &amp; Hủy ca Takeaway</option>
                   <option value="attendance">Chấm công GPS</option>
                   <option value="feedback">Phản hồi điểm bán</option>
                 </select>
@@ -1525,17 +1272,6 @@ export const TakeawayKiosksView: React.FC<TakeawayKiosksViewProps> = ({
             </div>
           </div>
         </div>
-      )}
-
-      {onSaveChecklistTemplate && checklistModalState && (
-        <ChecklistTemplateModal
-          open={Boolean(checklistModalState)}
-          mode={checklistModalState.mode}
-          kiosk={checklistModalState.mode === 'kiosk' ? checklistModalState.kiosk : null}
-          templates={kioskChecklistTemplates}
-          onClose={() => setChecklistModalState(null)}
-          onSave={onSaveChecklistTemplate}
-        />
       )}
     </div>
   );

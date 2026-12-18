@@ -24,6 +24,7 @@ import {
   feedbackStatusLabel,
 } from '../utils/takeawayUtils';
 import { ClearableInput, ClearableTextarea } from './ClearableFields';
+import { DateInputDMY } from './DateTimeInputs';
 import type { FeedbackViewTrigger } from '../utils/taskNavigation';
 
 interface TakeawayFeedbackViewProps {
@@ -206,7 +207,7 @@ export const TakeawayFeedbackView: React.FC<TakeawayFeedbackViewProps> = ({
 
             <div>
               <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
-                Quầy Takeaway
+                Điểm làm việc (Quán / Cửa hàng / Quầy)
               </label>
               <div className="relative">
                 <Store className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -229,11 +230,12 @@ export const TakeawayFeedbackView: React.FC<TakeawayFeedbackViewProps> = ({
                 <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
                   Ngày ghi nhận
                 </label>
-                <input
-                  type="date"
+                <DateInputDMY
                   value={workDate}
-                  onChange={(e) => setWorkDate(e.target.value)}
-                  className="w-full h-10 px-2.5 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                  onChange={(next) => setWorkDate(next)}
+                  ariaLabel="Ngày ghi nhận"
+                  className="w-full"
+                  inputClassName="w-full h-10 pl-2.5 pr-8 text-xs font-mono tabular-nums bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
                 />
               </div>
               <div>

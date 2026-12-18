@@ -36,6 +36,7 @@ import type {
   TopWorkspace,
 } from './shared/types';
 import type { ConfigSectionId } from './components/ConfigWorkspaceView';
+import type { CatalogSubTab } from './components/CatalogWorkspaceView';
 import { APP_VERSION_DISPLAY_TAG } from './shared/appVersion';
 import { TASK_GROUP_VISUALS, TASK_VISUALS } from './shared/taskVisuals';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -75,6 +76,7 @@ import {
   canManagePayrollConfigRole,
   canManagerReviewShiftSwap,
   getContextualHeaderTitle,
+  isFullAdminRole,
   isSelfAttendanceRole,
   resolveAllowedWorkspaces,
   resolveDefaultWorkspace,
@@ -111,6 +113,9 @@ const MessagesHubView = lazy(() =>
 );
 const ConfigWorkspaceView = lazy(() =>
   import('./components/ConfigWorkspaceView').then((m) => ({ default: m.ConfigWorkspaceView }))
+);
+const CatalogWorkspaceView = lazy(() =>
+  import('./components/CatalogWorkspaceView').then((m) => ({ default: m.CatalogWorkspaceView }))
 );
 const OpeningFormDrawer = lazy(() =>
   import('./components/OpeningFormDrawer').then((m) => ({ default: m.OpeningFormDrawer }))
@@ -231,7 +236,11 @@ export default function App() {
     currentUser,
     snapshot,
     stores,
+    shiftCatalogs,
+    jobTitles,
+    leaveTypes,
     takeawayKiosks,
+    unifiedWorkLocations,
     kioskShifts,
     kioskAttendances,
     openingAttendances,
@@ -241,6 +250,7 @@ export default function App() {
     kioskChecklistSubmissions,
     staffCodeConfig,
     attendanceAdjustmentRequests,
+    overtimeRequests,
     salaryAdvanceRequests,
     payrollStandardDays,
     staffPayrollRates,
@@ -295,6 +305,18 @@ export default function App() {
     updateStore,
     toggleStoreActive,
     deleteStore,
+    createShiftCatalog,
+    updateShiftCatalog,
+    toggleShiftCatalogActive,
+    deleteShiftCatalog,
+    createJobTitle,
+    updateJobTitle,
+    toggleJobTitleActive,
+    deleteJobTitle,
+    createLeaveType,
+    updateLeaveType,
+    toggleLeaveTypeActive,
+    deleteLeaveType,
     createKiosk,
     updateKiosk,
     toggleKioskActive,
@@ -316,6 +338,9 @@ export default function App() {
     submitAttendanceAdjustment,
     reviewAttendanceAdjustment,
     cancelAttendanceAdjustment,
+    submitOvertimeRequest,
+    reviewOvertimeRequest,
+    cancelOvertimeRequest,
     submitSalaryAdvance,
     reviewSalaryAdvance,
     markSalaryAdvanceDisbursed,
@@ -365,14 +390,14 @@ export default function App() {
     sessionCapabilities.isActive &&
       (sessionCapabilities.canAccessConfigTab ?? canAccessConfigTabRole(sessionCapabilities.role))
   );
-  const canConfigureUnits = Boolean(
-    sessionCapabilities.isActive &&
-      (sessionCapabilities.canApproveGoogleLink ||
-        sessionCapabilities.role === 'chain_manager' ||
-        sessionCapabilities.canManageTakeawayChain)
+  const canViewCatalogs = Boolean(
+    sessionCapabilities.isActive && sessionCapabilities.canViewCatalogs
+  );
+  const canManageCatalogs = Boolean(
+    sessionCapabilities.isActive && sessionCapabilities.canManageCatalogs
   );
   const canAccessSystemConfig = Boolean(
-    sessionCapabilities.isActive && sessionCapabilities.canApproveGoogleLink
+    sessionCapabilities.isActive && isFullAdminRole(sessionCapabilities.role)
   );
   const canSelectPic = Boolean(
     sessionCapabilities.isActive && sessionCapabilities.canScheduleOpenings
@@ -408,7 +433,9 @@ export default function App() {
     | 'my_salary'
     | 'unified_schedule'
     | 'checklist_audit'
+    | 'catalog'
   >('home');
+  const [catalogTab, setCatalogTab] = useState<CatalogSubTab>('units');
   const [configSectionRequest, setConfigSectionRequest] = useState<{
     section: ConfigSectionId;
     token: number;
@@ -433,6 +460,7 @@ export default function App() {
     opening: true,
     takeaway: true,
     payroll: true,
+    catalog: true,
   });
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [quickSearchQuery, setQuickSearchQuery] = useState('');
@@ -595,6 +623,15 @@ export default function App() {
       }
     },
     [canAccessConfigTab]
+  );
+
+  const openCatalogTab = useCallback(
+    (tab: CatalogSubTab = 'units') => {
+      if (!canViewCatalogs) return;
+      setCatalogTab(tab);
+      setHubMode('catalog');
+    },
+    [canViewCatalogs]
   );
 
   const openTakeawayAttendanceWithMode = useCallback(
@@ -831,8 +868,11 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    setAdminDirectoryActive(activeWorkspace === 'config' && canAccessConfigTab);
-  }, [activeWorkspace, canAccessConfigTab, setAdminDirectoryActive]);
+    setAdminDirectoryActive(
+      (activeWorkspace === 'config' && canAccessConfigTab) ||
+        (hubMode === 'catalog' && canViewCatalogs)
+    );
+  }, [activeWorkspace, canAccessConfigTab, hubMode, canViewCatalogs, setAdminDirectoryActive]);
 
   // Screen-scoped Firestore listener activation: mount secondary modules only when needed by the active screen
   useEffect(() => {
@@ -890,6 +930,9 @@ export default function App() {
     if (hubMode === 'checklist_audit' && !canAccessTakeaway) {
       setHubMode('home');
     }
+    if (hubMode === 'catalog' && !canViewCatalogs) {
+      setHubMode('home');
+    }
   }, [
     hubMode,
     activeWorkspace,
@@ -897,6 +940,7 @@ export default function App() {
     canAccessConfigTab,
     canAccessOpening,
     canAccessTakeaway,
+    canViewCatalogs,
   ]);
 
   useEffect(() => {
@@ -1032,7 +1076,7 @@ export default function App() {
         actorAssignedKioskIds: sessionCapabilities.assignedKioskIds,
         actorStoreId: currentUser.storeId,
         actorDepartment: currentUser.department,
-        kiosks: takeawayKiosks,
+        kiosks: unifiedWorkLocations,
         target: targetUser,
       });
     }).length;
@@ -1045,7 +1089,46 @@ export default function App() {
     sessionCapabilities.role,
     sessionCapabilities.assignedStoreIds,
     sessionCapabilities.assignedKioskIds,
-    takeawayKiosks,
+    unifiedWorkLocations,
+  ]);
+
+  const overtimePendingCount = useMemo(() => {
+    if (!currentUser || !canApproveAdjustments || !actorUidForApproval) return 0;
+    const userMap = new Map(snapshot.users.map((u) => [u.id, u]));
+    return overtimeRequests.filter((req) => {
+      if (req.status !== 'pending') return false;
+      if (req.userId === currentUser.id || req.userUid === actorUidForApproval) return false;
+      const targetUser =
+        userMap.get(req.userId) ||
+        ({
+          id: req.userId,
+          role: 'staff',
+          linkedUid: req.userUid,
+          storeId: req.storeId,
+          assignedKioskIds: req.kioskId ? [req.kioskId] : [],
+        } as const);
+      return canActorInterveneAttendance({
+        actorUserId: currentUser.id,
+        actorUid: actorUidForApproval,
+        actorRole: sessionCapabilities.role,
+        actorAssignedStoreIds: sessionCapabilities.assignedStoreIds,
+        actorAssignedKioskIds: sessionCapabilities.assignedKioskIds,
+        actorStoreId: currentUser.storeId,
+        actorDepartment: currentUser.department,
+        kiosks: unifiedWorkLocations,
+        target: targetUser,
+      });
+    }).length;
+  }, [
+    overtimeRequests,
+    snapshot.users,
+    currentUser,
+    canApproveAdjustments,
+    actorUidForApproval,
+    sessionCapabilities.role,
+    sessionCapabilities.assignedStoreIds,
+    sessionCapabilities.assignedKioskIds,
+    unifiedWorkLocations,
   ]);
 
   const salaryPendingCount = useMemo(() => {
@@ -1074,7 +1157,7 @@ export default function App() {
   const shiftSwapPendingCount = useMemo(() => {
     if (!currentUser || !canAccessTakeaway) return 0;
     const userMap = new Map(snapshot.users.map((u) => [u.id, u]));
-    const kioskMap = new Map(takeawayKiosks.map((k) => [k.id, k]));
+    const kioskMap = new Map(unifiedWorkLocations.map((k) => [k.id, k]));
     const isStaffRole = isSelfAttendanceRole(sessionCapabilities.role);
     return kioskShiftSwaps.filter((sw) => {
       if (
@@ -1096,7 +1179,7 @@ export default function App() {
           actorAssignedStoreIds: sessionCapabilities.assignedStoreIds,
           actorAssignedKioskIds: sessionCapabilities.assignedKioskIds,
           kioskStoreId: sw.storeId || kiosk?.storeId,
-          kiosks: takeawayKiosks,
+          kiosks: unifiedWorkLocations,
           requester: userMap.get(sw.requesterUserId) || null,
           targetPeer: userMap.get(sw.targetUserId) || null,
         });
@@ -1110,7 +1193,7 @@ export default function App() {
     actorUidForApproval,
     kioskShiftSwaps,
     snapshot.users,
-    takeawayKiosks,
+    unifiedWorkLocations,
     sessionCapabilities.role,
     sessionCapabilities.assignedStoreIds,
     sessionCapabilities.assignedKioskIds,
@@ -1124,7 +1207,7 @@ export default function App() {
         assignedKioskIds: sessionCapabilities.assignedKioskIds,
         assignedStoreIds: sessionCapabilities.assignedStoreIds,
         feedbacks: kioskFeedbacks,
-        kiosks: takeawayKiosks,
+        kiosks: unifiedWorkLocations,
       }),
     [
       sessionCapabilities.canManageAssignedKiosks,
@@ -1132,7 +1215,7 @@ export default function App() {
       sessionCapabilities.assignedKioskIds,
       sessionCapabilities.assignedStoreIds,
       kioskFeedbacks,
-      takeawayKiosks,
+      unifiedWorkLocations,
     ]
   );
 
@@ -1178,7 +1261,7 @@ export default function App() {
       submissions: kioskChecklistSubmissions,
       templates: kioskChecklistTemplates,
       feedbacks: kioskFeedbacks,
-      kiosks: takeawayKiosks,
+      kiosks: unifiedWorkLocations,
       stores,
       users: snapshot.users,
       currentUserId: currentUser.id,
@@ -1202,7 +1285,7 @@ export default function App() {
     kioskChecklistSubmissions,
     kioskChecklistTemplates,
     kioskFeedbacks,
-    takeawayKiosks,
+    unifiedWorkLocations,
     stores,
     snapshot.users,
   ]);
@@ -1347,7 +1430,7 @@ export default function App() {
             Chưa có phân hệ được cấp quyền
           </h1>
           <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
-            Tài khoản <strong>{currentUser.internalName}</strong> hiện chưa được Quản trị viên cấp quyền sử dụng phân hệ Khai Trương hoặc Quầy Takeaway. Vui lòng liên hệ Quản trị viên để kích hoạt phân hệ phù hợp.
+            Tài khoản <strong>{currentUser.internalName}</strong> hiện chưa được Quản trị viên cấp quyền sử dụng phân hệ Khai Trương hoặc HRM. Vui lòng liên hệ Quản trị viên để kích hoạt phân hệ phù hợp.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
             {isRealAdmin && isRoleSimulationActive && (
@@ -1382,6 +1465,7 @@ export default function App() {
     activeWorkspace,
     openingTab: activeTab,
     takeawayTab,
+    catalogTab,
   });
   const pageTitle = contextualTitle;
   const brandTitle = contextualTitle;
@@ -1394,7 +1478,8 @@ export default function App() {
         hubMode === 'payroll_estimate' ||
         hubMode === 'my_salary' ||
         hubMode === 'unified_schedule' ||
-        hubMode === 'checklist_audit'
+        hubMode === 'checklist_audit' ||
+        hubMode === 'catalog'
       ? 'tasks'
       : hubMode === 'profile'
       ? 'profile'
@@ -1526,7 +1611,7 @@ export default function App() {
       ? [
           {
             id: 'takeaway',
-            label: 'Quầy & Chấm công',
+            label: 'Công việc',
             Icon: TASK_GROUP_VISUALS.takeaway.icon,
             items: [
               {
@@ -1551,15 +1636,19 @@ export default function App() {
                   activeWorkspace === 'takeaway' &&
                   takeawayTab === 'tk_attendance' &&
                   attendanceTrigger?.kind !== 'shift_swap',
-                badge: attendancePendingCount,
+                badge: attendancePendingCount + overtimePendingCount,
                 onSelect: () =>
                   openTakeawayAttendanceWithMode(
-                    attendancePendingCount > 0 ? 'adjustment_queue' : 'default'
+                    attendancePendingCount > 0
+                      ? 'adjustment_queue'
+                      : overtimePendingCount > 0
+                      ? 'overtime_queue'
+                      : 'default'
                   ),
               },
               {
                 id: 'sb_tk_shift_swap',
-                label: 'Đổi / Nhường ca',
+                label: 'Đổi / Thay ca',
                 Icon: TASK_VISUALS.tk_shift_swap.icon,
                 iconToneClass: TASK_VISUALS.tk_shift_swap.sidebarIconToneClass,
                 toneClass: TASK_VISUALS.tk_shift_swap.toneClass,
@@ -1574,7 +1663,7 @@ export default function App() {
               },
               {
                 id: 'sb_tk_kiosks',
-                label: 'Quầy & Phân ca',
+                label: 'Phân ca',
                 Icon: TASK_VISUALS.tk_kiosks.icon,
                 iconToneClass: TASK_VISUALS.tk_kiosks.sidebarIconToneClass,
                 toneClass: TASK_VISUALS.tk_kiosks.toneClass,
@@ -1588,7 +1677,7 @@ export default function App() {
               },
               {
                 id: 'sb_tk_map',
-                label: 'Bản đồ Quầy',
+                label: 'Bản đồ',
                 Icon: TASK_VISUALS.tk_map.icon,
                 iconToneClass: TASK_VISUALS.tk_map.sidebarIconToneClass,
                 toneClass: TASK_VISUALS.tk_map.toneClass,
@@ -1695,6 +1784,57 @@ export default function App() {
           : []),
       ],
     },
+    ...(canViewCatalogs
+      ? [
+          {
+            id: 'catalog',
+            label: 'Danh mục',
+            Icon: TASK_GROUP_VISUALS.catalog.icon,
+            items: [
+              {
+                id: 'sb_cat_units',
+                label: 'Đơn vị',
+                Icon: TASK_VISUALS.cat_units.icon,
+                iconToneClass: TASK_VISUALS.cat_units.sidebarIconToneClass,
+                toneClass: TASK_VISUALS.cat_units.toneClass,
+                dataTour: 'nav-cat_units',
+                active: hubMode === 'catalog' && catalogTab === 'units',
+                onSelect: () => openCatalogTab('units'),
+              },
+              {
+                id: 'sb_cat_shifts',
+                label: 'Ca làm việc',
+                Icon: TASK_VISUALS.cat_shifts.icon,
+                iconToneClass: TASK_VISUALS.cat_shifts.sidebarIconToneClass,
+                toneClass: TASK_VISUALS.cat_shifts.toneClass,
+                dataTour: 'nav-cat_shifts',
+                active: hubMode === 'catalog' && catalogTab === 'shifts',
+                onSelect: () => openCatalogTab('shifts'),
+              },
+              {
+                id: 'sb_cat_job_titles',
+                label: 'Chức danh',
+                Icon: TASK_VISUALS.cat_job_titles.icon,
+                iconToneClass: TASK_VISUALS.cat_job_titles.sidebarIconToneClass,
+                toneClass: TASK_VISUALS.cat_job_titles.toneClass,
+                dataTour: 'nav-cat_job_titles',
+                active: hubMode === 'catalog' && catalogTab === 'job_titles',
+                onSelect: () => openCatalogTab('job_titles'),
+              },
+              {
+                id: 'sb_cat_leave_types',
+                label: 'Loại ngày nghỉ',
+                Icon: TASK_VISUALS.cat_leave_types.icon,
+                iconToneClass: TASK_VISUALS.cat_leave_types.sidebarIconToneClass,
+                toneClass: TASK_VISUALS.cat_leave_types.toneClass,
+                dataTour: 'nav-cat_leave_types',
+                active: hubMode === 'catalog' && catalogTab === 'leave_types',
+                onSelect: () => openCatalogTab('leave_types'),
+              },
+            ],
+          },
+        ]
+      : []),
   ];
 
   const commandSearchItems: Array<{
@@ -1738,7 +1878,7 @@ export default function App() {
           {
             id: 'cmd_tk_adjust_req',
             label: 'Đề xuất bổ sung công',
-            category: 'Quầy & Chấm công',
+            category: 'Công việc',
             keywords: 'bo sung cong quen check in out ca phat sinh',
             Icon: TASK_VISUALS.tk_adjust_req.icon,
             toneClass: TASK_VISUALS.tk_adjust_req.toneClass,
@@ -1758,7 +1898,7 @@ export default function App() {
                 {
                   id: 'cmd_monthly_punctuality',
                   label: 'Chuyên cần tháng (Excel / PDF)',
-                  category: 'Quầy & Chấm công',
+                  category: 'Công việc',
                   keywords: 'chuyen can thang bao cao di muon ve som excel pdf',
                   Icon: TASK_VISUALS.tk_checkin.icon,
                   toneClass: TASK_VISUALS.tk_checkin.toneClass,
@@ -1826,19 +1966,6 @@ export default function App() {
             toneClass: TASK_VISUALS.cfg_users.toneClass,
             onSelect: () => openConfigSection('users'),
           },
-          ...(canConfigureUnits
-            ? [
-                {
-                  id: 'cmd_config_units',
-                  label: 'Cửa hàng & Đơn vị',
-                  category: 'Quản trị & Cấu hình',
-                  keywords: 'cau hinh cua hang don vi chi nhanh kho units',
-                  Icon: TASK_VISUALS.cfg_units.icon,
-                  toneClass: TASK_VISUALS.cfg_units.toneClass,
-                  onSelect: () => openConfigSection('units'),
-                },
-              ]
-            : []),
           {
             id: 'cmd_config_approvals',
             label: 'Duyệt Google & Nhật ký',
@@ -1910,6 +2037,7 @@ export default function App() {
 
   const totalPendingSidebarBadge =
     attendancePendingCount +
+    overtimePendingCount +
     salaryPendingCount +
     shiftSwapPendingCount +
     feedbackPendingCount +
@@ -2000,7 +2128,7 @@ export default function App() {
                         badge: totalPendingSidebarBadge,
                         onClick: () => {
                           const destination = resolveSidebarPendingRoute({
-                            attendancePendingCount,
+                            attendancePendingCount: attendancePendingCount + overtimePendingCount,
                             salaryPendingCount,
                             shiftSwapPendingCount,
                             feedbackPendingCount,
@@ -2011,7 +2139,9 @@ export default function App() {
                             canApproveSalaryAdvances,
                           });
                           if (destination === 'attendance_adjustment_queue') {
-                            openTakeawayAttendanceWithMode('adjustment_queue');
+                            openTakeawayAttendanceWithMode(
+                              attendancePendingCount > 0 ? 'adjustment_queue' : 'overtime_queue'
+                            );
                           } else if (destination === 'salary_pending_queue') {
                             openTakeawaySalaryWithMode('pending_queue');
                           } else if (destination === 'attendance_shift_swap') {
@@ -2413,7 +2543,8 @@ export default function App() {
                 hubMode === 'payroll_estimate' ||
                 hubMode === 'my_salary' ||
                 hubMode === 'unified_schedule' ||
-                hubMode === 'checklist_audit') && (
+                hubMode === 'checklist_audit' ||
+                hubMode === 'catalog') && (
                 <button
                   type="button"
                   onClick={() => setHubMode('tasks')}
@@ -2632,7 +2763,7 @@ export default function App() {
         {/* Viewport Content */}
         <main className="flex-1 p-3.5 sm:p-4 lg:p-6 pb-24 lg:pb-8 max-w-[1600px] w-full mx-auto space-y-4">
           <ErrorBoundary
-            key={`${hubMode}:${activeWorkspace}:${activeTab}:${takeawayTab}`}
+            key={`${hubMode}:${activeWorkspace}:${activeTab}:${takeawayTab}:${catalogTab}`}
             scope="section"
             onNavigateHome={() => setHubMode('home')}
           >
@@ -2711,12 +2842,13 @@ export default function App() {
                 canApproveAdjustments={canApproveAdjustments}
                 canApproveSalaryAdvances={canApproveSalaryAdvances}
                 stores={stores}
-                kiosks={takeawayKiosks}
+                kiosks={unifiedWorkLocations}
                 shifts={kioskShifts}
                 attendances={kioskAttendances}
                 kioskChecklistTemplates={kioskChecklistTemplates}
                 kioskShiftSwaps={kioskShiftSwaps}
                 adjustmentRequests={attendanceAdjustmentRequests}
+                overtimeRequests={overtimeRequests}
                 salaryAdvanceRequests={salaryAdvanceRequests}
                 openings={snapshot.openings}
                 assignments={snapshot.assignments}
@@ -2802,13 +2934,13 @@ export default function App() {
                 canAccessOpening={canAccessOpening}
                 canAccessTakeaway={canAccessTakeaway}
                 canAccessConfigTab={canAccessConfigTab}
-                canConfigureUnits={canConfigureUnits}
+                canViewCatalogs={canViewCatalogs}
                 canAccessSystemConfig={canAccessSystemConfig}
                 canScheduleOpenings={canScheduleOpenings}
                 canApproveAdjustments={canApproveAdjustments}
                 canApproveSalaryAdvances={canApproveSalaryAdvances}
                 canManagePayrollConfig={canManagePayrollConfig}
-                attendancePendingCount={attendancePendingCount}
+                attendancePendingCount={attendancePendingCount + overtimePendingCount}
                 shiftSwapPendingCount={shiftSwapPendingCount}
                 salaryPendingCount={salaryPendingCount}
                 feedbackPendingCount={feedbackPendingCount}
@@ -2859,6 +2991,7 @@ export default function App() {
                   setRemind24hOpen(true);
                 }}
                 onOpenNotifications={openUnifiedNotifications}
+                onOpenCatalog={(tab) => openCatalogTab(tab)}
                 onOpenConfig={(section) => openConfigSection(section)}
                 onOpenPayrollConfig={() => {
                   if (!canManagePayrollConfig) return;
@@ -2897,8 +3030,9 @@ export default function App() {
                 assignedStoreIds={sessionCapabilities.assignedStoreIds || []}
                 assignedKioskIds={sessionCapabilities.assignedKioskIds}
                 stores={stores}
-                kiosks={takeawayKiosks}
+                kiosks={unifiedWorkLocations}
                 users={snapshot.users}
+                shiftCatalogs={shiftCatalogs}
                 standardDaysConfigs={payrollStandardDays}
                 staffPayrollRates={staffPayrollRates}
                 payrollEntries={payrollEntries}
@@ -2927,10 +3061,11 @@ export default function App() {
                 assignedStoreIds={sessionCapabilities.assignedStoreIds || []}
                 assignedKioskIds={sessionCapabilities.assignedKioskIds}
                 stores={stores}
-                kiosks={takeawayKiosks}
+                kiosks={unifiedWorkLocations}
                 users={snapshot.users}
                 shifts={kioskShifts}
                 attendances={kioskAttendances}
+                overtimeRequests={overtimeRequests}
                 openings={snapshot.openings}
                 assignments={snapshot.assignments}
                 openingAttendances={openingAttendances}
@@ -2960,9 +3095,10 @@ export default function App() {
               <MySalaryView
                 currentUser={currentUser}
                 stores={stores}
-                kiosks={takeawayKiosks}
+                kiosks={unifiedWorkLocations}
                 shifts={kioskShifts}
                 attendances={kioskAttendances}
+                overtimeRequests={overtimeRequests}
                 openings={snapshot.openings}
                 assignments={snapshot.assignments}
                 openingAttendances={openingAttendances}
@@ -2992,7 +3128,7 @@ export default function App() {
                 assignedStoreIds={sessionCapabilities.assignedStoreIds || []}
                 assignedKioskIds={sessionCapabilities.assignedKioskIds}
                 stores={stores}
-                kiosks={takeawayKiosks}
+                kiosks={unifiedWorkLocations}
                 openings={snapshot.openings}
                 assignments={snapshot.assignments}
                 dayOffs={snapshot.dayOffs}
@@ -3027,7 +3163,7 @@ export default function App() {
                 assignedStoreIds={sessionCapabilities.assignedStoreIds || []}
                 assignedKioskIds={sessionCapabilities.assignedKioskIds}
                 stores={stores}
-                kiosks={takeawayKiosks}
+                kiosks={unifiedWorkLocations}
                 shifts={kioskShifts}
                 attendances={kioskAttendances}
                 submissions={kioskChecklistSubmissions}
@@ -3041,6 +3177,44 @@ export default function App() {
                   openTakeawayFeedbackWithMode('unresolved', kioskId ? { kioskId } : undefined)
                 }
                 onBack={() => setHubMode('tasks')}
+              />
+            </Suspense>
+          )}
+
+          {hubMode === 'catalog' && canViewCatalogs && (
+            <Suspense fallback={<ConfigTabSkeleton />}>
+              <CatalogWorkspaceView
+                activeSubTab={catalogTab}
+                onChangeSubTab={setCatalogTab}
+                canManageCatalogs={canManageCatalogs}
+                stores={stores}
+                kiosks={takeawayKiosks}
+                users={adminUsers.length > 0 ? adminUsers : snapshot.users}
+                shiftCatalogs={shiftCatalogs}
+                jobTitles={jobTitles}
+                leaveTypes={leaveTypes}
+                kioskChecklistTemplates={kioskChecklistTemplates}
+                apiFetch={apiFetch}
+                onCreateStore={createStore}
+                onUpdateStore={updateStore}
+                onToggleStoreActive={toggleStoreActive}
+                onDeleteStore={deleteStore}
+                onCreateKiosk={createKiosk}
+                onUpdateKiosk={updateKiosk}
+                onToggleKioskActive={toggleKioskActive}
+                onSaveChecklistTemplate={saveKioskChecklistTemplate}
+                onCreateShiftCatalog={createShiftCatalog}
+                onUpdateShiftCatalog={updateShiftCatalog}
+                onToggleShiftCatalogActive={toggleShiftCatalogActive}
+                onDeleteShiftCatalog={deleteShiftCatalog}
+                onCreateJobTitle={createJobTitle}
+                onUpdateJobTitle={updateJobTitle}
+                onToggleJobTitleActive={toggleJobTitleActive}
+                onDeleteJobTitle={deleteJobTitle}
+                onCreateLeaveType={createLeaveType}
+                onUpdateLeaveType={updateLeaveType}
+                onToggleLeaveTypeActive={toggleLeaveTypeActive}
+                onDeleteLeaveType={deleteLeaveType}
               />
             </Suspense>
           )}
@@ -3112,13 +3286,14 @@ export default function App() {
                   assignedKioskIds={sessionCapabilities.assignedKioskIds}
                   assignedStoreIds={sessionCapabilities.assignedStoreIds || []}
                   stores={stores}
-                  kiosks={takeawayKiosks}
+                  kiosks={unifiedWorkLocations}
                   shifts={kioskShifts}
                   attendances={kioskAttendances}
                   openings={snapshot.openings}
                   assignments={snapshot.assignments}
                   openingAttendances={openingAttendances}
                   adjustmentRequests={attendanceAdjustmentRequests}
+                  overtimeRequests={overtimeRequests}
                   kioskShiftSwaps={kioskShiftSwaps}
                   kioskChecklistTemplates={kioskChecklistTemplates}
                   kioskChecklistSubmissions={kioskChecklistSubmissions}
@@ -3138,6 +3313,9 @@ export default function App() {
                   onSubmitAdjustment={submitAttendanceAdjustment}
                   onReviewAdjustment={reviewAttendanceAdjustment}
                   onCancelAdjustment={cancelAttendanceAdjustment}
+                  onSubmitOvertimeRequest={submitOvertimeRequest}
+                  onReviewOvertimeRequest={reviewOvertimeRequest}
+                  onCancelOvertimeRequest={cancelOvertimeRequest}
                   onCreateShiftSwap={createKioskShiftSwap}
                   onRespondShiftSwap={respondKioskShiftSwap}
                   onCancelShiftSwap={cancelKioskShiftSwap}
@@ -3159,15 +3337,19 @@ export default function App() {
                   assignedStoreIds={sessionCapabilities.assignedStoreIds || []}
                   assignedKioskIds={sessionCapabilities.assignedKioskIds}
                   stores={stores}
-                  kiosks={takeawayKiosks}
+                  kiosks={unifiedWorkLocations}
                   requests={salaryAdvanceRequests}
                   payrollPeriods={payrollPeriods}
                   canApprove={canApproveSalaryAdvances}
-                  attendancePendingCount={attendancePendingCount}
+                  attendancePendingCount={attendancePendingCount + overtimePendingCount}
                   initialTrigger={salaryTrigger}
                   onOpenAttendance={() =>
                     openTakeawayAttendanceWithMode(
-                      attendancePendingCount > 0 ? 'adjustment_queue' : 'default'
+                      attendancePendingCount > 0
+                        ? 'adjustment_queue'
+                        : overtimePendingCount > 0
+                        ? 'overtime_queue'
+                        : 'default'
                     )
                   }
                   onSubmitAdvance={submitSalaryAdvance}
@@ -3187,8 +3369,11 @@ export default function App() {
                   currentUser={currentUser}
                   sessionCapabilities={sessionCapabilities}
                   stores={stores}
-                  kiosks={takeawayKiosks}
+                  kiosks={unifiedWorkLocations}
                   shifts={kioskShifts}
+                  shiftCatalogs={shiftCatalogs}
+                  canViewCatalogs={canViewCatalogs}
+                  onOpenUnitsCatalog={() => openCatalogTab('units')}
                   kioskChecklistTemplates={kioskChecklistTemplates}
                   payrollPeriods={payrollPeriods}
                   users={snapshot.users}
@@ -3222,6 +3407,7 @@ export default function App() {
             takeawayTab === 'tk_map' && (
               <Suspense fallback={<MapTabSkeleton />}>
                 <TakeawayMapView
+                  stores={stores}
                   kiosks={filterScopedKiosks(
                     takeawayKiosks,
                     sessionCapabilities.role,
@@ -3231,7 +3417,9 @@ export default function App() {
                   shifts={kioskShifts}
                   users={snapshot.users}
                   canManageKiosks={sessionCapabilities.canManageAssignedKiosks}
+                  canViewCatalogs={canViewCatalogs}
                   onOpenKiosksTab={() => setTakeawayTab('tk_kiosks')}
+                  onOpenUnitsCatalog={() => openCatalogTab('units')}
                 />
               </Suspense>
             )}
@@ -3244,7 +3432,7 @@ export default function App() {
                 <TakeawayFeedbackView
                   sessionCapabilities={sessionCapabilities}
                   kiosks={filterScopedKiosks(
-                    takeawayKiosks,
+                    unifiedWorkLocations,
                     sessionCapabilities.role,
                     sessionCapabilities.assignedKioskIds,
                     sessionCapabilities.assignedStoreIds
@@ -3277,7 +3465,7 @@ export default function App() {
                   openings={snapshot.openings}
                   assignments={snapshot.assignments}
                   stores={stores}
-                  kiosks={takeawayKiosks}
+                  kiosks={unifiedWorkLocations}
                   pushState={pushState}
                   chatUsers={chatUsers}
                   chatConversations={chatConversations}
@@ -3351,6 +3539,7 @@ export default function App() {
                 assignments={snapshot.assignments}
                 stores={stores}
                 kiosks={takeawayKiosks}
+                jobTitles={jobTitles}
                 joinRequests={joinRequests}
                 auditLogs={auditLogs}
                 auditTimeframe={auditTimeframe}
@@ -3469,6 +3658,7 @@ export default function App() {
             canManageSchedule={sessionCapabilities.canManageSchedule}
             users={snapshot.users}
             dayOffs={snapshot.dayOffs}
+            leaveTypes={leaveTypes}
             onClose={() => setDayOffOpen(false)}
             onSaveDayOffs={saveDayOffs}
             onUpdateDayOff={updateDayOff}

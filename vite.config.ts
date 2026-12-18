@@ -289,9 +289,34 @@ export default defineConfig(({command}) => {
       },
     ],
     resolve: {
+      dedupe: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime'],
       alias: {
         '@': path.resolve(ROOT_DIR, '.'),
       },
+    },
+    optimizeDeps: {
+      holdUntilCrawlEnd: true,
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'lucide-react',
+        'firebase/app',
+        'firebase/auth',
+        'firebase/firestore',
+        'leaflet',
+        'jspdf',
+        'jspdf-autotable',
+        'exceljs',
+        'workbox-window',
+        'workbox-precaching',
+        'workbox-routing',
+        'workbox-strategies',
+        'workbox-expiration',
+        'workbox-cacheable-response',
+      ],
     },
     build: {
       rollupOptions: {

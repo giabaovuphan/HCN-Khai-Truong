@@ -144,7 +144,7 @@ export const DrawerSkeleton: React.FC = () => (
 export const TakeawayTabSkeleton: React.FC = () => (
   <div
     aria-busy="true"
-    aria-label="Đang tải phân hệ Quầy Takeaway"
+    aria-label="Đang tải phân hệ HRM"
     className="space-y-4 animate-pulse"
   >
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">

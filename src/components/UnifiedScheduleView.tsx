@@ -95,7 +95,7 @@ function sourceBadgeMeta(source: UnifiedScheduleSource): {
   }
   if (source === 'takeaway') {
     return {
-      label: 'Quầy Takeaway',
+      label: 'HRM',
       dotClass: 'bg-sky-500',
       borderClass: 'border-sky-200/90 dark:border-sky-500/30 bg-sky-50/70 dark:bg-sky-950/20',
       textClass: 'text-sky-700 dark:text-sky-300',
@@ -464,7 +464,7 @@ export const UnifiedScheduleView: React.FC<UnifiedScheduleViewProps> = ({
                 </h2>
               </div>
               <p className="mt-1 text-xs sm:text-sm text-zinc-500 dark:text-zinc-400">
-                Gộp lịch chạy Khai Trương, ca trực Quầy Takeaway và ngày nghỉ OFF kèm cảnh báo trùng lịch chéo.
+                Gộp lịch chạy Khai Trương, ca trực HRM (Quán / Cửa hàng / Quầy) và ngày nghỉ OFF kèm cảnh báo trùng lịch chéo.
               </p>
             </div>
           </div>
@@ -547,7 +547,7 @@ export const UnifiedScheduleView: React.FC<UnifiedScheduleViewProps> = ({
                   ? [{ id: 'opening', label: `Khai Trương (${stats.openingCount})` }]
                   : []),
                 ...(canAccessTakeaway
-                  ? [{ id: 'takeaway', label: `Quầy Takeaway (${stats.takeawayCount})` }]
+                  ? [{ id: 'takeaway', label: `HRM (${stats.takeawayCount})` }]
                   : []),
                 { id: 'dayoff', label: `Ngày OFF (${stats.dayOffCount})` },
               ] as Array<{ id: 'all' | UnifiedScheduleSource; label: string }>
@@ -678,7 +678,7 @@ export const UnifiedScheduleView: React.FC<UnifiedScheduleViewProps> = ({
         </div>
         <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4">
           <div className="text-[11px] font-semibold text-sky-700 dark:text-sky-400">
-            Ca Quầy Takeaway
+            Ca trực HRM
           </div>
           <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
             {stats.takeawayCount}

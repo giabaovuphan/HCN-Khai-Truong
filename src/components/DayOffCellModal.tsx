@@ -65,9 +65,16 @@ export const DayOffCellModal: React.FC<DayOffCellModalProps> = ({
               className="rounded-xl border border-amber-200 dark:border-amber-500/40 bg-amber-50/70 dark:bg-amber-950/30 p-3 space-y-1"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="px-2 py-0.5 rounded bg-amber-200/80 dark:bg-amber-900/80 text-amber-950 dark:text-amber-100 text-xs font-semibold">
-                  Buổi: {sessionLabel(entry.session)}
-                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="px-2 py-0.5 rounded bg-amber-200/80 dark:bg-amber-900/80 text-amber-950 dark:text-amber-100 text-xs font-semibold">
+                    Buổi: {sessionLabel(entry.session)}
+                  </span>
+                  {entry.leaveTypeName && (
+                    <span className="px-2 py-0.5 rounded bg-white/80 dark:bg-zinc-900/80 border border-amber-200/80 dark:border-amber-500/40 text-zinc-800 dark:text-zinc-200 text-[11px] font-medium">
+                      {entry.leaveTypeName}
+                    </span>
+                  )}
+                </div>
                 <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
                   {cell.user.department || 'Nhân sự'}
                 </span>

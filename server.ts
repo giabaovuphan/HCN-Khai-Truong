@@ -61,6 +61,7 @@ import {
   canAccessConfigTabRole,
   canApproveGoogleLinkRole,
   canCreateStaffRole,
+  canManageCatalogRole,
   canSelectMultipleStoresRole,
   hasGlobalTakeawayAccessRole,
   inferAuditModuleFromAction,
@@ -68,6 +69,7 @@ import {
   normalizeUserRole,
   resolveAllowedWorkspaces,
   resolveCanScheduleOpenings,
+  resolveCanViewCatalogs,
   resolveDefaultWorkspace,
   sanitizeKioskIds,
   sanitizeStoreIds,
@@ -119,6 +121,8 @@ interface MemberAccessContext {
   canApproveGoogleLink: boolean;
   canManageTakeawayChain: boolean;
   canManageAssignedKiosks: boolean;
+  canViewCatalogs: boolean;
+  canManageCatalogs: boolean;
   assignedStoreIds: string[];
   assignedKioskIds: string[];
   allowedWorkspaces: AppModuleId[];
@@ -170,6 +174,7 @@ async function resolveMemberAccess(
           isActive?: { booleanValue?: boolean };
           role?: { stringValue?: string };
           canScheduleOpenings?: { booleanValue?: boolean };
+          canViewCatalogs?: { booleanValue?: boolean };
           assignedStoreIds?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
           assignedKioskIds?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
           allowedWorkspaces?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
@@ -228,6 +233,11 @@ async function resolveMemberAccess(
         (isActive &&
           (role === 'chain_manager' || role === 'store_manager') &&
           (assignedKioskIds.length > 0 || assignedStoreIds.length > 0));
+      const canManageCatalogs = isBootstrap || (isActive && canManageCatalogRole(role));
+      const canViewCatalogs =
+        canManageCatalogs ||
+        (isActive &&
+          resolveCanViewCatalogs(role, docJson.fields?.canViewCatalogs?.booleanValue));
 
       const access: MemberAccessContext = isBootstrap
         ? {
@@ -239,6 +249,8 @@ async function resolveMemberAccess(
             canApproveGoogleLink: true,
             canManageTakeawayChain: true,
             canManageAssignedKiosks: true,
+            canViewCatalogs: true,
+            canManageCatalogs: true,
             assignedStoreIds: [],
             assignedKioskIds: [],
             allowedWorkspaces,
@@ -254,6 +266,8 @@ async function resolveMemberAccess(
             canApproveGoogleLink,
             canManageTakeawayChain,
             canManageAssignedKiosks,
+            canViewCatalogs,
+            canManageCatalogs,
             assignedStoreIds: canSelectMultipleStoresRole(role) ? assignedStoreIds : [],
             assignedKioskIds:
               role === 'chain_manager' || role === 'store_manager' ? assignedKioskIds : [],
@@ -276,6 +290,8 @@ async function resolveMemberAccess(
             canApproveGoogleLink: true,
             canManageTakeawayChain: true,
             canManageAssignedKiosks: true,
+            canViewCatalogs: true,
+            canManageCatalogs: true,
             assignedStoreIds: [],
             assignedKioskIds: [],
             allowedWorkspaces: ['opening'],
@@ -291,6 +307,8 @@ async function resolveMemberAccess(
             canApproveGoogleLink: false,
             canManageTakeawayChain: false,
             canManageAssignedKiosks: false,
+            canViewCatalogs: false,
+            canManageCatalogs: false,
             assignedStoreIds: [],
             assignedKioskIds: [],
             allowedWorkspaces: ['opening'],
@@ -314,6 +332,8 @@ async function resolveMemberAccess(
       canApproveGoogleLink: true,
       canManageTakeawayChain: true,
       canManageAssignedKiosks: true,
+      canViewCatalogs: true,
+      canManageCatalogs: true,
       assignedStoreIds: [],
       assignedKioskIds: [],
       allowedWorkspaces: ['opening'],
@@ -1758,6 +1778,13 @@ async function startServer(): Promise<void> {
       isActiveMemberSession && canAccessConfigTabRole(accessRole)
     );
 
+    const canManageCatalogs = Boolean(
+      isActiveMemberSession && (isBootstrapSession || canManageCatalogRole(accessRole))
+    );
+    const canViewCatalogs = Boolean(
+      isActiveMemberSession && (canManageCatalogs || access?.canViewCatalogs)
+    );
+
     const payload: SessionCapabilities = {
       isActive: isActiveMemberSession,
       role: accessRole,
@@ -1770,6 +1797,8 @@ async function startServer(): Promise<void> {
       ),
       canManageUsers: Boolean(isActiveMemberSession && accessRole === 'admin'),
       canAccessConfigTab,
+      canViewCatalogs,
+      canManageCatalogs,
       canManageTakeawayChain,
       canManageAssignedKiosks,
       assignedStoreIds,
@@ -3216,8 +3245,7 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const canViewAll =
-      access.role === 'admin' || access.role === 'owner' || access.canApproveGoogleLink;
+    const canViewAll = access.role === 'admin' || access.role === 'owner';
 
     const rawLimit = Number(req.query.limit || 400);
     const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 1000) : 400;

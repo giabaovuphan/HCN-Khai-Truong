@@ -499,7 +499,7 @@ export const AdminRoleSwitcherModal: React.FC<AdminRoleSwitcherModalProps> = ({
                 <div className="flex items-center gap-2 min-w-0">
                   <Store className="w-4 h-4 shrink-0" />
                   <div>
-                    <div className="text-xs font-bold">Phân hệ Quầy Takeaway</div>
+                    <div className="text-xs font-bold">Phân hệ HRM</div>
                     <div className="text-[10px] opacity-80">Chấm công GPS, Phân ca, Lương</div>
                   </div>
                 </div>

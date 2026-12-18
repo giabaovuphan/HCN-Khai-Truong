@@ -13,6 +13,7 @@ export type OnboardingHubMode =
   | 'my_salary'
   | 'unified_schedule'
   | 'checklist_audit'
+  | 'catalog'
   | 'workspace';
 
 export type OnboardingAppTab = 'schedule' | 'map' | 'notifications' | 'admin';
@@ -162,7 +163,7 @@ const ALL_ONBOARDING_STEPS: OnboardingTipStep[] = [
     requiredTab: 'schedule',
     title: 'Trang chủ HCN Staff — Chấm công, Checklist & Hàng chờ trực tiếp',
     description:
-      'Vào thẳng Trang chủ để Check-in/Check-out GPS kèm Checklist mở/đóng quầy, nhận hoặc gửi Đổi/Nhường ca, xem Phiếu lương chính thức (PDF) và bấm các ô có badge để nhảy đúng việc cần xử lý.',
+      'Vào thẳng Trang chủ để Check-in/Check-out GPS kèm Checklist mở/đóng quầy, nhận hoặc gửi Đổi/Thay ca, xem Phiếu lương chính thức (PDF) và bấm các ô có badge để nhảy đúng việc cần xử lý.',
     actionHint: 'Dùng thanh Trang chủ · Tác vụ · Tin nhắn · Cá nhân hoặc Ctrl+K trên web để chuyển nhanh.',
     roles: ['staff'],
   },
@@ -264,10 +265,10 @@ const ALL_ONBOARDING_STEPS: OnboardingTipStep[] = [
     fallbackTargetId: 'nav-schedule',
     requiredHubMode: 'workspace',
     requiredTab: 'schedule',
-    title: 'Tab Cấu hình, Mã NV, Quản lý trực tiếp & Đơn vị',
+    title: 'Tab Cấu hình, Mã NV, Quản lý trực tiếp & Danh mục',
     description:
-      'Tab Cấu hình tập trung quản lý Người dùng (cấp quyền phân hệ, gán Quản lý trực tiếp, cấu hình Mã NV tự tăng), Danh mục Đơn vị, Duyệt Google, Nhật ký thao tác và Sao lưu dữ liệu.',
-    actionHint: 'Bấm tab Cấu hình hoặc vào Tác vụ -> Nhân sự & Mã NV để quản trị hệ thống.',
+      'Tab Cấu hình tập trung quản lý Người dùng (cấp quyền phân hệ, gán Quản lý trực tiếp, cấu hình Mã NV tự tăng), Duyệt Google, Nhật ký thao tác và Sao lưu dữ liệu; nhóm Danh mục quản lý Đơn vị (gắn GPS & Quầy), Ca làm việc, Chức danh và Loại ngày nghỉ.',
+    actionHint: 'Bấm tab Cấu hình hoặc mở nhóm Danh mục ngay phía trên Cấu hình.',
     roles: ['admin'],
   },
 ];
@@ -387,7 +388,7 @@ export function buildInteractiveTourSteps(config: InteractiveTourConfig): Onboar
     requiredTab: 'schedule',
     title: 'Trung tâm Tác vụ — Badge đếm & Mở thẳng hàng chờ',
     description:
-      'Các ô Tác vụ hiển thị số đếm badge theo đúng phạm vi của bạn (Duyệt công, Duyệt ứng lương, Đổi/Nhường ca, Sự cố điểm bán, Phiếu lương cần xác nhận/báo sai sót). Bấm vào sẽ mở thẳng đúng hàng chờ đang cần xử lý.',
+      'Các ô Tác vụ hiển thị số đếm badge theo đúng phạm vi của bạn (Duyệt công, Duyệt ứng lương, Đổi/Thay ca, Sự cố điểm bán, Phiếu lương cần xác nhận/báo sai sót). Bấm vào sẽ mở thẳng đúng hàng chờ đang cần xử lý.',
     actionHint: 'Bấm Ctrl+K trên web hoặc dùng thanh tìm nhanh ngay trong Tác vụ.',
     roles: [roleGroup],
   });
@@ -412,11 +413,11 @@ export function buildInteractiveTourSteps(config: InteractiveTourConfig): Onboar
       fallbackTargetId: 'hub-tasks-tab',
       requiredHubMode: 'tasks',
       requiredTab: 'schedule',
-      title: 'Lịch tổng hợp — Gộp Khai Trương, Quầy Takeaway & Ngày OFF',
+      title: 'Lịch tổng hợp — Gộp Khai Trương, HRM & Ngày OFF',
       description:
         role === 'staff'
-          ? 'Xem toàn bộ ca Quầy Takeaway, điểm Khai Trương và ngày OFF của bạn trên cùng 1 lịch Tuần hoặc Tháng, tự cảnh báo trùng lịch và mở nhanh bản đồ.'
-          : 'Hợp nhất lịch Khai Trương, lịch trực Quầy Takeaway và ngày OFF theo Tuần/Tháng, lọc theo Cửa hàng/Nhân sự/Trùng lịch và xuất báo cáo Excel chỉ với 1 chạm.',
+          ? 'Xem toàn bộ ca trực HRM (Quán / Cửa hàng / Quầy), điểm Khai Trương và ngày OFF của bạn trên cùng 1 lịch Tuần hoặc Tháng, tự cảnh báo trùng lịch và mở nhanh bản đồ.'
+          : 'Hợp nhất lịch Khai Trương, lịch trực HRM và ngày OFF theo Tuần/Tháng, lọc theo Quán/Cửa hàng/Nhân sự/Trùng lịch và xuất báo cáo Excel chỉ với 1 chạm.',
       actionHint: 'Chọn Lịch tổng hợp trong Tác vụ hoặc trên thanh menu để đối chiếu chéo toàn đội.',
       roles: [roleGroup],
     });
@@ -575,12 +576,12 @@ export function buildInteractiveTourSteps(config: InteractiveTourConfig): Onboar
       requiredWorkspace: 'takeaway',
       requiredTab: 'schedule',
       requiredTakeawayTab: 'tk_attendance',
-      title: 'Đổi / Nhường ca & Duyệt hàng loạt theo Cửa hàng',
+      title: 'Đổi / Thay ca & Duyệt hàng loạt theo Cửa hàng',
       description:
         role === 'staff'
-          ? 'Gửi đề xuất Nhường ca (1 chiều) hoặc Đổi ca (2 chiều) với đồng nghiệp cùng quầy/cửa hàng, hoặc bấm Nhận ca khi có lời mời mới.'
-          : 'Lọc yêu cầu Đổi / Nhường ca theo Cửa hàng, tích chọn nhiều phiếu hợp lệ để Duyệt hàng loạt hoặc Từ chối hàng loạt (tự động khóa nếu kỳ lương tháng đã chốt).',
-      actionHint: 'Mở nhanh từ mục Đổi / Nhường ca trong Tác vụ hoặc Thanh bên.',
+          ? 'Gửi đề xuất Thay ca (1 chiều) hoặc Đổi ca (2 chiều) với đồng nghiệp cùng quầy/cửa hàng, hoặc bấm Nhận ca khi có lời mời mới.'
+          : 'Lọc yêu cầu Đổi / Thay ca theo Cửa hàng, tích chọn nhiều phiếu hợp lệ để Duyệt hàng loạt hoặc Từ chối hàng loạt (tự động khóa nếu kỳ lương tháng đã chốt).',
+      actionHint: 'Mở nhanh từ mục Đổi / Thay ca trong Tác vụ hoặc Thanh bên.',
       roles: [roleGroup],
     });
 
@@ -592,11 +593,11 @@ export function buildInteractiveTourSteps(config: InteractiveTourConfig): Onboar
       requiredWorkspace: 'takeaway',
       requiredTab: 'schedule',
       requiredTakeawayTab: 'tk_kiosks',
-      title: 'Quầy & Phân ca — Sao chép lịch tuần & Mẫu Checklist',
+      title: 'Phân ca — Sao chép lịch tuần & Mẫu Checklist',
       description:
         role === 'staff'
-          ? 'Tra cứu thông tin các Quầy thuộc phạm vi tham gia, khung giờ ca, địa chỉ và quy định Lưu ý điểm bán.'
-          : 'Quản lý các Quầy theo Cửa hàng, dùng nút Sao chép lịch tuần để nhân bản ca nhanh và cấu hình Mẫu Checklist mở quầy / đóng ca dùng chung hoặc riêng từng quầy.',
+          ? 'Tra cứu lịch trực tại các Quầy thuộc phạm vi tham gia, khung giờ ca, địa chỉ và quy định Lưu ý điểm bán.'
+          : 'Phân ca trực nhanh theo Quầy & Ca làm việc, dùng nút Sao chép lịch tuần để nhân bản ca nhanh và cấu hình Mẫu Checklist mở quầy / đóng ca. Quản lý thông tin & GPS Quầy tại Danh mục -> Đơn vị.',
       actionHint: 'Checklist báo sự cố sẽ tự động tạo Phản hồi điểm bán gửi Quản lý.',
       roles: [roleGroup],
     });
@@ -630,16 +631,18 @@ export function buildInteractiveTourSteps(config: InteractiveTourConfig): Onboar
       title: 'Tab Cấu hình, Mã NV & Gán Quản lý trực tiếp',
       description:
         role === 'admin'
-          ? 'Quản trị toàn hệ thống: cấp phân hệ (Khai Trương / Takeaway), cấu hình Mã nhân viên (Mã NV) tự tăng, gán Quản lý trực tiếp để phân quyền lương/chấm công, quản lý Đơn vị, Duyệt Google, Nhật ký và Sao lưu JSON.'
+          ? 'Quản trị toàn hệ thống: cấp phân hệ (Khai Trương / Công việc), cấu hình Mã nhân viên (Mã NV) tự tăng, gán Quản lý trực tiếp để phân quyền lương/chấm công, quản lý nhóm Danh mục (Đơn vị, Ca làm việc, Chức danh, Loại ngày nghỉ), Duyệt Google, Nhật ký và Sao lưu JSON.'
+          : role === 'owner'
+          ? 'Khởi tạo và chỉnh quyền người dùng cấp dưới, cấp phân hệ truy cập và duyệt gán tài khoản Google đang chờ duyệt vào hồ sơ chưa liên kết.'
           : role === 'chain_manager'
-          ? 'Quản lý Đơn vị trong cụm Cửa hàng được giao, tạo/sửa/khóa QL cửa hàng trực thuộc & Nhân viên, gán Quản lý trực tiếp và bật/tắt cờ "Có thể đi khai trương".'
+          ? 'Quản lý nhóm Danh mục (Đơn vị, Ca làm việc, Chức danh, Loại ngày nghỉ), khởi tạo cấp dưới trong chuỗi, cấp phân hệ từ Quản lý cửa hàng trở xuống và duyệt gán tài khoản Google chờ duyệt vào hồ sơ chưa liên kết thuộc phạm vi.'
           : role === 'store_manager'
-          ? 'Tạo mới, sửa thông tin cơ bản, phân công Cửa hàng trong phạm vi và khóa/mở khóa nhân viên trùng ít nhất 1 Cửa hàng chung; xem Nhật ký thao tác cá nhân.'
-          : 'Tạo mới, sửa thông tin cơ bản và khóa/mở khóa nhân viên trùng Cửa hàng, cùng Bộ phận hoặc do bạn khởi tạo; xem Nhật ký thao tác cá nhân.',
+          ? 'Khởi tạo Quản lý quán và Nhân viên trong các Cửa hàng quản lý, chỉnh thông tin cơ bản và khóa/mở khóa trong phạm vi.'
+          : 'Khởi tạo Nhân viên mới trong Quán đang phụ trách, sửa thông tin cơ bản và khóa/mở khóa nhân viên thuộc quán.',
       actionHint:
-        role === 'admin'
-          ? 'Gán đúng "Quản lý trực tiếp" hoặc Cửa hàng/Bộ phận để phân quyền chấm công và lương chính xác.'
-          : 'Tài khoản nhân viên do Quản lý tạo sẽ cần Admin duyệt gắn Google để đăng nhập.',
+        role === 'admin' || role === 'owner' || role === 'chain_manager'
+          ? 'Tài khoản Google chờ duyệt có thể gán trực tiếp vào hồ sơ nhân sự chưa liên kết tại Duyệt Google & Nhật ký.'
+          : 'Hồ sơ nhân viên mới tạo sẽ được Quản lý chuỗi / Chủ đầu tư / Admin duyệt gán tài khoản Google khi đăng nhập.',
       roles: [roleGroup],
     });
   }

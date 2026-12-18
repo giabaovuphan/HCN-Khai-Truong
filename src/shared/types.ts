@@ -13,11 +13,13 @@ export type AppModuleId = 'opening' | 'takeaway';
 
 export type AppWorkspace = AppModuleId;
 
-export type TopWorkspace = AppModuleId | 'config';
+export type TopWorkspace = AppModuleId | 'catalog' | 'config';
+
+export type CatalogSectionId = 'units' | 'shifts' | 'job_titles' | 'leave_types';
 
 export type UnitType = 'store' | 'shop' | 'department';
 
-export type AuditLogModule = 'opening' | 'takeaway' | 'config';
+export type AuditLogModule = 'opening' | 'takeaway' | 'catalog' | 'config';
 
 export type AuditLogTargetType =
   | 'opening'
@@ -31,6 +33,7 @@ export type AuditLogTargetType =
   | 'attendance'
   | 'opening_attendance'
   | 'attendance_adjustment'
+  | 'overtime_request'
   | 'salary_advance'
   | 'payroll_standard_days'
   | 'payroll_shift_rate'
@@ -41,6 +44,9 @@ export type AuditLogTargetType =
   | 'user'
   | 'staff_code_config'
   | 'unit'
+  | 'shift_catalog'
+  | 'job_title'
+  | 'leave_type'
   | 'google_request'
   | 'chat_conversation'
   | 'chat_broadcast'
@@ -78,6 +84,9 @@ export type AuditLogActionType =
   | 'attendance_adjust_request'
   | 'attendance_adjust_review'
   | 'attendance_adjust_cancel'
+  | 'overtime_request'
+  | 'overtime_review'
+  | 'overtime_cancel'
   | 'salary_advance_request'
   | 'salary_advance_review'
   | 'salary_advance_disburse'
@@ -105,6 +114,18 @@ export type AuditLogActionType =
   | 'unit_update'
   | 'unit_toggle'
   | 'unit_delete'
+  | 'shift_catalog_create'
+  | 'shift_catalog_update'
+  | 'shift_catalog_toggle'
+  | 'shift_catalog_delete'
+  | 'job_title_create'
+  | 'job_title_update'
+  | 'job_title_toggle'
+  | 'job_title_delete'
+  | 'leave_type_create'
+  | 'leave_type_update'
+  | 'leave_type_toggle'
+  | 'leave_type_delete'
   | 'chat_group_create'
   | 'chat_group_update'
   | 'chat_broadcast_create'
@@ -166,6 +187,8 @@ export type NotificationType =
   | 'kiosk_feedback'
   | 'attendance_adjustment_request'
   | 'attendance_adjustment_result'
+  | 'overtime_request'
+  | 'overtime_result'
   | 'salary_advance_request'
   | 'salary_advance_result'
   | 'payroll_period_closed'
@@ -217,6 +240,7 @@ export interface UserProfile {
   role: UserRole;
   canScheduleOpenings?: boolean;
   canGoOpening?: boolean;
+  canViewCatalogs?: boolean;
   allowedWorkspaces?: AppModuleId[];
   defaultWorkspace?: AppModuleId;
   storeId?: string;
@@ -230,6 +254,8 @@ export interface UserProfile {
   bio?: string;
   avatarDataUrl?: string;
   department: string;
+  jobTitleId?: string;
+  jobTitleName?: string;
   isActive: boolean;
   createdAt: string;
   linkedUid?: string;
@@ -250,6 +276,8 @@ export interface SessionCapabilities {
   assignedKioskIds: string[];
   canManageUsers: boolean;
   canAccessConfigTab?: boolean;
+  canViewCatalogs?: boolean;
+  canManageCatalogs?: boolean;
   allowedWorkspaces?: AppModuleId[];
   defaultWorkspace?: AppModuleId;
   isBootstrapSession: boolean;
@@ -263,6 +291,7 @@ export interface AdminRoleSimulationConfig {
   allowedWorkspaces: AppModuleId[];
   defaultWorkspace?: AppModuleId;
   canScheduleOpenings: boolean;
+  canViewCatalogs?: boolean;
 }
 
 export interface JoinRequestItem {
@@ -326,6 +355,8 @@ export interface StaffDayOff {
   userId: string;
   workDate: string; // YYYY-MM-DD
   session: WorkSession;
+  leaveTypeId?: string;
+  leaveTypeName?: string;
   reason: string;
   createdByUserId: string;
   createdAt: string;
@@ -338,6 +369,12 @@ export interface TakeawayStore {
   name: string;
   unitType?: UnitType;
   address: string;
+  lat?: number | null;
+  lng?: number | null;
+  mapsUrl?: string;
+  radiusMeters?: number;
+  checkInNotice?: string;
+  shiftTemplates?: TakeawayShiftTemplate[];
   notes: string;
   isActive: boolean;
   createdBy: string;
@@ -350,6 +387,76 @@ export interface TakeawayStorePayloadInput {
   name: string;
   unitType?: UnitType;
   address: string;
+  lat?: number | null;
+  lng?: number | null;
+  mapsUrl?: string;
+  radiusMeters?: number;
+  checkInNotice?: string;
+  shiftTemplates?: TakeawayShiftTemplate[];
+  notes: string;
+  isActive: boolean;
+}
+
+export interface ShiftCatalogItem {
+  id: string;
+  code: string;
+  name: string;
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  earlyCheckInMinutes: number;
+  lateGraceMinutes: number;
+  notes: string;
+  isActive: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ShiftCatalogPayloadInput {
+  code: string;
+  name: string;
+  startTime: string;
+  endTime: string;
+  earlyCheckInMinutes: number;
+  lateGraceMinutes: number;
+  notes: string;
+  isActive: boolean;
+}
+
+export interface JobTitleItem {
+  id: string;
+  code: string;
+  name: string;
+  notes: string;
+  isActive: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface JobTitlePayloadInput {
+  code: string;
+  name: string;
+  notes: string;
+  isActive: boolean;
+}
+
+export interface LeaveTypeItem {
+  id: string;
+  code: string;
+  name: string;
+  isPaid: boolean;
+  notes: string;
+  isActive: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LeaveTypePayloadInput {
+  code: string;
+  name: string;
+  isPaid: boolean;
   notes: string;
   isActive: boolean;
 }
@@ -363,9 +470,12 @@ export interface TakeawayShiftTemplate {
   lateGraceMinutes: number;
 }
 
+export type WorkLocationKind = 'kiosk' | 'store' | 'shop';
+
 export interface TakeawayKiosk {
   id: string;
   storeId?: string;
+  locationKind?: WorkLocationKind;
   code: string;
   name: string;
   address: string;
@@ -400,6 +510,7 @@ export type KioskShiftStatus = 'scheduled' | 'cancelled';
 export interface KioskShift {
   id: string;
   kioskId: string;
+  storeId?: string;
   userId: string;
   workDate: string; // YYYY-MM-DD
   shiftTemplateId: string;
@@ -474,6 +585,7 @@ export interface KioskAttendance {
   id: string;
   shiftId: string;
   kioskId: string;
+  storeId?: string;
   userId: string;
   workDate: string; // YYYY-MM-DD
   shiftName: string;
@@ -575,7 +687,8 @@ export interface KioskAttendanceManualDeleteInput {
 export type PayrollSalaryUnitType = 'per_shift' | 'per_hour';
 
 export interface PayrollShiftRateSlot {
-  slotIndex: 1 | 2 | 3;
+  slotIndex: number;
+  shiftCatalogId?: string;
   shiftName: string;
   unitType: PayrollSalaryUnitType;
   amount: number;
@@ -598,7 +711,8 @@ export interface StaffPayrollRateConfig {
   userId: string;
   userName: string;
   storeId: string;
-  shiftRates: PayrollShiftRateSlot[]; // max 3 shifts per day
+  shiftRates: PayrollShiftRateSlot[]; // up to 20 official shifts from Danh mục Ca
+  hourlyRateVnd?: number; // Optional standalone hourly wage (Store hourly pay / OT hourly base)
   note: string;
   updatedByUserId: string;
   updatedByUid: string;
@@ -694,6 +808,9 @@ export interface OfficialPayslipShiftSummary {
   hasCheckedIn: boolean;
   hasCheckedOut: boolean;
   hasTimeAnomaly?: boolean;
+  overtimeMinutes?: number;
+  overtimeMultiplier?: OvertimeMultiplier;
+  overtimePayVnd?: number;
 }
 
 export interface OfficialPayslip {
@@ -716,6 +833,8 @@ export interface OfficialPayslip {
   plannedHoursTotal: number;
   workedHoursTotal: number;
   workedShiftPayVnd: number;
+  overtimeMinutesTotal?: number;
+  overtimePayVnd?: number;
   allowancesVnd: number;
   bonusesVnd: number;
   deductionsVnd: number;
@@ -786,6 +905,49 @@ export interface AttendanceAdjustmentPayloadInput {
   adjustmentTarget: AttendanceAdjustmentTarget;
   proposedCheckInTime: string;
   proposedCheckOutTime: string;
+  reason: string;
+}
+
+export type OvertimeMultiplier = 1.5 | 2 | 3;
+export type OvertimeRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+export type OvertimeScopeKind = 'early' | 'late' | 'both';
+
+export interface OvertimeRequest {
+  id: string;
+  attendanceId: string;
+  shiftId: string;
+  storeId: string;
+  kioskId: string;
+  userId: string;
+  userUid: string;
+  userName: string;
+  userCode: string;
+  workDate: string; // YYYY-MM-DD
+  shiftName: string;
+  expectedStartTime: string; // HH:mm
+  expectedEndTime: string; // HH:mm
+  earlyMinutes: number;
+  lateMinutes: number;
+  scope: OvertimeScopeKind;
+  requestedMinutes: number;
+  approvedMinutes: number;
+  multiplier: OvertimeMultiplier | null;
+  reason: string;
+  status: OvertimeRequestStatus;
+  reviewedByUserId: string;
+  reviewedByUid: string;
+  reviewedByName: string;
+  reviewedAt: string | null;
+  reviewNote: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OvertimeRequestPayloadInput {
+  attendanceId: string;
+  shiftId?: string;
+  scope: OvertimeScopeKind;
+  requestedMinutes: number;
   reason: string;
 }
 
@@ -1003,6 +1165,8 @@ export interface StaffDayOffPayloadInput {
   startDate: string;
   endDate: string;
   sessions: WorkSession[];
+  leaveTypeId?: string;
+  leaveTypeName?: string;
   reason: string;
 }
 
@@ -1010,6 +1174,8 @@ export interface StaffDayOffUpdateInput {
   id: string;
   workDate: string;
   session: WorkSession;
+  leaveTypeId?: string;
+  leaveTypeName?: string;
   reason: string;
 }
 
@@ -1102,12 +1268,16 @@ export interface BackupPayload {
   kioskChecklistSubmissions?: KioskChecklistSubmission[];
   staffCodeConfig?: StaffCodeConfig;
   attendanceAdjustmentRequests?: AttendanceAdjustmentRequest[];
+  overtimeRequests?: OvertimeRequest[];
   salaryAdvanceRequests?: SalaryAdvanceRequest[];
   payrollStandardDays?: PayrollStandardDaysConfig[];
   staffPayrollRates?: StaffPayrollRateConfig[];
   payrollAdjustmentEntries?: PayrollAdjustmentEntry[];
   payrollPeriods?: PayrollPeriod[];
   officialPayslips?: OfficialPayslip[];
+  shiftCatalogs?: ShiftCatalogItem[];
+  jobTitles?: JobTitleItem[];
+  leaveTypes?: LeaveTypeItem[];
 }
 
 export interface StaffScheduleEntryInput {

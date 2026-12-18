@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ShiftCatalogItem,
   TakeawayKiosk,
   TakeawayKioskPayloadInput,
   TakeawayShiftTemplate,
@@ -18,12 +19,14 @@ import type {
 import { DEFAULT_TAKEAWAY_SHIFT_TEMPLATES } from '../utils/takeawayUtils';
 import { unitTypeLabel } from '../lib/firestoreValidation';
 import { ClearableInput, ClearableTextarea } from './ClearableFields';
+import { TimeInput24h } from './DateTimeInputs';
 import { LocationPicker } from './LocationPicker';
 
 interface KioskFormDrawerProps {
   isOpen: boolean;
   editingKiosk: TakeawayKiosk | null;
   stores?: TakeawayStore[];
+  shiftCatalogs?: ShiftCatalogItem[];
   canEditStore?: boolean;
   apiFetch: <T = unknown>(url: string, options?: RequestInit) => Promise<T>;
   onClose: () => void;
@@ -36,6 +39,7 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
   isOpen,
   editingKiosk,
   stores = [],
+  shiftCatalogs = [],
   canEditStore = true,
   apiFetch,
   onClose,
@@ -56,6 +60,7 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
   const [isActive, setIsActive] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [selectedCatalogShiftId, setSelectedCatalogShiftId] = useState('');
   const defaultSingleStoreRef = useRef<string>('');
   defaultSingleStoreRef.current = canEditStore && stores.length === 1 ? stores[0].id : '';
 
@@ -116,6 +121,25 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
         endTime: '12:00',
         earlyCheckInMinutes: 30,
         lateGraceMinutes: 10,
+      },
+    ]);
+  }
+
+  function handleAddFromCatalog(catalogId?: string) {
+    const activeCatalogs = shiftCatalogs.filter((c) => c.isActive);
+    const chosen =
+      activeCatalogs.find((c) => c.id === (catalogId || selectedCatalogShiftId)) ||
+      activeCatalogs[0];
+    if (!chosen) return;
+    setShiftTemplates((prev) => [
+      ...prev,
+      {
+        id: `tpl_${Date.now().toString(36)}_${prev.length + 1}`,
+        name: chosen.name,
+        startTime: chosen.startTime,
+        endTime: chosen.endTime,
+        earlyCheckInMinutes: chosen.earlyCheckInMinutes,
+        lateGraceMinutes: chosen.lateGraceMinutes,
       },
     ]);
   }
@@ -229,11 +253,11 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
             </div>
           )}
 
-          {/* Store Assignment */}
+          {/* Store / Unit Assignment */}
           {(stores.length > 0 || Boolean(storeId)) && (
             <div>
               <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
-                Thuộc Cửa hàng
+                Thuộc Đơn vị (Cửa hàng / Quán)
               </label>
               <select
                 value={storeId}
@@ -251,7 +275,7 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
               </select>
               {!canEditStore && (
                 <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
-                  Chỉ Quản trị viên hoặc Quản lý chuỗi mới thay đổi được Cửa hàng của quầy.
+                  Chỉ Quản trị viên hoặc Quản lý chuỗi mới thay đổi được Đơn vị của quầy.
                 </p>
               )}
             </div>
@@ -353,7 +377,7 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
 
           {/* Shift Templates */}
           <div className="pt-4 border-t border-zinc-200 dark:border-zinc-800 space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Clock className="w-4 h-4 text-orange-600" />
                 <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
@@ -366,9 +390,37 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
                 className="h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-700 text-xs font-medium text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1 cursor-pointer touch-manipulation"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Thêm ca</span>
+                <span>Thêm ca thủ công</span>
               </button>
             </div>
+
+            {shiftCatalogs.some((c) => c.isActive) && (
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 p-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-950/60 border border-zinc-200 dark:border-zinc-800">
+                <select
+                  value={selectedCatalogShiftId || shiftCatalogs.find((c) => c.isActive)?.id || ''}
+                  onChange={(e) => setSelectedCatalogShiftId(e.target.value)}
+                  aria-label="Chọn ca mẫu từ Danh mục Ca làm việc"
+                  className="flex-1 h-9 px-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-zinc-900 dark:text-zinc-100"
+                >
+                  {shiftCatalogs
+                    .filter((c) => c.isActive)
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.code ? `${c.code} · ` : ''}
+                        {c.name} ({c.startTime}–{c.endTime})
+                      </option>
+                    ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => handleAddFromCatalog()}
+                  className="h-9 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Thêm từ Danh mục Ca</span>
+                </button>
+              </div>
+            )}
 
             <div className="border border-zinc-200 dark:border-zinc-800 rounded-xl divide-y divide-zinc-200 dark:divide-zinc-800 bg-zinc-50/60 dark:bg-zinc-950/40">
               {shiftTemplates.map((tpl, idx) => (
@@ -405,24 +457,26 @@ export const KioskFormDrawer: React.FC<KioskFormDrawerProps> = ({
                     </div>
                     <div className="sm:col-span-4">
                       <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1">
-                        Giờ vào ca
+                        Giờ vào ca (24h)
                       </label>
-                      <input
-                        type="time"
+                      <TimeInput24h
                         value={tpl.startTime}
-                        onChange={(e) => handleUpdateTemplate(idx, { startTime: e.target.value })}
-                        className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                        onChange={(next) => handleUpdateTemplate(idx, { startTime: next })}
+                        ariaLabel="Giờ vào ca"
+                        className="w-full"
+                        inputClassName="w-full h-9 pl-2.5 pr-8 text-xs font-mono tabular-nums bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
                       />
                     </div>
                     <div className="sm:col-span-4">
                       <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1">
-                        Giờ tan ca
+                        Giờ tan ca (24h)
                       </label>
-                      <input
-                        type="time"
+                      <TimeInput24h
                         value={tpl.endTime}
-                        onChange={(e) => handleUpdateTemplate(idx, { endTime: e.target.value })}
-                        className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                        onChange={(next) => handleUpdateTemplate(idx, { endTime: next })}
+                        ariaLabel="Giờ tan ca"
+                        className="w-full"
+                        inputClassName="w-full h-9 pl-2.5 pr-8 text-xs font-mono tabular-nums bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
                       />
                     </div>
                     <div className="sm:col-span-6">

@@ -17,6 +17,7 @@ import type {
   KioskShiftPayloadInput,
   OpeningEvent,
   PayrollPeriod,
+  ShiftCatalogItem,
   StaffDayOff,
   TakeawayKiosk,
   UserProfile,
@@ -37,6 +38,7 @@ import {
 interface KioskShiftFormModalProps {
   isOpen: boolean;
   kiosks: TakeawayKiosk[];
+  shiftCatalogs?: ShiftCatalogItem[];
   users: UserProfile[];
   existingShifts: KioskShift[];
   openings: OpeningEvent[];
@@ -51,6 +53,7 @@ interface KioskShiftFormModalProps {
 export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
   isOpen,
   kiosks,
+  shiftCatalogs = [],
   users,
   existingShifts,
   openings,
@@ -106,19 +109,52 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
     [kiosks, kioskId]
   );
 
+  const activeCatalogShifts = useMemo(
+    () => shiftCatalogs.filter((sc) => sc.isActive),
+    [shiftCatalogs]
+  );
+
+  const availableTemplates = useMemo(() => {
+    const kioskTpls = (selectedKiosk?.shiftTemplates || []).map((t) => ({
+      ...t,
+      source: 'kiosk' as const,
+    }));
+    const existingSigs = new Set(
+      kioskTpls.map(
+        (t) => `${t.name.trim().toLowerCase()}__${t.startTime}__${t.endTime}`
+      )
+    );
+    const catalogExtras = activeCatalogShifts
+      .filter(
+        (sc) =>
+          !kioskTpls.some((t) => t.id === sc.id) &&
+          !existingSigs.has(`${sc.name.trim().toLowerCase()}__${sc.startTime}__${sc.endTime}`)
+      )
+      .map((sc) => ({
+        id: sc.id,
+        name: sc.name,
+        startTime: sc.startTime,
+        endTime: sc.endTime,
+        earlyCheckInMinutes: sc.earlyCheckInMinutes,
+        lateGraceMinutes: sc.lateGraceMinutes,
+        source: 'catalog' as const,
+      }));
+    return [...kioskTpls, ...catalogExtras];
+  }, [selectedKiosk, activeCatalogShifts]);
+
   useEffect(() => {
     if (!selectedKiosk) return;
-    if (!selectedKiosk.shiftTemplates.some((t) => t.id === shiftTemplateId)) {
-      setShiftTemplateId(selectedKiosk.shiftTemplates[0]?.id || '');
+    if (!availableTemplates.some((t) => t.id === shiftTemplateId)) {
+      setShiftTemplateId(availableTemplates[0]?.id || '');
     }
-  }, [selectedKiosk, shiftTemplateId]);
+  }, [selectedKiosk, availableTemplates, shiftTemplateId]);
 
   const selectedTemplate = useMemo(
     () =>
-      selectedKiosk?.shiftTemplates.find((t) => t.id === shiftTemplateId) ||
-      selectedKiosk?.shiftTemplates[0] ||
+      availableTemplates.find((t) => t.id === shiftTemplateId) ||
+      availableTemplates[0] ||
       null,
-    [selectedKiosk, shiftTemplateId]
+    [availableTemplates, shiftTemplateId]
   );
 
   const scopedUsers = useMemo(
@@ -254,10 +290,10 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
             </div>
             <div className="min-w-0">
               <h2 id="kiosk-shift-modal-title" className="text-base font-semibold truncate">
-                Xếp ca nhân viên tại Quầy Takeaway
+                Xếp ca làm việc (Quán · Cửa hàng · Quầy)
               </h2>
               <p className="text-xs text-zinc-400 truncate">
-                Chọn điểm bán, khung ca, ngày làm việc & danh sách nhân sự
+                Chọn địa điểm làm việc, khung ca chính thức, ngày làm việc & danh sách nhân sự
               </p>
             </div>
           </div>
@@ -279,14 +315,14 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
             </div>
           )}
 
-          {/* Kiosk Selector */}
+          {/* Location Selector */}
           <div>
             <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1.5">
-              1. Chọn quầy Takeaway <span className="text-red-600 dark:text-red-400">*</span>
+              1. Chọn địa điểm làm việc (Quán / Cửa hàng / Quầy) <span className="text-red-600 dark:text-red-400">*</span>
             </label>
             {activeKiosks.length === 0 ? (
               <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-800 dark:text-amber-200">
-                Hiện chưa có quầy Takeaway nào đang hoạt động để xếp ca.
+                Hiện chưa có Quán, Cửa hàng hoặc Quầy Takeaway nào đang hoạt động để xếp ca.
               </div>
             ) : (
               <div className="relative">
@@ -296,11 +332,19 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
                   onChange={(e) => setKioskId(e.target.value)}
                   className="w-full h-11 pl-9 pr-3 text-sm bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-xl text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-600"
                 >
-                  {activeKiosks.map((k) => (
-                    <option key={k.id} value={k.id}>
-                      {k.code} — {k.name}
-                    </option>
-                  ))}
+                  {activeKiosks.map((k) => {
+                    const kindTag =
+                      k.locationKind === 'shop'
+                        ? '[Quán]'
+                        : k.locationKind === 'store'
+                        ? '[Cửa hàng]'
+                        : '[Quầy]';
+                    return (
+                      <option key={k.id} value={k.id}>
+                        {kindTag} {k.code} — {k.name}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
             )}
@@ -320,39 +364,59 @@ export const KioskShiftFormModal: React.FC<KioskShiftFormModalProps> = ({
           {/* Shift Template Selector */}
           {selectedKiosk && (
             <div>
-              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1.5">
-                3. Chọn khung ca cấu hình tại {selectedKiosk.code}
-              </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {selectedKiosk.shiftTemplates.map((tpl) => {
-                  const active = tpl.id === selectedTemplate?.id;
-                  return (
-                    <button
-                      key={tpl.id}
-                      type="button"
-                      onClick={() => setShiftTemplateId(tpl.id)}
-                      className={`p-3 rounded-xl border text-left transition-colors cursor-pointer touch-manipulation ${
-                        active
-                          ? 'bg-orange-50 dark:bg-orange-950/40 border-orange-600 text-zinc-900 dark:text-zinc-100'
-                          : 'bg-white dark:bg-zinc-950 border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800/60 text-zinc-700 dark:text-zinc-300'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold">{tpl.name}</span>
-                        {active && <Check className="w-4 h-4 text-orange-600 shrink-0" />}
-                      </div>
-                      <div className="mt-1 flex items-center gap-1.5 text-xs font-mono tabular-nums text-zinc-600 dark:text-zinc-400">
-                        <Clock className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                        <span>
-                          {tpl.startTime} – {tpl.endTime}
-                        </span>
-                        <span>·</span>
-                        <span>Trễ {tpl.lateGraceMinutes}p</span>
-                      </div>
-                    </button>
-                  );
-                })}
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                  3. Chọn khung ca ({selectedKiosk.code} &amp; Danh mục Ca)
+                </label>
+                {activeCatalogShifts.length > 0 && (
+                  <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    Ca chính thức của điểm làm việc &amp; Danh mục Ca
+                  </span>
+                )}
               </div>
+              {availableTemplates.length === 0 ? (
+                <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-800 dark:text-amber-200">
+                  Điểm làm việc này chưa có khung ca nào. Hãy thêm ca chính thức ở Danh mục → Đơn vị hoặc Ca làm việc.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {availableTemplates.map((tpl) => {
+                    const active = tpl.id === selectedTemplate?.id;
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => setShiftTemplateId(tpl.id)}
+                        className={`p-3 rounded-xl border text-left transition-colors cursor-pointer touch-manipulation ${
+                          active
+                            ? 'bg-orange-50 dark:bg-orange-950/40 border-orange-600 text-zinc-900 dark:text-zinc-100'
+                            : 'bg-white dark:bg-zinc-950 border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800/60 text-zinc-700 dark:text-zinc-300'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-xs font-semibold truncate">{tpl.name}</span>
+                            {tpl.source === 'catalog' && (
+                              <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 shrink-0">
+                                Danh mục
+                              </span>
+                            )}
+                          </div>
+                          {active && <Check className="w-4 h-4 text-orange-600 shrink-0" />}
+                        </div>
+                        <div className="mt-1 flex items-center gap-1.5 text-xs font-mono tabular-nums text-zinc-600 dark:text-zinc-400">
+                          <Clock className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                          <span>
+                            {tpl.startTime} – {tpl.endTime}
+                          </span>
+                          <span>·</span>
+                          <span>Trễ {tpl.lateGraceMinutes}p</span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 

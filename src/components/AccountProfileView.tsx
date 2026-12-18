@@ -32,6 +32,7 @@ import {
 import { forceRefreshPwaApplication } from '../lib/pwaCacheReset';
 import { compressAvatarImageFile } from '../utils/chatUtils';
 import { roleLabel } from '../utils/scheduleUtils';
+import { DateInputDMY } from './DateTimeInputs';
 import { UserAvatar } from './UserAvatar';
 
 interface AccountProfileViewProps {
@@ -191,6 +192,14 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
               </div>
               <div className="text-xs text-[#c2410c] dark:text-orange-400 font-semibold mt-0.5 flex flex-wrap items-center gap-x-1.5">
                 <span>{roleLabel(sessionRole)}</span>
+                {currentUser.jobTitleName && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-zinc-700 dark:text-zinc-200 font-medium">
+                      {currentUser.jobTitleName}
+                    </span>
+                  </>
+                )}
                 {currentUser.staffCode && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -261,17 +270,19 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
                 <Calendar className="w-3.5 h-3.5 text-zinc-400" />
                 <span>Ngày tháng năm sinh</span>
               </label>
-              <input
+              <DateInputDMY
                 id="profile-birth-date"
-                type="date"
                 max={todayYMD}
+                clearable
                 value={draftBirthDate}
-                onChange={(e) => {
-                  setDraftBirthDate(e.target.value);
+                onChange={(next) => {
+                  setDraftBirthDate(next);
                   setProfileSavedMsg(null);
                   setProfileError(null);
                 }}
-                className="w-full min-h-[42px] px-3 text-sm tabular-nums bg-white dark:bg-zinc-900 border border-[#e6dfd3] dark:border-zinc-700 rounded-xl text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-500"
+                ariaLabel="Ngày tháng năm sinh (dd/mm/yyyy)"
+                className="w-full"
+                inputClassName="w-full min-h-[42px] pl-3 pr-14 text-sm tabular-nums bg-white dark:bg-zinc-900 border border-[#e6dfd3] dark:border-zinc-700 rounded-xl text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-500"
               />
             </div>
 
@@ -354,7 +365,7 @@ export const AccountProfileView: React.FC<AccountProfileViewProps> = ({
               <div className="grid grid-cols-2 gap-1.5">
                 {allowedWorkspaces.map((ws) => {
                   const active = defaultWorkspace === ws;
-                  const label = ws === 'takeaway' ? 'Quầy Takeaway' : 'Khai Trương';
+                  const label = ws === 'takeaway' ? 'Công việc' : 'Khai Trương';
                   return (
                     <button
                       key={ws}

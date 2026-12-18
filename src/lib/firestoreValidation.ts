@@ -24,6 +24,9 @@ import type {
   NotificationType,
   OfficialPayslipLineKind,
   OpeningStatus,
+  OvertimeMultiplier,
+  OvertimeRequestStatus,
+  OvertimeScopeKind,
   PayrollAdjustmentEntry,
   PayrollEntryKind,
   PayrollEntryRecurrence,
@@ -36,7 +39,9 @@ import type {
   SessionCapabilities,
   StaffCodeConfig,
   StaffCodeSeparator,
+  TakeawayKiosk,
   TakeawayShiftTemplate,
+  TakeawayStore,
   UnitType,
   UserProfile,
   UserRole,
@@ -74,6 +79,8 @@ export const VALID_NOTIFICATION_TYPES: NotificationType[] = [
   'kiosk_feedback',
   'attendance_adjustment_request',
   'attendance_adjustment_result',
+  'overtime_request',
+  'overtime_result',
   'salary_advance_request',
   'salary_advance_result',
   'payroll_period_closed',
@@ -131,6 +138,16 @@ export const VALID_SALARY_ADVANCE_STATUSES: SalaryAdvanceStatus[] = [
 export const MIN_SALARY_ADVANCE_VND = 10_000;
 export const MAX_SALARY_ADVANCE_VND = 100_000_000;
 
+export const VALID_OVERTIME_MULTIPLIERS: OvertimeMultiplier[] = [1.5, 2, 3];
+export const VALID_OVERTIME_STATUSES: OvertimeRequestStatus[] = [
+  'pending',
+  'approved',
+  'rejected',
+  'cancelled',
+];
+export const VALID_OVERTIME_SCOPES: OvertimeScopeKind[] = ['early', 'late', 'both'];
+export const MAX_PAYROLL_SHIFT_RATE_SLOTS = 20;
+
 export const APP_MODULES: Array<{
   id: AppModuleId;
   label: string;
@@ -145,15 +162,15 @@ export const APP_MODULES: Array<{
   },
   {
     id: 'takeaway',
-    label: 'Quầy Takeaway',
-    shortLabel: 'Takeaway',
-    description: 'Quản lý quầy, xếp ca, chấm công GPS, ứng lương & phản hồi điểm bán',
+    label: 'HRM',
+    shortLabel: 'HRM',
+    description: 'Quản lý nhân sự, phân ca, chấm công GPS, tăng ca, đổi/thay ca, bản đồ & lương',
   },
 ];
 
 export const VALID_APP_MODULES: AppModuleId[] = ['opening', 'takeaway'];
 export const VALID_UNIT_TYPES: UnitType[] = ['store', 'shop', 'department'];
-export const VALID_AUDIT_MODULES: AuditLogModule[] = ['opening', 'takeaway', 'config'];
+export const VALID_AUDIT_MODULES: AuditLogModule[] = ['opening', 'takeaway', 'catalog', 'config'];
 
 export const VALID_AUDIT_TARGET_TYPES: AuditLogTargetType[] = [
   'opening',
@@ -167,6 +184,7 @@ export const VALID_AUDIT_TARGET_TYPES: AuditLogTargetType[] = [
   'attendance',
   'opening_attendance',
   'attendance_adjustment',
+  'overtime_request',
   'salary_advance',
   'payroll_standard_days',
   'payroll_shift_rate',
@@ -177,6 +195,9 @@ export const VALID_AUDIT_TARGET_TYPES: AuditLogTargetType[] = [
   'user',
   'staff_code_config',
   'unit',
+  'shift_catalog',
+  'job_title',
+  'leave_type',
   'google_request',
   'chat_conversation',
   'chat_broadcast',
@@ -215,6 +236,9 @@ export const VALID_AUDIT_ACTION_TYPES: AuditLogActionType[] = [
   'attendance_adjust_request',
   'attendance_adjust_review',
   'attendance_adjust_cancel',
+  'overtime_request',
+  'overtime_review',
+  'overtime_cancel',
   'salary_advance_request',
   'salary_advance_review',
   'salary_advance_disburse',
@@ -242,6 +266,18 @@ export const VALID_AUDIT_ACTION_TYPES: AuditLogActionType[] = [
   'unit_update',
   'unit_toggle',
   'unit_delete',
+  'shift_catalog_create',
+  'shift_catalog_update',
+  'shift_catalog_toggle',
+  'shift_catalog_delete',
+  'job_title_create',
+  'job_title_update',
+  'job_title_toggle',
+  'job_title_delete',
+  'leave_type_create',
+  'leave_type_update',
+  'leave_type_toggle',
+  'leave_type_delete',
   'chat_group_create',
   'chat_group_update',
   'chat_broadcast_create',
@@ -264,11 +300,20 @@ export function inferAuditModuleFromAction(actionType: AuditLogActionType): Audi
     actionType.startsWith('feedback_') ||
     actionType.startsWith('attendance_manual_') ||
     actionType.startsWith('attendance_adjust_') ||
+    actionType.startsWith('overtime_') ||
     actionType.startsWith('salary_advance_') ||
     actionType.startsWith('payroll_') ||
     actionType.startsWith('official_payslip_')
   ) {
     return 'takeaway';
+  }
+  if (
+    actionType.startsWith('unit_') ||
+    actionType.startsWith('shift_catalog_') ||
+    actionType.startsWith('job_title_') ||
+    actionType.startsWith('leave_type_')
+  ) {
+    return 'catalog';
   }
   return 'config';
 }
@@ -344,10 +389,15 @@ export function canManageAnyTakeawayRole(raw: unknown): boolean {
   return role === 'admin' || role === 'owner' || role === 'chain_manager' || role === 'store_manager';
 }
 
+export function isFullAdminRole(raw: unknown): boolean {
+  return normalizeUserRole(raw) === 'admin';
+}
+
 export function canCreateStaffRole(raw: unknown): boolean {
   const role = normalizeUserRole(raw);
   return (
     role === 'admin' ||
+    role === 'owner' ||
     role === 'chain_manager' ||
     role === 'store_manager' ||
     role === 'shop_manager'
@@ -355,7 +405,54 @@ export function canCreateStaffRole(raw: unknown): boolean {
 }
 
 export function canApproveGoogleLinkRole(raw: unknown): boolean {
-  return normalizeUserRole(raw) === 'admin';
+  const role = normalizeUserRole(raw);
+  return role === 'admin' || role === 'owner' || role === 'chain_manager';
+}
+
+export function getCreatableRolesForActor(actorRole: LegacyUserRole): UserRole[] {
+  const role = normalizeUserRole(actorRole);
+  if (role === 'admin') {
+    return ['staff', 'shop_manager', 'store_manager', 'chain_manager', 'owner', 'admin'];
+  }
+  if (role === 'owner') {
+    return ['staff', 'shop_manager', 'store_manager', 'chain_manager'];
+  }
+  if (role === 'chain_manager') {
+    return ['staff', 'shop_manager', 'store_manager'];
+  }
+  if (role === 'store_manager') {
+    return ['staff', 'shop_manager'];
+  }
+  if (role === 'shop_manager') {
+    return ['staff'];
+  }
+  return [];
+}
+
+export function canActorManageRoleRank(
+  actorRole: LegacyUserRole,
+  targetRole: LegacyUserRole
+): boolean {
+  const actor = normalizeUserRole(actorRole);
+  if (actor === 'admin') return true;
+  const target = normalizeUserRole(targetRole);
+  return getRoleHierarchyRank(actor) > getRoleHierarchyRank(target);
+}
+
+export function canActorEditWorkspacesForRole(
+  actorRole: LegacyUserRole,
+  targetRole: LegacyUserRole
+): boolean {
+  const actor = normalizeUserRole(actorRole);
+  const target = normalizeUserRole(targetRole);
+  if (actor === 'admin') return true;
+  if (actor === 'owner') {
+    return getRoleHierarchyRank(target) < ROLE_HIERARCHY_RANK.owner;
+  }
+  if (actor === 'chain_manager') {
+    return getRoleHierarchyRank(target) <= ROLE_HIERARCHY_RANK.store_manager;
+  }
+  return false;
 }
 
 export function canAccessUsersTabRole(raw: unknown): boolean {
@@ -364,6 +461,22 @@ export function canAccessUsersTabRole(raw: unknown): boolean {
 
 export function canAccessConfigTabRole(raw: unknown): boolean {
   return canCreateStaffRole(raw);
+}
+
+/** Only Admin and Quản lý chuỗi (chain_manager) can manage Danh mục by default. */
+export function canManageCatalogRole(raw: unknown): boolean {
+  const role = normalizeUserRole(raw);
+  return role === 'admin' || role === 'chain_manager';
+}
+
+export function canEditCatalogViewPermissionRole(raw: unknown): boolean {
+  const role = normalizeUserRole(raw);
+  return role === 'admin' || role === 'owner' || role === 'chain_manager';
+}
+
+export function resolveCanViewCatalogs(role: LegacyUserRole, rawValue?: unknown): boolean {
+  if (canManageCatalogRole(role)) return true;
+  return rawValue === true;
 }
 
 /** Only pure 'staff' accounts perform self Check-in / Check-out attendance. */
@@ -443,6 +556,14 @@ export function canManagerManageStaff(params: {
   const actorRole = normalizeUserRole(params.actorRole);
   if (actorRole === 'admin') return true;
   const targetRole = normalizeUserRole(params.target.role);
+  if (actorRole === 'owner') {
+    return getRoleHierarchyRank(targetRole) < ROLE_HIERARCHY_RANK.owner;
+  }
+  if (actorRole === 'staff') return false;
+  if (getRoleHierarchyRank(actorRole) <= getRoleHierarchyRank(targetRole)) {
+    return false;
+  }
+
   const actorUid = String(params.actorUid || '').trim();
   const actorEffectiveStores = resolveEffectiveUserStoreIds({
     assignedStoreIds: params.actorAssignedStoreIds,
@@ -454,18 +575,19 @@ export function canManagerManageStaff(params: {
   });
 
   if (actorRole === 'chain_manager') {
-    if (targetRole !== 'store_manager' && targetRole !== 'staff') {
-      return false;
-    }
+    if (actorEffectiveStores.length === 0) return true;
     if (actorUid && params.target.createdByUid && params.target.createdByUid === actorUid) {
-      if (targetRole === 'staff' || targetEffectiveStores.length === 0) {
+      if (
+        targetRole === 'staff' ||
+        targetRole === 'shop_manager' ||
+        targetEffectiveStores.length === 0
+      ) {
         return true;
       }
     }
     return storesIntersect(actorEffectiveStores, targetEffectiveStores);
   }
 
-  if (targetRole !== 'staff') return false;
   if (actorUid && params.target.createdByUid && params.target.createdByUid === actorUid) {
     return true;
   }
@@ -473,6 +595,7 @@ export function canManagerManageStaff(params: {
     return storesIntersect(actorEffectiveStores, targetEffectiveStores);
   }
   if (actorRole === 'shop_manager') {
+    if (targetRole !== 'staff') return false;
     if (storesIntersect(actorEffectiveStores, targetEffectiveStores)) {
       return true;
     }
@@ -682,12 +805,13 @@ export function resolveCanGoOpening(rawValue?: unknown): boolean {
 }
 
 export function canEditSchedulePermissionRole(role: LegacyUserRole): boolean {
-  return normalizeUserRole(role) === 'admin';
+  const normalized = normalizeUserRole(role);
+  return normalized === 'admin' || normalized === 'owner';
 }
 
 export function canEditGoOpeningRole(role: LegacyUserRole): boolean {
   const normalized = normalizeUserRole(role);
-  return normalized === 'admin' || normalized === 'chain_manager';
+  return normalized === 'admin' || normalized === 'owner' || normalized === 'chain_manager';
 }
 
 export interface UserAccessSyncPlan {
@@ -712,6 +836,8 @@ export function resolveUserAccessSyncPlan(params: {
   nextAllowedWorkspaces?: AppModuleId[];
   previousDefaultWorkspace?: AppModuleId;
   nextDefaultWorkspace?: AppModuleId;
+  previousCanViewCatalogs?: boolean;
+  nextCanViewCatalogs?: boolean;
 }): UserAccessSyncPlan {
   const uid = params.linkedUid.trim();
   if (!uid) {
@@ -763,6 +889,13 @@ export function resolveUserAccessSyncPlan(params: {
   const defaultChanged =
     (params.nextDefaultWorkspace !== undefined || workspacesChanged) && prevDefault !== nextDefault;
 
+  const prevCatalogView = resolveCanViewCatalogs(prevRole, params.previousCanViewCatalogs);
+  const nextCatalogView =
+    params.nextCanViewCatalogs !== undefined
+      ? resolveCanViewCatalogs(nextRole, params.nextCanViewCatalogs)
+      : prevCatalogView;
+  const catalogViewChanged = prevCatalogView !== nextCatalogView;
+
   const syncMemberDoc =
     roleChanged ||
     activeChanged ||
@@ -770,7 +903,8 @@ export function resolveUserAccessSyncPlan(params: {
     storesChanged ||
     kiosksChanged ||
     workspacesChanged ||
-    defaultChanged;
+    defaultChanged ||
+    catalogViewChanged;
 
   let adminGrantAction: UserAccessSyncPlan['adminGrantAction'] = 'none';
   if (nextRole === 'admin' && prevRole !== 'admin') {
@@ -1130,6 +1264,124 @@ export function validatePayrollAmount(raw: unknown, label = 'Số tiền'): numb
   return num;
 }
 
+export const UNIT_LOCATION_PREFIX = 'unit_';
+
+export function buildUnitLocationId(storeId: string): string {
+  const clean = String(storeId || '').trim();
+  return clean ? `${UNIT_LOCATION_PREFIX}${clean}` : '';
+}
+
+export function isUnitLocationId(locationId: string | null | undefined): boolean {
+  const clean = String(locationId || '').trim();
+  return clean.startsWith(UNIT_LOCATION_PREFIX) && clean.length > UNIT_LOCATION_PREFIX.length;
+}
+
+export function extractStoreIdFromUnitLocationId(locationId: string | null | undefined): string {
+  const clean = String(locationId || '').trim();
+  return isUnitLocationId(clean) ? clean.slice(UNIT_LOCATION_PREFIX.length) : '';
+}
+
+export function resolveStoreIdForLocation(
+  paramsOrKioskId:
+    | {
+        kioskId?: string | null;
+        storeId?: string | null;
+        kiosks?: Array<{ id: string; storeId?: string }>;
+      }
+    | string
+    | null
+    | undefined,
+  storeIdOrKiosks?: string | Array<{ id: string; storeId?: string }> | null
+): string {
+  const params =
+    paramsOrKioskId && typeof paramsOrKioskId === 'object'
+      ? paramsOrKioskId
+      : {
+          kioskId: paramsOrKioskId,
+          storeId: typeof storeIdOrKiosks === 'string' ? storeIdOrKiosks : undefined,
+          kiosks: Array.isArray(storeIdOrKiosks) ? storeIdOrKiosks : undefined,
+        };
+  const explicit = String(params.storeId || '').trim();
+  if (explicit) return explicit;
+  const fromUnit = extractStoreIdFromUnitLocationId(params.kioskId);
+  if (fromUnit) return fromUnit;
+  if (params.kioskId && params.kiosks) {
+    return String(params.kiosks.find((k) => k.id === params.kioskId)?.storeId || '').trim();
+  }
+  return '';
+}
+
+export function buildUnifiedWorkLocations(
+  stores: TakeawayStore[],
+  kiosks: TakeawayKiosk[]
+): TakeawayKiosk[] {
+  const unitLocations: TakeawayKiosk[] = [];
+  for (const st of stores) {
+    const uType = normalizeUnitType(st.unitType);
+    if (uType === 'department') continue;
+    unitLocations.push({
+      id: buildUnitLocationId(st.id),
+      storeId: st.id,
+      locationKind: uType === 'shop' ? 'shop' : 'store',
+      code: st.code || (uType === 'shop' ? 'QUAN' : 'CH'),
+      name: uType === 'shop' ? `Tại Quán · ${st.name}` : `Tại Cửa hàng · ${st.name}`,
+      address: st.address || '',
+      lat: typeof st.lat === 'number' ? st.lat : null,
+      lng: typeof st.lng === 'number' ? st.lng : null,
+      mapsUrl: st.mapsUrl || '',
+      radiusMeters: clampRadiusMeters(st.radiusMeters),
+      checkInNotice: st.checkInNotice || '',
+      shiftTemplates: Array.isArray(st.shiftTemplates) ? st.shiftTemplates : [],
+      isActive: st.isActive,
+      createdBy: st.createdBy,
+      createdAt: st.createdAt,
+      updatedAt: st.updatedAt,
+    });
+  }
+  const kioskLocations: TakeawayKiosk[] = kiosks.map((k) => ({
+    ...k,
+    locationKind: 'kiosk' as const,
+  }));
+  return [...unitLocations, ...kioskLocations];
+}
+
+export function sanitizeOvertimeMultiplier(raw: unknown): OvertimeMultiplier {
+  const num = Number(raw);
+  if (num === 2) return 2;
+  if (num === 3) return 3;
+  return 1.5;
+}
+
+export function sanitizeHourlyRateVnd(raw: unknown): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.min(MAX_PAYROLL_AMOUNT_VND, Math.round(num));
+}
+
+export function overtimeStatusLabel(status: OvertimeRequestStatus): string {
+  switch (status) {
+    case 'approved':
+      return 'Đã duyệt';
+    case 'rejected':
+      return 'Từ chối';
+    case 'cancelled':
+      return 'Đã hủy';
+    default:
+      return 'Chờ duyệt';
+  }
+}
+
+export function overtimeScopeLabel(scope: OvertimeScopeKind): string {
+  switch (scope) {
+    case 'early':
+      return 'Vào sớm';
+    case 'late':
+      return 'Ra trễ';
+    default:
+      return 'Vào sớm & Ra trễ';
+  }
+}
+
 export function buildDefaultPayrollShiftRates(): PayrollShiftRateSlot[] {
   return [
     { slotIndex: 1, shiftName: 'Ca 1', unitType: 'per_shift', amount: 0 },
@@ -1139,29 +1391,47 @@ export function buildDefaultPayrollShiftRates(): PayrollShiftRateSlot[] {
 }
 
 export function sanitizePayrollShiftRates(raw: unknown): PayrollShiftRateSlot[] {
-  const bySlot = new Map<1 | 2 | 3, PayrollShiftRateSlot>();
-  for (const def of buildDefaultPayrollShiftRates()) {
-    bySlot.set(def.slotIndex, def);
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return buildDefaultPayrollShiftRates();
   }
-  if (Array.isArray(raw)) {
-    for (const item of raw) {
-      if (!item || typeof item !== 'object') continue;
-      const obj = item as Record<string, unknown>;
-      const rawIdx = Number(obj.slotIndex);
-      if (rawIdx !== 1 && rawIdx !== 2 && rawIdx !== 3) continue;
-      const slotIndex = rawIdx as 1 | 2 | 3;
-      const shiftName = clampString(obj.shiftName || `Ca ${slotIndex}`, 60) || `Ca ${slotIndex}`;
-      const unitType: PayrollSalaryUnitType =
-        obj.unitType === 'per_hour' ? 'per_hour' : 'per_shift';
-      const rawAmount = Number(obj.amount);
-      const amount =
-        Number.isFinite(rawAmount) && rawAmount >= 0
-          ? Math.min(MAX_PAYROLL_AMOUNT_VND, Math.round(rawAmount))
-          : 0;
-      bySlot.set(slotIndex, { slotIndex, shiftName, unitType, amount });
-    }
+  const normalized: PayrollShiftRateSlot[] = [];
+  const seenKeys = new Set<string>();
+  for (let i = 0; i < raw.length && normalized.length < MAX_PAYROLL_SHIFT_RATE_SLOTS; i += 1) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const rawIdx = Number(obj.slotIndex);
+    const slotIndex =
+      Number.isFinite(rawIdx) && rawIdx >= 1 && rawIdx <= MAX_PAYROLL_SHIFT_RATE_SLOTS
+        ? Math.round(rawIdx)
+        : normalized.length + 1;
+    const shiftCatalogId =
+      typeof obj.shiftCatalogId === 'string' && ID_REGEX.test(obj.shiftCatalogId.trim())
+        ? obj.shiftCatalogId.trim().slice(0, 128)
+        : '';
+    const shiftName = clampString(obj.shiftName || `Ca ${slotIndex}`, 80) || `Ca ${slotIndex}`;
+    const unitType: PayrollSalaryUnitType =
+      obj.unitType === 'per_hour' ? 'per_hour' : 'per_shift';
+    const rawAmount = Number(obj.amount);
+    const amount =
+      Number.isFinite(rawAmount) && rawAmount >= 0
+        ? Math.min(MAX_PAYROLL_AMOUNT_VND, Math.round(rawAmount))
+        : 0;
+    const dedupeKey = shiftCatalogId ? `cat:${shiftCatalogId}` : `idx:${slotIndex}:${shiftName.toLowerCase()}`;
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
+    normalized.push({
+      slotIndex: normalized.length + 1,
+      ...(shiftCatalogId ? { shiftCatalogId } : {}),
+      shiftName,
+      unitType,
+      amount,
+    });
   }
-  return [1, 2, 3].map((idx) => bySlot.get(idx as 1 | 2 | 3)!);
+  if (normalized.length === 0) {
+    return buildDefaultPayrollShiftRates();
+  }
+  return normalized;
 }
 
 export function doesPayrollEntryApplyToMonth(
@@ -1296,6 +1566,67 @@ export function canActorSuperviseTargetStaff(params: DirectSupervisionParams): b
   return false;
 }
 
+function canPayrollUnitSuperviseStaff(params: DirectSupervisionParams): boolean {
+  const { target } = params;
+  if (!target) return false;
+  const actorUserId = String(params.actorUserId || '').trim();
+  const actorUid = String(params.actorUid || '').trim();
+  const targetLinkedUid = String(target.linkedUid || '').trim();
+
+  if (actorUserId && target.id === actorUserId) return false;
+  if (actorUid && targetLinkedUid && targetLinkedUid === actorUid) return false;
+
+  const actorRole = normalizeUserRole(params.actorRole);
+  const targetRole = normalizeUserRole(target.role);
+  if (getRoleHierarchyRank(actorRole) <= getRoleHierarchyRank(targetRole)) {
+    return false;
+  }
+
+  const explicitMgrId = String(target.directManagerId || '').trim();
+  const explicitMgrUid = String(target.directManagerUid || '').trim();
+  const matchesExplicitManager = Boolean(
+    (actorUserId && explicitMgrId && actorUserId === explicitMgrId) ||
+      (actorUid && explicitMgrUid && actorUid === explicitMgrUid)
+  );
+  if (matchesExplicitManager) return true;
+
+  const actorStores = resolveEffectiveUserStoreIds({
+    assignedStoreIds: params.actorAssignedStoreIds,
+    storeId: params.actorStoreId,
+  });
+  const actorKiosks = sanitizeKioskIds(params.actorAssignedKioskIds ?? []);
+
+  const targetStores = resolveEffectiveUserStoreIds({
+    assignedStoreIds: target.assignedStoreIds,
+    storeId: target.storeId,
+  });
+  const targetKiosks = sanitizeKioskIds(target.assignedKioskIds ?? []);
+  const kioskStoreIds = [
+    ...(params.kioskStoreId ? [String(params.kioskStoreId)] : []),
+    ...(params.kiosks || [])
+      .filter((k) => Boolean(k.storeId) && targetKiosks.includes(k.id))
+      .map((k) => String(k.storeId)),
+  ];
+
+  if (storesIntersect(actorStores, [...targetStores, ...kioskStoreIds])) {
+    return true;
+  }
+  if (actorKiosks.length > 0 && targetKiosks.some((kid) => actorKiosks.includes(kid))) {
+    return true;
+  }
+  if (actorUid && target.createdByUid && target.createdByUid === actorUid) {
+    return true;
+  }
+  if (actorRole === 'shop_manager') {
+    const actorDeptKey = normalizeStoreNameKey(params.actorDepartment);
+    const targetDeptKey = normalizeStoreNameKey(target.department);
+    if (actorDeptKey && targetDeptKey && actorDeptKey === targetDeptKey) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function canActorViewStaffPayroll(params: DirectSupervisionParams): boolean {
   const { target } = params;
   if (!target) return false;
@@ -1322,7 +1653,7 @@ export function canActorViewStaffPayroll(params: DirectSupervisionParams): boole
   }
   if (actorRole === 'store_manager' || actorRole === 'shop_manager') {
     if (targetRole !== 'staff') return false;
-    return canActorSuperviseTargetStaff(params);
+    return canPayrollUnitSuperviseStaff(params);
   }
   return false;
 }
@@ -1347,7 +1678,7 @@ export function canActorEditStaffPayroll(params: DirectSupervisionParams): boole
   }
   if (actorRole === 'store_manager' || actorRole === 'shop_manager') {
     if (targetRole !== 'staff') return false;
-    return canActorSuperviseTargetStaff(params);
+    return canPayrollUnitSuperviseStaff(params);
   }
   return false;
 }
@@ -1362,17 +1693,18 @@ export function canActorInterveneAttendance(params: DirectSupervisionParams): bo
 }
 
 export interface ContextualHeaderTitleParams {
-  hubMode:
+    hubMode:
     | 'home'
     | 'tasks'
     | 'profile'
+    | 'catalog'
     | 'workspace'
     | 'payroll_config'
     | 'payroll_estimate'
     | 'my_salary'
     | 'unified_schedule'
     | 'checklist_audit';
-  activeWorkspace: 'opening' | 'takeaway' | 'config';
+  activeWorkspace: 'opening' | 'takeaway' | 'catalog' | 'config';
   openingTab: 'schedule' | 'map' | 'notifications';
   takeawayTab:
     | 'tk_attendance'
@@ -1381,6 +1713,7 @@ export interface ContextualHeaderTitleParams {
     | 'tk_map'
     | 'tk_feedback'
     | 'notifications';
+  catalogTab?: 'units' | 'shifts' | 'job_titles' | 'leave_types';
   configTab?: 'users' | 'approvals' | 'system';
 }
 
@@ -1388,6 +1721,12 @@ export function getContextualHeaderTitle(params: ContextualHeaderTitleParams): s
   if (params.hubMode === 'home') return 'Trang chủ';
   if (params.hubMode === 'tasks') return 'Tác vụ';
   if (params.hubMode === 'profile') return 'Cá nhân';
+  if (params.hubMode === 'catalog' || params.activeWorkspace === 'catalog') {
+    if (params.catalogTab === 'shifts') return 'Ca làm việc';
+    if (params.catalogTab === 'job_titles') return 'Chức danh';
+    if (params.catalogTab === 'leave_types') return 'Loại ngày nghỉ';
+    return 'Đơn vị';
+  }
   if (params.hubMode === 'payroll_config') return 'Cấu hình lương';
   if (params.hubMode === 'payroll_estimate') return 'Bảng tính lương dự kiến';
   if (params.hubMode === 'my_salary') return 'Lương của tôi';
@@ -1408,8 +1747,8 @@ export function getContextualHeaderTitle(params: ContextualHeaderTitleParams): s
 
   if (params.takeawayTab === 'tk_attendance') return 'Chấm công';
   if (params.takeawayTab === 'tk_salary') return 'Ứng lương';
-  if (params.takeawayTab === 'tk_kiosks') return 'Quầy & Phân ca';
-  if (params.takeawayTab === 'tk_map') return 'Bản đồ Quầy';
+  if (params.takeawayTab === 'tk_kiosks') return 'Phân ca';
+  if (params.takeawayTab === 'tk_map') return 'Bản đồ';
   if (params.takeawayTab === 'tk_feedback') return 'Phản hồi điểm bán';
   return 'Tin nhắn';
 }
@@ -1435,6 +1774,7 @@ export function buildDefaultRoleSimulationConfig(
     allowedWorkspaces,
     defaultWorkspace: 'opening',
     canScheduleOpenings: defaultCanScheduleOpeningsForRole(normalizedRole),
+    canViewCatalogs: canManageCatalogRole(normalizedRole),
   };
 }
 
@@ -1457,6 +1797,7 @@ export function sanitizeAdminRoleSimulationConfig(
       ? sanitizeKioskIds(obj.assignedKioskIds)
       : [];
   const canScheduleOpenings = resolveCanScheduleOpenings(role, obj.canScheduleOpenings);
+  const canViewCatalogs = resolveCanViewCatalogs(role, obj.canViewCatalogs);
   return {
     role,
     assignedStoreIds,
@@ -1464,6 +1805,7 @@ export function sanitizeAdminRoleSimulationConfig(
     allowedWorkspaces,
     defaultWorkspace,
     canScheduleOpenings,
+    canViewCatalogs,
   };
 }
 
@@ -1501,7 +1843,7 @@ export function resolveSimulatedSessionCapabilities(
   const canManageAssignedKiosks =
     canManageTakeawayChain ||
     Boolean(
-      (role === 'chain_manager' || role === 'store_manager') &&
+      (role === 'chain_manager' || role === 'store_manager' || role === 'shop_manager') &&
         (assignedKioskIds.length > 0 || assignedStoreIds.length > 0)
     );
   const canManageUsers = role === 'admin';
@@ -1509,6 +1851,8 @@ export function resolveSimulatedSessionCapabilities(
   const canApproveGoogleLink = canApproveGoogleLinkRole(role);
   const canEditGoOpening = canEditGoOpeningRole(role);
   const canAccessConfigTab = canAccessConfigTabRole(role);
+  const canManageCatalogs = canManageCatalogRole(role);
+  const canViewCatalogs = canManageCatalogs || Boolean(simulation.canViewCatalogs);
 
   return {
     isActive: true,
@@ -1516,6 +1860,8 @@ export function resolveSimulatedSessionCapabilities(
     allowedWorkspaces,
     defaultWorkspace,
     canAccessConfigTab,
+    canViewCatalogs,
+    canManageCatalogs,
     canManageSchedule,
     canScheduleOpenings,
     canManageTakeawayChain,
@@ -1550,6 +1896,7 @@ export function applySimulatedRoleToUserProfile(
     ...profile,
     role: capabilities.role,
     canScheduleOpenings: capabilities.canScheduleOpenings,
+    canViewCatalogs: capabilities.canViewCatalogs,
     allowedWorkspaces: activeAllowed,
     defaultWorkspace: activeDefault,
     assignedStoreIds,
@@ -1860,7 +2207,7 @@ export function shiftSwapStatusLabel(status: KioskShiftSwapStatus): string {
 }
 
 export function shiftSwapModeLabel(mode: KioskShiftSwapMode): string {
-  return mode === 'two_way_swap' ? 'Đổi ca 2 chiều' : 'Nhường ca (1 chiều)';
+  return mode === 'two_way_swap' ? 'Đổi ca 2 chiều' : 'Thay ca (1 chiều)';
 }
 
 export function checklistPhaseLabel(phase: KioskChecklistPhase): string {
@@ -1949,10 +2296,10 @@ export function isDateInLockedPayrollPeriod(params: {
 }): { locked: boolean; targetMonth: string; storeId: string } {
   const ymd = String(params.workDate || '').trim();
   const targetMonth = ymd.length >= 7 ? ymd.slice(0, 7) : '';
-  const kioskStoreId =
-    params.kioskId && params.kiosks
-      ? params.kiosks.find((k) => k.id === params.kioskId)?.storeId || ''
-      : '';
+  const kioskStoreId = resolveStoreIdForLocation({
+    kioskId: params.kioskId,
+    kiosks: params.kiosks,
+  });
   const resolvedStoreId = normalizePayrollPeriodStoreId(params.storeId || kioskStoreId);
   if (!MONTH_YM_REGEX.test(targetMonth)) {
     return { locked: false, targetMonth: '', storeId: resolvedStoreId };

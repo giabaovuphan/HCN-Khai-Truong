@@ -36,6 +36,7 @@ import type {
   KioskShiftSwapRequest,
   OpeningAttendance,
   OpeningEvent,
+  OvertimeRequest,
   PayrollAdjustmentEntry,
   PayrollPeriod,
   PayrollStandardDaysConfig,
@@ -85,6 +86,7 @@ import {
 } from '../utils/takeawayUtils';
 import { computeDailyPayrollSummary } from '../utils/payrollUtils';
 import { ClearableInput } from './ClearableFields';
+import { DateInputDMY } from './DateTimeInputs';
 import { KioskChecklistPrompt } from './KioskChecklistPrompt';
 
 interface StaffAttendanceHubProps {
@@ -103,6 +105,7 @@ interface StaffAttendanceHubProps {
   dayOffs?: StaffDayOff[];
   users?: UserProfile[];
   adjustmentRequests: AttendanceAdjustmentRequest[];
+  overtimeRequests?: OvertimeRequest[];
   salaryAdvanceRequests: SalaryAdvanceRequest[];
   openings: OpeningEvent[];
   assignments?: Assignment[];
@@ -289,6 +292,7 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
   dayOffs = [],
   users = [],
   adjustmentRequests,
+  overtimeRequests = [],
   salaryAdvanceRequests,
   openings,
   assignments = [],
@@ -345,7 +349,7 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
   const monthPeriodLabel = useMemo(() => {
     const [y, m] = currentMonthYM.split('-');
     const lastDay = new Date(Number(y), Number(m), 0).getDate();
-    return `01/${m} - ${String(lastDay).padStart(2, '0')}/${m}`;
+    return `01/${m}/${y} - ${String(lastDay).padStart(2, '0')}/${m}/${y}`;
   }, [currentMonthYM]);
 
   const liveClockText = `${String(now.getHours()).padStart(2, '0')}:${String(
@@ -882,6 +886,7 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
       kiosks,
       shifts,
       attendances,
+      overtimeRequests,
       openings,
       assignments,
       openingAttendances,
@@ -903,6 +908,7 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
     kiosks,
     shifts,
     attendances,
+    overtimeRequests,
     openings,
     assignments,
     openingAttendances,
@@ -1312,8 +1318,27 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
     [isStaffSelfAttendance, kioskShiftSwaps, currentUser.id, actorUid]
   );
 
+  const managerPendingOvertimeCount = useMemo(() => {
+    if (!canApproveAdjustments || isStaffSelfAttendance) return 0;
+    return overtimeRequests.filter(
+      (req) =>
+        req.status === 'pending' &&
+        req.userId !== currentUser.id &&
+        req.userUid !== actorUid &&
+        canSuperviseAttendanceRecord(req.userId, req.storeId, req.kioskId, req.userUid)
+    ).length;
+  }, [
+    canApproveAdjustments,
+    isStaffSelfAttendance,
+    overtimeRequests,
+    currentUser.id,
+    actorUid,
+    canSuperviseAttendanceRecord,
+  ]);
+
   const totalManagerPendingCount =
     managerPendingAdjustments.length +
+    managerPendingOvertimeCount +
     managerPendingAdvances.length +
     managerPendingSwaps.length +
     feedbackPendingCount +
@@ -1323,6 +1348,7 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
     () =>
       isStaffSelfAttendance
         ? adjustmentRequests.filter((r) => r.userId === currentUser.id && r.status === 'pending').length +
+          overtimeRequests.filter((r) => r.userId === currentUser.id && r.status === 'pending').length +
           salaryAdvanceRequests.filter(
             (r) =>
               r.userId === currentUser.id &&
@@ -1333,6 +1359,7 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
     [
       isStaffSelfAttendance,
       adjustmentRequests,
+      overtimeRequests,
       salaryAdvanceRequests,
       currentUser.id,
       myPendingPeerSwapsCount,
@@ -2043,12 +2070,11 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
               </div>
 
               {overviewPeriod === 'custom' && (
-                <input
-                  type="date"
-                  aria-label="Chọn ngày thống kê cụ thể"
+                <DateInputDMY
+                  ariaLabel="Chọn ngày thống kê cụ thể"
                   value={overviewCustomDate}
-                  onChange={(e) => setOverviewCustomDate(e.target.value)}
-                  className="w-full sm:w-auto min-h-[38px] px-2.5 text-xs font-mono bg-[#f6f4ef] dark:bg-zinc-900 border border-[#e6dfd3] dark:border-zinc-700 rounded-xl text-zinc-900 dark:text-zinc-100"
+                  onChange={(ymd) => setOverviewCustomDate(ymd)}
+                  className="w-full sm:w-[155px] min-h-[38px] px-2.5 text-xs font-mono bg-[#f6f4ef] dark:bg-zinc-900 border border-[#e6dfd3] dark:border-zinc-700 rounded-xl text-zinc-900 dark:text-zinc-100"
                 />
               )}
             </div>
@@ -2629,7 +2655,7 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
                         <div className="flex items-start justify-between gap-2 text-xs">
                           <div className="min-w-0">
                             <div className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-                              {sw.swapMode === 'two_way_swap' ? 'Đổi ca 2 chiều' : 'Nhường ca'} · {sw.requesterName} ↔ {sw.targetName}
+                              {sw.swapMode === 'two_way_swap' ? 'Đổi ca 2 chiều' : 'Thay ca'} · {sw.requesterName} ↔ {sw.targetName}
                             </div>
                             <div className="text-[11px] font-mono tabular-nums text-zinc-600 dark:text-zinc-300">
                               {formatFullDisplayDate(sw.workDate)} · {sw.sourceShiftName}
@@ -2807,7 +2833,7 @@ export const StaffAttendanceHub: React.FC<StaffAttendanceHubProps> = ({
                         onClick={onOpenTakeawayKiosks}
                         className="text-xs font-semibold text-[#c2410c] dark:text-orange-400 hover:underline cursor-pointer"
                       >
-                        Mở Quầy & Phân ca để xếp lịch
+                        Mở Phân ca để xếp lịch
                       </button>
                     )}
                   </div>

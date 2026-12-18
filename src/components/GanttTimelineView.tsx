@@ -63,6 +63,7 @@ import {
 } from '../utils/scheduleUtils';
 import { computeVirtualWindow } from '../utils/virtualScroll';
 import { ClearableInput } from './ClearableFields';
+import { DateInputDMY } from './DateTimeInputs';
 import { DayOffCellModal, type SelectedDayOffCell } from './DayOffCellModal';
 
 const UpcomingRemindersModal = lazy(() =>
@@ -1067,17 +1068,17 @@ export const GanttTimelineView: React.FC<GanttTimelineViewProps> = React.memo(({
               </button>
             </div>
 
-            <input
-              type="date"
+            <DateInputDMY
               value={anchorDate}
-              onChange={(e) => {
-                if (e.target.value) {
-                  setAnchorDate(e.target.value);
+              onChange={(next) => {
+                if (next) {
+                  setAnchorDate(next);
                   setWeekCenterTick((t) => t + 1);
                 }
               }}
-              aria-label="Chọn ngày mốc"
-              className="h-9 px-2 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600 max-w-[144px] sm:max-w-none shrink-0"
+              ariaLabel="Chọn ngày mốc"
+              className="w-[144px] shrink-0"
+              inputClassName="w-full h-9 pl-2.5 pr-8 text-xs font-mono tabular-nums bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-600"
             />
           </div>
 

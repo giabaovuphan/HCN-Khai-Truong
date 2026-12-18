@@ -48,6 +48,9 @@
         "canScheduleOpenings": {
           "type": "boolean"
         },
+        "canViewCatalogs": {
+          "type": "boolean"
+        },
         "assignedStoreIds": {
           "type": "array"
         },
@@ -116,6 +119,9 @@
         "canGoOpening": {
           "type": "boolean"
         },
+        "canViewCatalogs": {
+          "type": "boolean"
+        },
         "storeId": {
           "type": "string",
           "maxLength": 128
@@ -134,6 +140,14 @@
           "enum": ["opening", "takeaway"]
         },
         "department": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "jobTitleId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "jobTitleName": {
           "type": "string",
           "maxLength": 120
         },
@@ -251,6 +265,9 @@
           "enum": ["admin", "owner", "chain_manager", "manager", "store_manager", "shop_manager", "staff"]
         },
         "canScheduleOpenings": {
+          "type": "boolean"
+        },
+        "canViewCatalogs": {
           "type": "boolean"
         },
         "assignedStoreIds": {
@@ -568,7 +585,9 @@
             "salary_advance_result",
             "payroll_period_closed",
             "official_payslip_disputed",
-            "official_payslip_resolved"
+            "official_payslip_resolved",
+            "overtime_request",
+            "overtime_result"
           ]
         },
         "title": {
@@ -784,6 +803,14 @@
           "type": "string",
           "enum": ["morning", "afternoon", "evening", "full_day"]
         },
+        "leaveTypeId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "leaveTypeName": {
+          "type": "string",
+          "maxLength": 120
+        },
         "reason": {
           "type": "string",
           "maxLength": 300
@@ -959,6 +986,27 @@
           "type": "string",
           "maxLength": 400
         },
+        "lat": {
+          "type": "number"
+        },
+        "lng": {
+          "type": "number"
+        },
+        "mapsUrl": {
+          "type": "string",
+          "maxLength": 1000,
+          "pattern": "^(|https?://.*)$"
+        },
+        "radiusMeters": {
+          "type": "number"
+        },
+        "checkInNotice": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "shiftTemplates": {
+          "type": "array"
+        },
         "notes": {
           "type": "string",
           "maxLength": 1000
@@ -1120,6 +1168,10 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "storeId": {
+          "type": "string",
+          "maxLength": 128
+        },
         "userId": {
           "type": "string",
           "minLength": 1,
@@ -1246,6 +1298,10 @@
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "storeId": {
+          "type": "string",
+          "maxLength": 128
         },
         "userId": {
           "type": "string",
@@ -1524,7 +1580,7 @@
         },
         "module": {
           "type": "string",
-          "enum": ["opening", "takeaway", "config"]
+          "enum": ["opening", "takeaway", "catalog", "config"]
         },
         "actionType": {
           "type": "string",
@@ -1558,6 +1614,9 @@
             "attendance_adjust_request",
             "attendance_adjust_review",
             "attendance_adjust_cancel",
+            "overtime_request",
+            "overtime_review",
+            "overtime_cancel",
             "salary_advance_request",
             "salary_advance_review",
             "salary_advance_disburse",
@@ -1585,6 +1644,18 @@
             "unit_update",
             "unit_toggle",
             "unit_delete",
+            "shift_catalog_create",
+            "shift_catalog_update",
+            "shift_catalog_toggle",
+            "shift_catalog_delete",
+            "job_title_create",
+            "job_title_update",
+            "job_title_toggle",
+            "job_title_delete",
+            "leave_type_create",
+            "leave_type_update",
+            "leave_type_toggle",
+            "leave_type_delete",
             "chat_group_create",
             "chat_group_update",
             "chat_broadcast_create",
@@ -1607,6 +1678,7 @@
             "kiosk_checklist_submission",
             "attendance",
             "attendance_adjustment",
+            "overtime_request",
             "salary_advance",
             "payroll_standard_days",
             "payroll_shift_rate",
@@ -1617,6 +1689,9 @@
             "user",
             "staff_code_config",
             "unit",
+            "shift_catalog",
+            "job_title",
+            "leave_type",
             "google_request",
             "chat_conversation",
             "chat_broadcast",
@@ -1854,7 +1929,7 @@
     },
     "StaffPayrollRateConfig": {
       "title": "StaffPayrollRateConfig",
-      "description": "Per-staff shift salary configuration supporting up to 3 shifts per day with per-shift or per-hour unit rates.",
+      "description": "Per-staff shift salary configuration supporting dynamic official shifts (up to 20) and hourly rate.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -1862,6 +1937,7 @@
         "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "storeId": { "type": "string", "maxLength": 128 },
         "shiftRates": { "type": "array" },
+        "hourlyRateVnd": { "type": "integer" },
         "note": { "type": "string", "maxLength": 500 },
         "managerUids": { "type": "array" },
         "updatedByUserId": { "type": "string", "maxLength": 128 },
@@ -2065,6 +2141,8 @@
         "plannedHoursTotal": { "type": "number" },
         "workedHoursTotal": { "type": "number" },
         "workedShiftPayVnd": { "type": "integer" },
+        "overtimeMinutesTotal": { "type": "integer" },
+        "overtimePayVnd": { "type": "integer" },
         "allowancesVnd": { "type": "integer" },
         "bonusesVnd": { "type": "integer" },
         "deductionsVnd": { "type": "integer" },
@@ -2216,6 +2294,105 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "uid", "userId", "targetType", "targetId", "lastReadAt", "isMuted", "acknowledgedIds", "updatedAt"]
+    },
+    "ShiftCatalogItem": {
+      "title": "ShiftCatalogItem",
+      "description": "Shared shift catalog entry managed by Admin and Chain Manager and used across kiosk templates and shift scheduling.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "startTime": { "type": "string", "minLength": 5, "maxLength": 5, "pattern": "^([01]\\d|2[0-3]):([0-5]\\d)$" },
+        "endTime": { "type": "string", "minLength": 5, "maxLength": 5, "pattern": "^([01]\\d|2[0-3]):([0-5]\\d)$" },
+        "earlyCheckInMinutes": { "type": "integer" },
+        "lateGraceMinutes": { "type": "integer" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "name", "startTime", "endTime", "earlyCheckInMinutes", "lateGraceMinutes", "notes", "isActive", "createdBy", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "JobTitleItem": {
+      "title": "JobTitleItem",
+      "description": "Shared job title / position catalog entry linked to staff profiles.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "name", "notes", "isActive", "createdBy", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "LeaveTypeItem": {
+      "title": "LeaveTypeItem",
+      "description": "Shared leave type catalog entry selected when staff or managers submit day-off requests.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "isPaid": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "name", "isPaid", "notes", "isActive", "createdBy", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "OvertimeRequest": {
+      "title": "OvertimeRequest",
+      "description": "Staff overtime request generated from early check-in / late check-out extra minutes, approved by managers with 1.5x, 2x, or 3x multiplier.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "attendanceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shiftId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kioskId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "userCode": { "type": "string", "maxLength": 32 },
+        "workDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "shiftName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "expectedStartTime": { "type": "string", "minLength": 5, "maxLength": 5 },
+        "expectedEndTime": { "type": "string", "minLength": 5, "maxLength": 5 },
+        "earlyMinutes": { "type": "integer" },
+        "lateMinutes": { "type": "integer" },
+        "scope": { "type": "string", "enum": ["early", "late", "both"] },
+        "requestedMinutes": { "type": "integer" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "cancelled"] },
+        "approvedMinutes": { "type": "integer" },
+        "multiplier": { "type": "number" },
+        "reviewedByUserId": { "type": "string", "maxLength": 128 },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "managerUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "attendanceId", "shiftId", "kioskId", "storeId", "userId", "userUid", "userName", "userCode",
+        "workDate", "shiftName", "expectedStartTime", "expectedEndTime",
+        "earlyMinutes", "lateMinutes", "scope", "requestedMinutes", "reason", "status",
+        "approvedMinutes", "multiplier", "reviewedByUserId", "reviewedByUid", "reviewedByName",
+        "reviewedAt", "reviewNote", "managerUids", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -2313,7 +2490,25 @@
       "schema": {
         "$ref": "#/entities/Store"
       },
-      "description": "Configured stores / departments serving as parent scope for takeaway kiosks and staff profiles. Created/deleted by Admin/Owner; updated within assigned scope by Chain Manager."
+      "description": "Configured stores / shops / departments serving as parent units with optional GPS coordinates for stores and shops. Managed by Admin and Chain Manager."
+    },
+    "/shiftCatalogs/{shiftId}": {
+      "schema": {
+        "$ref": "#/entities/ShiftCatalogItem"
+      },
+      "description": "Shared shift catalog managed by Admin and Chain Manager."
+    },
+    "/jobTitles/{jobTitleId}": {
+      "schema": {
+        "$ref": "#/entities/JobTitleItem"
+      },
+      "description": "Shared job title catalog managed by Admin and Chain Manager."
+    },
+    "/leaveTypes/{leaveTypeId}": {
+      "schema": {
+        "$ref": "#/entities/LeaveTypeItem"
+      },
+      "description": "Shared leave type catalog managed by Admin and Chain Manager."
     },
     "/takeawayKiosks/{kioskId}": {
       "schema": {
@@ -2440,6 +2635,12 @@
         "$ref": "#/entities/UserChatState"
       },
       "description": "Per-user read cursors, mute toggles, and broadcast acknowledgements."
+    },
+    "/overtimeRequests/{reqId}": {
+      "schema": {
+        "$ref": "#/entities/OvertimeRequest"
+      },
+      "description": "Overtime requests submitted by staff from early/late attendance minutes and approved by managers with 1.5x, 2x, or 3x multiplier."
     }
   }
 }

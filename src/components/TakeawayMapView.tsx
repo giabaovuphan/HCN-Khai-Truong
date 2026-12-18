@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import {
+  Building2,
   ExternalLink,
   Layers,
   Loader2,
@@ -13,7 +14,16 @@ import {
   Store,
   Users,
 } from 'lucide-react';
-import type { KioskShift, TakeawayKiosk, UserProfile } from '../shared/types';
+import type {
+  KioskShift,
+  TakeawayKiosk,
+  TakeawayStore,
+  UserProfile,
+} from '../shared/types';
+import {
+  normalizeUnitType,
+  unitTypeLabel,
+} from '../lib/firestoreValidation';
 import {
   formatYMD,
   getGoogleMapsDirectionsUrl,
@@ -21,14 +31,35 @@ import {
 } from '../utils/scheduleUtils';
 
 interface TakeawayMapViewProps {
+  stores?: TakeawayStore[];
   kiosks: TakeawayKiosk[];
   shifts: KioskShift[];
   users: UserProfile[];
   canManageKiosks?: boolean;
+  canViewCatalogs?: boolean;
   onOpenKiosksTab?: () => void;
+  onOpenUnitsCatalog?: () => void;
 }
 
 type MapStyleMode = 'street' | 'satellite';
+type MapTypeFilter = 'all' | 'store' | 'shop' | 'kiosk';
+
+interface MapLocationPoint {
+  pointKey: string;
+  id: string;
+  type: 'store' | 'shop' | 'kiosk';
+  typeLabel: string;
+  code: string;
+  name: string;
+  address: string;
+  lat: number | null;
+  lng: number | null;
+  mapsUrl: string;
+  radiusMeters?: number;
+  isActive: boolean;
+  parentStoreName?: string;
+  kioskCount?: number;
+}
 
 const VIETNAM_CENTER = { lat: 10.7769, lng: 106.7009 };
 
@@ -40,23 +71,116 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
+function getMarkerColors(
+  pointType: MapLocationPoint['type'],
+  isSelected: boolean,
+  isActive: boolean
+): { bg: string; ring: string } {
+  if (isSelected) return { bg: '#EA580C', ring: '#EA580C' };
+  if (!isActive) return { bg: '#71717A', ring: '#71717A' };
+  if (pointType === 'store') return { bg: '#2563EB', ring: '#2563EB' };
+  if (pointType === 'shop') return { bg: '#059669', ring: '#059669' };
+  return { bg: '#18181B', ring: '#52525B' };
+}
+
 export const TakeawayMapView: React.FC<TakeawayMapViewProps> = ({
+  stores = [],
   kiosks,
   shifts,
   users,
   canManageKiosks = false,
+  canViewCatalogs = false,
   onOpenKiosksTab,
+  onOpenUnitsCatalog,
 }) => {
   const todayYMD = useMemo(() => formatYMD(new Date()), []);
   const userMap = useMemo(() => new Map(users.map((u) => [u.id, u])), [users]);
+  const storeMap = useMemo(() => new Map(stores.map((s) => [s.id, s])), [stores]);
 
-  const pinnedKiosks = useMemo(
-    () => kiosks.filter((k) => k.lat !== null && k.lng !== null),
-    [kiosks]
+  const kioskCountByStore = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const k of kiosks) {
+      if (k.storeId) map.set(k.storeId, (map.get(k.storeId) || 0) + 1);
+    }
+    return map;
+  }, [kiosks]);
+
+  // Combine Quán / Cửa hàng (explicitly excluding Bộ phận 'department') and Quầy Takeaway
+  const allMapPoints = useMemo<MapLocationPoint[]>(() => {
+    const points: MapLocationPoint[] = [];
+
+    for (const s of stores) {
+      const unitType = normalizeUnitType(s.unitType);
+      if (unitType === 'department') continue; // Never display Bộ phận on Bản đồ
+      points.push({
+        pointKey: `store:${s.id}`,
+        id: s.id,
+        type: unitType, // 'store' | 'shop'
+        typeLabel: unitTypeLabel(unitType),
+        code: s.code,
+        name: s.name,
+        address: s.address || 'Chưa cập nhật địa chỉ',
+        lat: typeof s.lat === 'number' && Number.isFinite(s.lat) ? s.lat : null,
+        lng: typeof s.lng === 'number' && Number.isFinite(s.lng) ? s.lng : null,
+        mapsUrl: s.mapsUrl || '',
+        isActive: s.isActive,
+        kioskCount: kioskCountByStore.get(s.id) || 0,
+      });
+    }
+
+    for (const k of kiosks) {
+      const parentStore = k.storeId ? storeMap.get(k.storeId) : undefined;
+      points.push({
+        pointKey: `kiosk:${k.id}`,
+        id: k.id,
+        type: 'kiosk',
+        typeLabel: 'Quầy',
+        code: k.code,
+        name: k.name,
+        address: k.address,
+        lat: typeof k.lat === 'number' && Number.isFinite(k.lat) ? k.lat : null,
+        lng: typeof k.lng === 'number' && Number.isFinite(k.lng) ? k.lng : null,
+        mapsUrl: k.mapsUrl || '',
+        radiusMeters: k.radiusMeters || 150,
+        isActive: k.isActive,
+        parentStoreName: parentStore ? parentStore.name : undefined,
+      });
+    }
+
+    return points;
+  }, [stores, kiosks, kioskCountByStore, storeMap]);
+
+  const [typeFilter, setTypeFilter] = useState<MapTypeFilter>('all');
+
+  const countsByType = useMemo(() => {
+    let storeCount = 0;
+    let shopCount = 0;
+    let kioskCount = 0;
+    for (const p of allMapPoints) {
+      if (p.type === 'store') storeCount += 1;
+      else if (p.type === 'shop') shopCount += 1;
+      else kioskCount += 1;
+    }
+    return {
+      all: allMapPoints.length,
+      store: storeCount,
+      shop: shopCount,
+      kiosk: kioskCount,
+    };
+  }, [allMapPoints]);
+
+  const visiblePoints = useMemo(() => {
+    if (typeFilter === 'all') return allMapPoints;
+    return allMapPoints.filter((p) => p.type === typeFilter);
+  }, [allMapPoints, typeFilter]);
+
+  const pinnedPoints = useMemo(
+    () => visiblePoints.filter((p) => p.lat !== null && p.lng !== null),
+    [visiblePoints]
   );
 
-  const [selectedId, setSelectedId] = useState<string | null>(
-    () => pinnedKiosks[0]?.id || kiosks[0]?.id || null
+  const [selectedKey, setSelectedKey] = useState<string | null>(
+    () => pinnedPoints[0]?.pointKey || visiblePoints[0]?.pointKey || null
   );
   const [mapStyle, setMapStyle] = useState<MapStyleMode>('street');
   const [isMobileMapExpanded, setIsMobileMapExpanded] = useState(false);
@@ -75,18 +199,18 @@ export const TakeawayMapView: React.FC<TakeawayMapViewProps> = ({
   const streetLayerRef = useRef<L.TileLayer | null>(null);
   const satLayerRef = useRef<L.TileLayer | null>(null);
   const satLabelsLayerRef = useRef<L.TileLayer | null>(null);
-  const lastCenteredIdRef = useRef<string | null>(null);
+  const lastCenteredKeyRef = useRef<string | null>(null);
   const lastSelectionTickRef = useRef<number>(0);
 
   useEffect(() => {
-    if (!selectedId || !kiosks.some((k) => k.id === selectedId)) {
-      setSelectedId(pinnedKiosks[0]?.id || kiosks[0]?.id || null);
+    if (!selectedKey || !visiblePoints.some((p) => p.pointKey === selectedKey)) {
+      setSelectedKey(pinnedPoints[0]?.pointKey || visiblePoints[0]?.pointKey || null);
     }
-  }, [kiosks, pinnedKiosks, selectedId]);
+  }, [visiblePoints, pinnedPoints, selectedKey]);
 
-  const selectedKiosk = useMemo(
-    () => kiosks.find((k) => k.id === selectedId) || kiosks[0] || null,
-    [kiosks, selectedId]
+  const selectedPoint = useMemo(
+    () => visiblePoints.find((p) => p.pointKey === selectedKey) || visiblePoints[0] || null,
+    [visiblePoints, selectedKey]
   );
 
   const todayShiftsByKiosk = useMemo(() => {
@@ -100,10 +224,10 @@ export const TakeawayMapView: React.FC<TakeawayMapViewProps> = ({
     return map;
   }, [shifts, todayYMD]);
 
-  const hasKiosks = kiosks.length > 0;
+  const hasPoints = allMapPoints.length > 0;
 
   useEffect(() => {
-    if (!hasKiosks) return;
+    if (!hasPoints) return;
     const container = mapContainerRef.current;
     if (!container || mapRef.current) return;
 
@@ -162,9 +286,9 @@ export const TakeawayMapView: React.FC<TakeawayMapViewProps> = ({
       streetLayerRef.current = null;
       satLayerRef.current = null;
       satLabelsLayerRef.current = null;
-      lastCenteredIdRef.current = null;
+      lastCenteredKeyRef.current = null;
     };
-  }, [hasKiosks]);
+  }, [hasPoints]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -197,76 +321,78 @@ export const TakeawayMapView: React.FC<TakeawayMapViewProps> = ({
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !hasKiosks) return;
+    if (!map || !hasPoints) return;
 
-    const currentId = selectedKiosk?.id || null;
+    const currentKey = selectedPoint?.pointKey || null;
     const explicitSelectionChanged = selectionTick !== lastSelectionTickRef.current;
-    const targetIdChanged = currentId !== lastCenteredIdRef.current;
-    if (!explicitSelectionChanged && !targetIdChanged) return;
+    const targetKeyChanged = currentKey !== lastCenteredKeyRef.current;
+    if (!explicitSelectionChanged && !targetKeyChanged) return;
 
     lastSelectionTickRef.current = selectionTick;
-    lastCenteredIdRef.current = currentId;
+    lastCenteredKeyRef.current = currentKey;
 
-    if (selectedKiosk && selectedKiosk.lat !== null && selectedKiosk.lng !== null) {
-      map.setView([selectedKiosk.lat, selectedKiosk.lng], Math.max(map.getZoom(), 16), {
+    if (selectedPoint && selectedPoint.lat !== null && selectedPoint.lng !== null) {
+      map.setView([selectedPoint.lat, selectedPoint.lng], Math.max(map.getZoom(), 16), {
         animate: true,
       });
-    } else if (pinnedKiosks.length > 0) {
-      const coords = pinnedKiosks.map((k) => [k.lat as number, k.lng as number] as [number, number]);
+    } else if (pinnedPoints.length > 0) {
+      const coords = pinnedPoints.map((p) => [p.lat as number, p.lng as number] as [number, number]);
       map.fitBounds(L.latLngBounds(coords), { padding: [44, 44], maxZoom: 14 });
     }
     window.setTimeout(() => map.invalidateSize(), 120);
-  }, [hasKiosks, pinnedKiosks, selectedKiosk, selectionTick]);
+  }, [hasPoints, pinnedPoints, selectedPoint, selectionTick]);
 
-  // Render kiosk markers + GPS geofence radius circles
+  // Render unit & kiosk markers (+ GPS geofence radius circles for kiosks)
   useEffect(() => {
     const map = mapRef.current;
     const layer = markersLayerRef.current;
     if (!map || !layer) return;
 
     layer.clearLayers();
-    for (const k of pinnedKiosks) {
-      if (k.lat === null || k.lng === null) continue;
-      const isSelected = k.id === selectedKiosk?.id;
-      const circle = L.circle([k.lat, k.lng], {
-        radius: k.radiusMeters || 150,
-        color: isSelected ? '#EA580C' : '#52525B',
-        fillColor: isSelected ? '#EA580C' : '#71717A',
-        fillOpacity: isSelected ? 0.16 : 0.08,
-        weight: isSelected ? 2 : 1,
-        interactive: false,
-      });
-      circle.addTo(layer);
+    for (const p of pinnedPoints) {
+      if (p.lat === null || p.lng === null) continue;
+      const isSelected = p.pointKey === selectedPoint?.pointKey;
+      const colors = getMarkerColors(p.type, isSelected, p.isActive);
 
-      const safeTitle = escapeHtml(`${k.code} · ${k.name.slice(0, 16)}`);
+      if (p.type === 'kiosk') {
+        L.circle([p.lat, p.lng], {
+          radius: p.radiusMeters || 150,
+          color: colors.ring,
+          fillColor: isSelected ? '#EA580C' : '#71717A',
+          fillOpacity: isSelected ? 0.16 : 0.08,
+          weight: isSelected ? 2 : 1,
+          interactive: false,
+        }).addTo(layer);
+      }
+
+      const labelPrefix = p.code ? `${p.code} · ` : `${p.typeLabel} · `;
+      const safeTitle = escapeHtml(`${labelPrefix}${p.name.slice(0, 16)}`);
       const markerIcon = L.divIcon({
         className: '',
-        html: `<div style="min-height:30px;padding:5px 10px;border-radius:10px;background:${
-          isSelected ? '#EA580C' : k.isActive ? '#18181B' : '#71717A'
-        };color:#ffffff;font-size:11px;font-weight:600;white-space:nowrap;border:2px solid #ffffff;box-shadow:0 4px 10px rgba(9,9,11,0.35);transform:translate(-50%,-100%);cursor:pointer;display:inline-flex;align-items:center;">${safeTitle}</div>`,
+        html: `<div style="min-height:30px;padding:5px 10px;border-radius:10px;background:${colors.bg};color:#ffffff;font-size:11px;font-weight:600;white-space:nowrap;border:2px solid #ffffff;box-shadow:0 4px 10px rgba(9,9,11,0.35);transform:translate(-50%,-100%);cursor:pointer;display:inline-flex;align-items:center;">${safeTitle}</div>`,
         iconSize: [0, 0],
         iconAnchor: [0, 0],
       });
 
-      const marker = L.marker([k.lat, k.lng], {
+      const marker = L.marker([p.lat, p.lng], {
         icon: markerIcon,
-        zIndexOffset: isSelected ? 1000 : 300,
+        zIndexOffset: isSelected ? 1000 : p.type === 'kiosk' ? 350 : 250,
       }).addTo(layer);
 
       marker.on('click', () => {
-        setSelectedId(k.id);
+        setSelectedKey(p.pointKey);
         setSelectionTick((t) => t + 1);
       });
     }
-  }, [pinnedKiosks, selectedKiosk?.id]);
+  }, [pinnedPoints, selectedPoint?.pointKey]);
 
   useEffect(() => {
     if (fitAllTick === 0) return;
     const map = mapRef.current;
-    if (!map || pinnedKiosks.length === 0) return;
-    const coords = pinnedKiosks.map((k) => [k.lat as number, k.lng as number] as [number, number]);
+    if (!map || pinnedPoints.length === 0) return;
+    const coords = pinnedPoints.map((p) => [p.lat as number, p.lng as number] as [number, number]);
     map.fitBounds(L.latLngBounds(coords), { padding: [44, 44], maxZoom: 15 });
-  }, [fitAllTick, pinnedKiosks]);
+  }, [fitAllTick, pinnedPoints]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -315,130 +441,204 @@ export const TakeawayMapView: React.FC<TakeawayMapViewProps> = ({
     );
   }
 
-  function handleSelectKioskCard(kioskId: string) {
-    setSelectedId(kioskId);
+  function handleSelectPointCard(pointKey: string) {
+    setSelectedKey(pointKey);
     setSelectionTick((t) => t + 1);
     if (typeof window !== 'undefined' && window.innerWidth < 1024) {
       mapWrapperRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
   }
 
-  if (kiosks.length === 0) {
+  if (!hasPoints) {
     return (
       <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-10 text-center">
         <Store className="w-8 h-8 text-zinc-300 dark:text-zinc-600 mx-auto mb-3" />
         <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-          Chưa có điểm bán Quầy Takeaway nào được định vị
+          Chưa có Quán, Cửa hàng hoặc Quầy nào được định vị
         </h3>
         <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1 max-w-md mx-auto">
-          Khi các quầy Takeaway được tạo và ghim tọa độ, vị trí và vùng bán kính Check-in sẽ hiển thị trực quan tại đây.
+          Khi thêm Quán, Cửa hàng hoặc Quầy kèm tọa độ GPS trong Danh mục → Đơn vị, vị trí các điểm sẽ hiển thị trực quan trên bản đồ (không hiển thị Bộ phận).
         </p>
-        {canManageKiosks && onOpenKiosksTab && (
+        {onOpenUnitsCatalog && (canViewCatalogs || canManageKiosks) ? (
+          <button
+            type="button"
+            onClick={onOpenUnitsCatalog}
+            className="mt-4 min-h-[44px] px-4 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold cursor-pointer"
+          >
+            Đi đến Danh mục → Đơn vị
+          </button>
+        ) : canManageKiosks && onOpenKiosksTab ? (
           <button
             type="button"
             onClick={onOpenKiosksTab}
             className="mt-4 min-h-[44px] px-4 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold cursor-pointer"
           >
-            Đi đến Quản lý Quầy & Ca
+            Đi đến Phân ca
           </button>
-        )}
+        ) : null}
       </div>
     );
   }
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:h-[calc(100dvh-195px)] lg:min-h-[540px]">
-      <div className="order-2 lg:order-1 lg:col-span-4 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden flex flex-col max-h-[420px] lg:max-h-none lg:h-full">
-        <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
-              Các Quầy Takeaway ({kiosks.length})
-            </h2>
-            <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 tabular-nums truncate">
-              Đã ghim GPS: {pinnedKiosks.length}/{kiosks.length} điểm bán
-            </p>
+      <div className="order-2 lg:order-1 lg:col-span-4 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden flex flex-col max-h-[460px] lg:max-h-none lg:h-full">
+        <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
+                Bản đồ Quán / Cửa hàng / Quầy ({visiblePoints.length})
+              </h2>
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 tabular-nums truncate">
+                Đã ghim GPS: {pinnedPoints.length}/{visiblePoints.length} điểm (ẩn Bộ phận)
+              </p>
+            </div>
+            <span className="text-xs text-zinc-500 dark:text-zinc-400 shrink-0">Chọn để xem</span>
           </div>
-          <span className="text-xs text-zinc-500 dark:text-zinc-400 shrink-0">Chọn để xem</span>
+
+          <div
+            role="group"
+            aria-label="Lọc loại điểm trên bản đồ"
+            className="flex items-center gap-1 p-1 bg-zinc-100 dark:bg-zinc-950 rounded-xl overflow-x-auto"
+          >
+            {(
+              [
+                { id: 'all', label: `Tất cả (${countsByType.all})` },
+                { id: 'store', label: `Cửa hàng (${countsByType.store})` },
+                { id: 'shop', label: `Quán (${countsByType.shop})` },
+                { id: 'kiosk', label: `Quầy (${countsByType.kiosk})` },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setTypeFilter(tab.id)}
+                className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  typeFilter === tab.id
+                    ? 'bg-orange-600 text-white shadow-sm'
+                    : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto divide-y divide-zinc-100 dark:divide-zinc-800">
-          {kiosks.map((k) => {
-            const isSelected = k.id === selectedKiosk?.id;
-            const todayList = todayShiftsByKiosk.get(k.id) || [];
-            const staffNames = Array.from(
-              new Set(todayList.map((s) => userMap.get(s.userId)?.internalName || s.userId))
-            );
-            return (
-              <div
-                key={k.id}
-                onClick={() => handleSelectKioskCard(k.id)}
-                className={`p-3.5 cursor-pointer transition-colors touch-manipulation ${
-                  isSelected
-                    ? 'bg-orange-50/75 dark:bg-orange-950/30'
-                    : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50'
-                }`}
-              >
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                  <span className="font-mono font-bold text-orange-700 dark:text-orange-400">
-                    {k.code}
-                  </span>
-                  <span aria-hidden="true" className="text-zinc-400">·</span>
-                  <span
-                    className={
-                      k.isActive
-                        ? 'text-emerald-700 dark:text-emerald-400 font-medium'
-                        : 'text-zinc-500 dark:text-zinc-400'
-                    }
-                  >
-                    {k.isActive ? 'Đang bán' : 'Tạm ngưng'}
-                  </span>
-                  {k.lat === null || k.lng === null ? (
-                    <>
-                      <span aria-hidden="true" className="text-zinc-400">·</span>
-                      <span className="text-amber-700 dark:text-amber-300 font-medium">
-                        Chưa ghim GPS
+          {visiblePoints.length === 0 ? (
+            <div className="p-6 text-center text-xs text-zinc-500 dark:text-zinc-400">
+              Không có điểm nào thuộc nhóm đang chọn.
+            </div>
+          ) : (
+            visiblePoints.map((p) => {
+              const isSelected = p.pointKey === selectedPoint?.pointKey;
+              const todayList = p.type === 'kiosk' ? todayShiftsByKiosk.get(p.id) || [] : [];
+              const staffNames = Array.from(
+                new Set(todayList.map((s) => userMap.get(s.userId)?.internalName || s.userId))
+              );
+              const typeColor =
+                p.type === 'store'
+                  ? 'text-blue-700 dark:text-blue-400'
+                  : p.type === 'shop'
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : 'text-orange-700 dark:text-orange-400';
+
+              return (
+                <div
+                  key={p.pointKey}
+                  onClick={() => handleSelectPointCard(p.pointKey)}
+                  className={`p-3.5 cursor-pointer transition-colors touch-manipulation ${
+                    isSelected
+                      ? 'bg-orange-50/75 dark:bg-orange-950/30'
+                      : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                    {p.code && (
+                      <span className="font-mono font-bold text-orange-700 dark:text-orange-400">
+                        {p.code}
                       </span>
-                    </>
-                  ) : null}
-                </div>
-                <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 mt-0.5 truncate">
-                  {k.name}
-                </div>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400 line-clamp-2 mt-1">
-                  {k.address}
-                </p>
+                    )}
+                    {p.code && (
+                      <span aria-hidden="true" className="text-zinc-400">·</span>
+                    )}
+                    <span className={`font-semibold ${typeColor}`}>{p.typeLabel}</span>
+                    <span aria-hidden="true" className="text-zinc-400">·</span>
+                    <span
+                      className={
+                        p.isActive
+                          ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                          : 'text-zinc-500 dark:text-zinc-400'
+                      }
+                    >
+                      {p.isActive ? 'Hoạt động' : 'Tạm ngưng'}
+                    </span>
+                    {p.lat === null || p.lng === null ? (
+                      <>
+                        <span aria-hidden="true" className="text-zinc-400">·</span>
+                        <span className="text-amber-700 dark:text-amber-300 font-medium">
+                          Chưa ghim GPS
+                        </span>
+                      </>
+                    ) : null}
+                  </div>
+                  <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 mt-0.5 truncate">
+                    {p.name}
+                  </div>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 line-clamp-2 mt-1">
+                    {p.address}
+                  </p>
 
-                <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-zinc-600 dark:text-zinc-400 tabular-nums">
-                  <span className="inline-flex items-center gap-1 font-mono">
-                    <MapPin className="w-3.5 h-3.5 text-zinc-400" />
-                    Bán kính {k.radiusMeters}m
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="inline-flex items-center gap-1">
-                    <Users className="w-3.5 h-3.5 text-zinc-400" />
-                    Hôm nay: {staffNames.length > 0 ? staffNames.join(', ') : 'Chưa xếp ca'}
-                  </span>
-                </div>
+                  {p.type === 'kiosk' ? (
+                    <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-zinc-600 dark:text-zinc-400 tabular-nums">
+                      <span className="inline-flex items-center gap-1 font-mono">
+                        <MapPin className="w-3.5 h-3.5 text-zinc-400" />
+                        Bán kính {p.radiusMeters || 150}m
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1">
+                        <Users className="w-3.5 h-3.5 text-zinc-400" />
+                        Hôm nay: {staffNames.length > 0 ? staffNames.join(', ') : 'Chưa xếp ca'}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-zinc-600 dark:text-zinc-400 tabular-nums">
+                      <span className="inline-flex items-center gap-1 font-mono">
+                        <Building2 className="w-3.5 h-3.5 text-zinc-400" />
+                        {p.kioskCount || 0} quầy trực thuộc
+                      </span>
+                      {p.lat !== null && p.lng !== null && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono text-[11px]">
+                            {p.lat.toFixed(5)}, {p.lng.toFixed(5)}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  )}
 
-                <div className="mt-2.5 flex items-center gap-2">
-                  <a
-                    href={getGoogleMapsDirectionsUrl({
-                      lat: k.lat,
-                      lng: k.lng,
-                      address: k.address,
-                    })}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={(e) => e.stopPropagation()}
-                    className="h-9 px-3 bg-orange-600 hover:bg-orange-700 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1 touch-manipulation"
-                  >
-                    <Navigation className="w-3.5 h-3.5" />
-                    <span>Chỉ đường Google Maps</span>
-                  </a>
+                  <div className="mt-2.5 flex items-center gap-2">
+                    <a
+                      href={getGoogleMapsDirectionsUrl({
+                        lat: p.lat,
+                        lng: p.lng,
+                        address: p.address,
+                      })}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      className="h-9 px-3 bg-orange-600 hover:bg-orange-700 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1 touch-manipulation"
+                    >
+                      <Navigation className="w-3.5 h-3.5" />
+                      <span>Chỉ đường Google Maps</span>
+                    </a>
+                  </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })
+          )}
         </div>
       </div>
 
@@ -462,16 +662,31 @@ export const TakeawayMapView: React.FC<TakeawayMapViewProps> = ({
               <span>Vị trí của tôi</span>
             </button>
 
-            {pinnedKiosks.length > 0 && (
+            {pinnedPoints.length > 0 && (
               <button
                 type="button"
                 onClick={() => setFitAllTick((t) => t + 1)}
                 className="h-9 sm:h-8 px-2.5 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-100 text-[11px] font-medium rounded-lg inline-flex items-center gap-1 cursor-pointer touch-manipulation whitespace-nowrap"
               >
                 <Scan className="w-3.5 h-3.5 text-zinc-600 dark:text-zinc-300" />
-                <span>Tất cả quầy</span>
+                <span>Tất cả điểm</span>
               </button>
             )}
+
+            <div className="hidden sm:flex items-center gap-2.5 text-[11px] text-zinc-500 dark:text-zinc-400 pl-2">
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-blue-600" />
+                Cửa hàng
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-emerald-600" />
+                Quán
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-zinc-900 dark:bg-zinc-200" />
+                Quầy
+              </span>
+            </div>
           </div>
 
           <div className="flex items-center gap-1.5 ml-auto">
@@ -532,23 +747,30 @@ export const TakeawayMapView: React.FC<TakeawayMapViewProps> = ({
           <div ref={mapContainerRef} className="w-full h-full" />
         </div>
 
-        {selectedKiosk && (
+        {selectedPoint && (
           <div className="px-4 py-3 border-t border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0 flex-1">
               <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-                {selectedKiosk.code} — {selectedKiosk.name}
+                {selectedPoint.code ? `${selectedPoint.code} — ` : ''}
+                {selectedPoint.name} ·{' '}
+                <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                  {selectedPoint.typeLabel}
+                </span>
               </div>
               <div className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                {selectedKiosk.address} · Bán kính check-in {selectedKiosk.radiusMeters}m
+                {selectedPoint.address}
+                {selectedPoint.type === 'kiosk' && selectedPoint.radiusMeters
+                  ? ` · Bán kính check-in ${selectedPoint.radiusMeters}m`
+                  : ''}
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <a
                 href={getGoogleMapsOpenUrl({
-                  lat: selectedKiosk.lat,
-                  lng: selectedKiosk.lng,
-                  address: selectedKiosk.address,
-                  mapsUrl: selectedKiosk.mapsUrl,
+                  lat: selectedPoint.lat,
+                  lng: selectedPoint.lng,
+                  address: selectedPoint.address,
+                  mapsUrl: selectedPoint.mapsUrl,
                 })}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -559,9 +781,9 @@ export const TakeawayMapView: React.FC<TakeawayMapViewProps> = ({
               </a>
               <a
                 href={getGoogleMapsDirectionsUrl({
-                  lat: selectedKiosk.lat,
-                  lng: selectedKiosk.lng,
-                  address: selectedKiosk.address,
+                  lat: selectedPoint.lat,
+                  lng: selectedPoint.lng,
+                  address: selectedPoint.address,
                 })}
                 target="_blank"
                 rel="noopener noreferrer"

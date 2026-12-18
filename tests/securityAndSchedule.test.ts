@@ -20,9 +20,15 @@ import {
   evaluateStaffSchedulingStatus,
   filterAvailableMapOpenings,
   filterScheduleForDisplayAndExport,
+  formatDateDMY,
   formatDateRunsSummary,
+  formatDateTime24h,
+  formatMonthMY,
   formatOpeningNotesNotificationSnippet,
+  formatTime24h,
   formatUpcomingShiftsBrief,
+  normalizeTime24hInput,
+  parseDateDMYToYMD,
   getGoogleMapsDirectionsUrl,
   getGoogleMapsOpenUrl,
   getOpeningEffectiveDates,
@@ -166,6 +172,10 @@ import {
   broadcastScopeLabel,
   sanitizeStaffCodeForDoc,
   DEFAULT_OPENING_RADIUS_METERS,
+  buildUnifiedWorkLocations,
+  buildUnitLocationId,
+  sanitizeHourlyRateVnd,
+  sanitizeOvertimeMultiplier,
 } from '../src/lib/firestoreValidation.ts';
 import {
   calculateShiftEstimatedPay,
@@ -321,6 +331,7 @@ import {
   calculateDistanceMeters,
   canUserManageKiosk,
   collectKioskShiftConflicts,
+  computeAttendanceExtraMinutes,
   computeCheckInLateMinutes,
   computeMonthlyPunctualityReport,
   evaluateCheckInTiming,
@@ -1916,9 +1927,9 @@ test('Discrete Opening Date Selection (v2.6.0): effective-date extraction, conti
     ['2026-11-24', '2026-11-25'],
     ['2026-11-28'],
   ]);
-  assert.equal(formatDateRunsSummary(effective, false), '24/11–25/11, 28/11');
+  assert.equal(formatDateRunsSummary(effective, false), '24/11/2026–25/11/2026, 28/11/2026');
   assert.equal(formatDateRunsSummary(effective, true), '24/11/2026 → 25/11/2026, 28/11/2026');
-  assert.equal(formatDateRunsSummary(['2026-11-30', '2026-12-01', '2026-12-05'], false), '30/11–01/12, 05/12');
+  assert.equal(formatDateRunsSummary(['2026-11-30', '2026-12-01', '2026-12-05'], false), '30/11/2026–01/12/2026, 05/12/2026');
   assert.equal(formatDateRunsSummary(['2026-11-24'], true), '24/11/2026');
 
   // 4. Verify OpeningFormDrawer uses MultiDateSelectInput (no DateRangeInput or enumerateDates),
@@ -2001,7 +2012,7 @@ test('Map Availability Filter (v2.6.1): hides completely past & cancelled openin
   // Full scheduled dates (both 21/11 and 27/11) remain formatted for op_spanning
   assert.equal(
     formatDateRunsSummary(getOpeningEffectiveDates(opSpanning, assignments), false),
-    '21/11, 27/11'
+    '21/11/2026, 27/11/2026'
   );
 
   const mapViewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/LocationMapView.tsx'), 'utf8');
@@ -3841,7 +3852,7 @@ test('v3.0.0 Firestore Mappers, Rules & Dual-Workspace UI/Server Wiring', () => 
   assert.equal(appSrc.includes('TakeawayKiosksView'), true);
   assert.equal(appSrc.includes('TakeawayMapView'), true);
   assert.equal(appSrc.includes('TakeawayFeedbackView'), true);
-  assert.equal(appSrc.includes('Quầy Takeaway'), true);
+  assert.equal(appSrc.includes('HRM'), true);
 });
 
 test('v3.1.0 6-Role Hierarchy (shop_manager), Store Hierarchy, Scoped Staff Management & Dual Opening Switches', () => {
@@ -3858,30 +3869,33 @@ test('v3.1.0 6-Role Hierarchy (shop_manager), Store Hierarchy, Scoped Staff Mana
   assert.equal(defaultCanScheduleOpeningsForRole('staff'), false);
   assert.equal(canUserManageKiosk('shop_manager', ['ksk_1'], 'ksk_1', ['str_1'], 'str_1'), false);
 
-  // 2. Scoped staff creation & Google approval gates
+  // 2. Scoped staff creation & Google approval gates (Part B1 hierarchical RBAC)
   assert.equal(canCreateStaffRole('admin'), true);
+  assert.equal(canCreateStaffRole('owner'), true, 'Owner can create subordinate staff profiles');
   assert.equal(canCreateStaffRole('chain_manager'), true);
   assert.equal(canCreateStaffRole('store_manager'), true);
   assert.equal(canCreateStaffRole('shop_manager'), true);
-  assert.equal(canCreateStaffRole('owner'), false, 'Owner cannot create staff profiles');
   assert.equal(canCreateStaffRole('staff'), false);
 
   assert.equal(canAccessUsersTabRole('shop_manager'), true);
-  assert.equal(canAccessUsersTabRole('owner'), false);
+  assert.equal(canAccessUsersTabRole('owner'), true);
 
   assert.equal(canApproveGoogleLinkRole('admin'), true);
-  assert.equal(canApproveGoogleLinkRole('chain_manager'), false);
+  assert.equal(canApproveGoogleLinkRole('owner'), true);
+  assert.equal(canApproveGoogleLinkRole('chain_manager'), true);
   assert.equal(canApproveGoogleLinkRole('store_manager'), false);
   assert.equal(canApproveGoogleLinkRole('shop_manager'), false);
 
   assert.equal(canEditGoOpeningRole('admin'), true);
+  assert.equal(canEditGoOpeningRole('owner'), true);
   assert.equal(canEditGoOpeningRole('chain_manager'), true);
   assert.equal(canEditGoOpeningRole('store_manager'), false);
   assert.equal(canEditGoOpeningRole('shop_manager'), false);
   assert.equal(canEditSchedulePermissionRole('admin'), true);
+  assert.equal(canEditSchedulePermissionRole('owner'), true);
   assert.equal(canEditSchedulePermissionRole('chain_manager'), false);
 
-  // 3. Manager-scoped staff management (store_manager by assignedStoreIds/createdByUid; shop_manager by store/department/createdByUid)
+  // 3. Manager-scoped staff management (strictly lower roles within managed units)
   assert.equal(
     canManagerManageStaff({
       actorRole: 'store_manager',
@@ -3907,8 +3921,18 @@ test('v3.1.0 6-Role Hierarchy (shop_manager), Store Hierarchy, Scoped Staff Mana
       actorAssignedStoreIds: ['str_q1'],
       target: { role: 'shop_manager', storeId: 'str_q1', createdByUid: 'uid_sm_1' },
     }),
+    true,
+    'Store manager can manage strictly lower shop_manager within their store'
+  );
+  assert.equal(
+    canManagerManageStaff({
+      actorRole: 'shop_manager',
+      actorUid: 'uid_qm_0',
+      actorAssignedStoreIds: ['str_q1'],
+      target: { role: 'shop_manager', storeId: 'str_q1', createdByUid: 'uid_qm_0' },
+    }),
     false,
-    'Scoped managers can only manage staff accounts'
+    'Shop manager cannot manage peer shop_manager accounts'
   );
 
   assert.equal(
@@ -4002,12 +4026,12 @@ test('v3.1.0 6-Role Hierarchy (shop_manager), Store Hierarchy, Scoped Staff Mana
   // Verify outer list has no role <select> switcher
   assert.equal(adminSrc.includes('aria-label={`Vai trò của'), false);
 
-  const kiosksSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TakeawayKiosksView.tsx'), 'utf8');
-  assert.equal(kiosksSrc.includes('StoreConfigModal'), true);
-  assert.equal(kiosksSrc.includes('groupKiosksByStore'), true);
+  const unitsPanelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/UnitsManagerPanel.tsx'), 'utf8');
+  assert.equal(unitsPanelSrc.includes('LocationPicker'), true);
+  assert.equal(unitsPanelSrc.includes('KioskFormDrawer'), true);
 
   const drawerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/KioskFormDrawer.tsx'), 'utf8');
-  assert.equal(drawerSrc.includes('Thuộc Cửa hàng'), true);
+  assert.equal(drawerSrc.includes('Thuộc Đơn vị'), true);
 
   const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
   assert.equal(rulesSrc.includes('match /stores/{storeId}'), true);
@@ -4043,10 +4067,10 @@ test('v3.2.0 Top-Level Cấu hình Workspace, Multi-Module Access Control, Unifi
 
   // 3. Config tab visibility by role
   assert.equal(canAccessConfigTabRole('admin'), true);
+  assert.equal(canAccessConfigTabRole('owner'), true);
   assert.equal(canAccessConfigTabRole('chain_manager'), true);
   assert.equal(canAccessConfigTabRole('store_manager'), true);
   assert.equal(canAccessConfigTabRole('shop_manager'), true);
-  assert.equal(canAccessConfigTabRole('owner'), false);
   assert.equal(canAccessConfigTabRole('staff'), false);
 
   // 4. Unified catalog unitType normalization & labels
@@ -4205,9 +4229,10 @@ test('v3.2.0 Top-Level Cấu hình Workspace, Multi-Module Access Control, Unifi
   assert.equal(appSrc.includes("'tk_feedback'") && !appSrc.includes("TakeawayTab =\n  | 'tk_attendance'\n  | 'tk_kiosks'\n  | 'tk_map'\n  | 'tk_feedback'\n  | 'admin'"), true);
 
   const configSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ConfigWorkspaceView.tsx'), 'utf8');
-  assert.equal(configSrc.includes('UnitsManagerPanel'), true);
   assert.equal(configSrc.includes('auditLogs'), true);
   assert.equal(configSrc.includes('onUpdateSelfDefaultWorkspace'), false);
+  const catalogSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CatalogWorkspaceView.tsx'), 'utf8');
+  assert.equal(catalogSrc.includes('UnitsManagerPanel'), true);
   const profileSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AccountProfileView.tsx'), 'utf8');
   assert.equal(profileSrc.includes('onUpdateSelfDefaultWorkspace'), true);
 
@@ -4275,18 +4300,18 @@ test('Role-Based User Guide & 6-Role Multi-Workspace Tour: covers all 6 roles, 3
 
   const chainCap = summarizeRoleCapabilitiesMatrix('chain_manager');
   assert.equal(chainCap.canCreateStaff, true);
-  assert.equal(chainCap.canApproveGoogleLink, false);
+  assert.equal(chainCap.canApproveGoogleLink, true);
   assert.equal(chainCap.canEditGoOpening, true);
   assert.equal(chainCap.canEditSchedulePermission, false);
   assert.equal(chainCap.defaultCanScheduleOpenings, true);
   assert.equal(chainCap.canAccessConfigTab, true);
 
   const ownerCap = summarizeRoleCapabilitiesMatrix('owner');
-  assert.equal(ownerCap.canCreateStaff, false);
-  assert.equal(ownerCap.canApproveGoogleLink, false);
-  assert.equal(ownerCap.canEditGoOpening, false);
+  assert.equal(ownerCap.canCreateStaff, true);
+  assert.equal(ownerCap.canApproveGoogleLink, true);
+  assert.equal(ownerCap.canEditGoOpening, true);
   assert.equal(ownerCap.defaultCanScheduleOpenings, true);
-  assert.equal(ownerCap.canAccessConfigTab, false);
+  assert.equal(ownerCap.canAccessConfigTab, true);
 
   const adminCap = summarizeRoleCapabilitiesMatrix('admin');
   assert.equal(adminCap.canCreateStaff, true);
@@ -4325,7 +4350,7 @@ test('Role-Based User Guide & 6-Role Multi-Workspace Tour: covers all 6 roles, 3
   assert.equal(defaultGuideFilterForWorkspace('config'), 'config');
   assert.equal(getModuleDisplayName('config'), 'Cấu hình');
   assert.equal(getModuleDisplayName('opening'), 'Khai Trương');
-  assert.equal(getModuleDisplayName('takeaway'), 'Quầy Takeaway');
+  assert.equal(getModuleDisplayName('takeaway'), 'HRM');
   assert.equal(isWorkspaceModuleVisibleInGuide('config', ['opening'], false), false);
   assert.equal(isWorkspaceModuleVisibleInGuide('config', ['opening'], true), true);
   assert.equal(isWorkspaceModuleVisibleInGuide('takeaway', ['opening'], true), false);
@@ -4641,7 +4666,7 @@ test('Multi-store RBAC & Chain Manager <-> Store Manager hierarchy: scoping, int
       actorAssignedStoreIds: ['str_1'],
       target: { role: 'shop_manager', assignedStoreIds: ['str_1'] },
     }),
-    false
+    true
   );
   assert.equal(
     canManagerManageStaff({
@@ -4738,7 +4763,7 @@ test('Multi-store RBAC & Chain Manager <-> Store Manager hierarchy: scoping, int
   assert.equal(rulesSrc.includes('function hasGlobalTakeawayAccess()'), true);
   assert.equal(rulesSrc.includes('function isScopedTakeawayManagerForKiosk(kioskId)'), true);
   assert.equal(rulesSrc.includes('function effectiveAssignedStoreIds(data)'), true);
-  assert.equal(rulesSrc.includes('effectiveAssignedStoreIds(incoming()).removeAll(actorEffectiveAssignedStoreIds())'), true);
+  assert.equal(rulesSrc.includes('effectiveAssignedStoreIds(nextData).removeAll(actorEffectiveAssignedStoreIds())'), true);
 
   const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
   assert.equal(serverSrc.includes('hasGlobalTakeawayAccessRole'), true);
@@ -5417,7 +5442,8 @@ test('Cross-Module Activity Audit History: validates extended payloads, diffs, s
   assert.equal(inferAuditModuleFromAction('kiosk_checkin'), 'takeaway');
   assert.equal(inferAuditModuleFromAction('feedback_update'), 'takeaway');
   assert.equal(inferAuditModuleFromAction('user_update'), 'config');
-  assert.equal(inferAuditModuleFromAction('unit_create'), 'config');
+  assert.equal(inferAuditModuleFromAction('unit_create'), 'catalog');
+  assert.equal(inferAuditModuleFromAction('shift_catalog_create'), 'catalog');
   assert.equal(resolveAuditModuleSafe(undefined, 'kiosk_shift_create'), 'takeaway');
   assert.equal(resolveAuditModuleSafe('opening', 'kiosk_shift_create'), 'opening');
 
@@ -5634,7 +5660,7 @@ test('Cross-Module Activity Audit History: validates extended payloads, diffs, s
 
   // 5. Diff & label utilities (auditUtils.ts)
   assert.equal(auditModuleLabel('opening'), 'Khai Trương');
-  assert.equal(auditModuleLabel('takeaway'), 'Quầy Takeaway');
+  assert.equal(auditModuleLabel('takeaway'), 'HRM');
   assert.equal(auditModuleLabel('config'), 'Cấu hình');
   assert.equal(auditTargetTypeLabel('kiosk_shift'), 'Ca Takeaway');
   assert.equal(auditActionLabel('kiosk_checkin'), 'Check-in ca Takeaway');
@@ -7221,7 +7247,7 @@ test('Contextual top header, icon-only back button, strict salary privacy (MySal
       openingTab: 'schedule',
       takeawayTab: 'tk_kiosks',
     }),
-    'Quầy & Phân ca'
+    'Phân ca'
   );
   assert.equal(
     getContextualHeaderTitle({
@@ -7230,7 +7256,7 @@ test('Contextual top header, icon-only back button, strict salary privacy (MySal
       openingTab: 'schedule',
       takeawayTab: 'tk_map',
     }),
-    'Bản đồ Quầy'
+    'Bản đồ'
   );
   assert.equal(
     getContextualHeaderTitle({
@@ -7384,7 +7410,7 @@ test('Contextual top header, icon-only back button, strict salary privacy (MySal
       actorAssignedStoreIds: ['str_1'],
       target: staffExplicitMgrA,
     }),
-    false
+    true
   );
   assert.equal(
     canActorEditStaffPayroll({
@@ -7392,6 +7418,16 @@ test('Contextual top header, icon-only back button, strict salary privacy (MySal
       actorUid: 'uid_mgr_b',
       actorRole: 'store_manager',
       actorAssignedStoreIds: ['str_1'],
+      target: staffExplicitMgrA,
+    }),
+    true
+  );
+  assert.equal(
+    canActorViewStaffPayroll({
+      actorUserId: 'mgr_b',
+      actorUid: 'uid_mgr_b',
+      actorRole: 'store_manager',
+      actorAssignedStoreIds: ['str_2'],
       target: staffExplicitMgrA,
     }),
     false
@@ -8093,7 +8129,7 @@ test('v3.12.0 Web HRM 2-Column Overview, Khai Trương First Group, 4-Tier Payro
   // 3. Khai Trương group placed FIRST in TasksDirectoryView with 5 required items & Web HRM shell checks
   const tasksSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TasksDirectoryView.tsx'), 'utf8');
   const firstGroupIdx = tasksSrc.indexOf("title: 'Khai Trương'");
-  const takeawayGroupIdx = tasksSrc.indexOf("title: 'Chấm công & Lịch làm việc'");
+  const takeawayGroupIdx = tasksSrc.indexOf("title: 'Công việc'");
   assert.equal(firstGroupIdx > -1 && takeawayGroupIdx > firstGroupIdx, true, 'Khai Trương must be the first group in Tác vụ');
   assert.equal(tasksSrc.includes('op_schedule') && tasksSrc.includes('op_map') && tasksSrc.includes('op_create') && tasksSrc.includes('op_day_off') && tasksSrc.includes('op_remind_24h'), true);
   assert.equal(tasksSrc.includes('Bảng tính lương dự kiến'), true);
@@ -8205,10 +8241,10 @@ test('Admin Role Switcher: 6-role capability projection, spoof immunity, and UI/
   assert.equal(ownerCaps.role, 'owner');
   assert.equal(ownerCaps.canManageSchedule, true);
   assert.equal(ownerCaps.canManageTakeawayChain, true);
-  assert.equal(ownerCaps.canAccessConfigTab, false);
-  assert.equal(ownerCaps.canCreateStaff, false);
+  assert.equal(ownerCaps.canAccessConfigTab, true);
+  assert.equal(ownerCaps.canCreateStaff, true);
   assert.equal(ownerCaps.canManageUsers, false);
-  assert.equal(ownerCaps.canApproveGoogleLink, false);
+  assert.equal(ownerCaps.canApproveGoogleLink, true);
   assert.deepEqual(ownerCaps.assignedStoreIds, []);
 
   const chainPreset = buildDefaultRoleSimulationConfig('chain_manager', stores);
@@ -8312,7 +8348,7 @@ test('Admin Role Switcher: 6-role capability projection, spoof immunity, and UI/
 
 test('Single-Location Task Deduplication: removes overlapping entries across Cấu hình chung, Tác vụ, Thông báo, and Cá nhân', () => {
   const configSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ConfigWorkspaceView.tsx'), 'utf8');
-  assert.equal(configSrc.includes("ConfigSectionId = 'users' | 'units' | 'approvals' | 'system'"), true);
+  assert.equal(configSrc.includes("ConfigSectionId = 'users' | 'approvals' | 'system'"), true);
   assert.equal(configSrc.includes("'preferences'"), false);
   assert.equal(configSrc.includes('Thông báo & Giao diện'), false);
   assert.equal(configSrc.includes('themePreference'), false);
@@ -8342,7 +8378,7 @@ test('Single-Location Task Deduplication: removes overlapping entries across C�
 
   const tasksSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TasksDirectoryView.tsx'), 'utf8');
   assert.equal(tasksSrc.includes("onOpenConfig('users')"), true);
-  assert.equal(tasksSrc.includes("onOpenConfig('units')"), true);
+  assert.equal(tasksSrc.includes("onOpenCatalog('units')"), true);
   assert.equal(tasksSrc.includes("onOpenConfig('approvals')"), true);
   assert.equal(tasksSrc.includes("onOpenConfig('system')"), true);
   assert.equal(tasksSrc.includes('cfg_settings'), false);
@@ -8567,7 +8603,7 @@ test('Standalone Tổng quan Khai Trương: period filtering, staff assignments,
 
   const guideSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/utils/roleUserGuide.ts'), 'utf8');
   assert.equal(guideSrc.includes('Công việc & Khai Trương'), false);
-  assert.equal(guideSrc.includes('Vận hành Quầy & Lương'), true);
+  assert.equal(guideSrc.includes('Vận hành Công việc & Lương'), true);
 
   const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
   assert.equal(appSrc.includes('assignments={snapshot.assignments}'), true);
@@ -9537,12 +9573,13 @@ test('v3.15.0 Round 2 Scaling & Reliability: ErrorBoundary, Atomic Approvals, Pa
   assert.equal(viteSrc.includes("lifecycle === 'build'"), true);
 });
 
-test('Task Icons & Group-Coded Colors Sync: 25 unique task icons with subtle borders synchronized across Tasks, Sidebar, Tabs & Search', () => {
+test('Task Icons & Group-Coded Colors Sync: 29 unique task icons with subtle borders synchronized across Tasks, Sidebar, Tabs & Search', () => {
   const taskEntries = Object.entries(TASK_VISUALS);
-  assert.equal(taskEntries.length, 25, 'Must cover all 25 task actions');
+  assert.equal(taskEntries.length, 29, 'Must cover all 29 task actions including Danh mục');
   assert.ok(TASK_VISUALS.tk_shift_swap, 'Must include tk_shift_swap action');
   assert.ok(TASK_VISUALS.unified_schedule, 'Must include unified_schedule action');
   assert.ok(TASK_VISUALS.tk_checklists, 'Must include tk_checklists action');
+  assert.ok(TASK_VISUALS.cat_units && TASK_VISUALS.cat_shifts && TASK_VISUALS.cat_job_titles && TASK_VISUALS.cat_leave_types);
 
   const iconNames = taskEntries.map(([, v]) => v.iconName);
   assert.equal(
@@ -9571,9 +9608,9 @@ test('Task Icons & Group-Coded Colors Sync: 25 unique task icons with subtle bor
     );
   }
 
-  // Group headers must be distinct from each other AND from all 22 child task icons
+  // Group headers must be distinct from each other AND from all child task icons
   const groupEntries = Object.entries(TASK_GROUP_VISUALS);
-  assert.equal(groupEntries.length, 3);
+  assert.equal(groupEntries.length, 4);
   const groupIconNames = groupEntries.map(([, v]) => v.iconName);
   assert.equal(new Set(groupIconNames).size, groupEntries.length);
   for (const [grpId, grpVisual] of groupEntries) {
@@ -10201,9 +10238,9 @@ test('Wave 2 Shift Swap & Standardized Open/Close Checklists: same-scope swap, c
   assert.equal(attSrc.includes('ChecklistSubmissionDetailModal'), true);
   assert.equal(attSrc.includes("sectionTab === 'shift_swap'"), true);
 
-  const kiosksSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TakeawayKiosksView.tsx'), 'utf8');
-  assert.equal(kiosksSrc.includes('ChecklistTemplateModal'), true);
-  assert.equal(kiosksSrc.includes('Checklist chuẩn chung'), true);
+  const unitsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/UnitsManagerPanel.tsx'), 'utf8');
+  assert.equal(unitsSrc.includes('ChecklistTemplateModal'), true);
+  assert.equal(unitsSrc.includes('Checklist chuẩn chung'), true);
 
   const hubSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/StaffAttendanceHub.tsx'), 'utf8');
   assert.equal(hubSrc.includes('KioskChecklistPrompt'), true);
@@ -11008,9 +11045,9 @@ test('Comprehensive Audit & Task Alignment (v3.18.0): scoped counters, notificat
     const fullText = JSON.stringify(guide);
     assert.equal(fullText.includes('Checklist'), true, `${role} guide must document Checklist`);
     assert.equal(
-      fullText.includes('Đổi / Nhường ca') || fullText.includes('Đổi/Nhường ca'),
+      fullText.includes('Đổi / Thay ca') || fullText.includes('Đổi/Thay ca'),
       true,
-      `${role} guide must document Đổi / Nhường ca`
+      `${role} guide must document Đổi / Thay ca`
     );
     if (role !== 'staff') {
       assert.equal(fullText.includes('Chuyên cần tháng'), true, `${role} guide must document Chuyên cần tháng`);
@@ -12753,3 +12790,401 @@ test('Test 113: Pin-first Google Maps coordinate extraction (!3d!4d before @lat,
   assert.equal(pickerSrc.includes("res.precision === 'viewport'"), true);
   assert.equal(pickerSrc.includes('Liên kết chỉ chứa tâm khung nhìn bản đồ'), true);
 });
+
+test('Test 114: Navigation renames, Danh mục catalogs, Map unit filtering, hierarchical user/Google linking RBAC & shop manager payroll config', () => {
+  // 1. Part A: Navigation labels, Danh mục placement above Cấu hình, and Map filtering
+  const tasksSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TasksDirectoryView.tsx'), 'utf8');
+  const catalogIdx = tasksSrc.indexOf("title: 'Danh mục'");
+  const configIdx = tasksSrc.indexOf("title: 'Quản trị & Cấu hình'");
+  assert.equal(catalogIdx > -1 && configIdx > catalogIdx, true, 'Danh mục group must appear directly above Cấu hình');
+  assert.equal(tasksSrc.includes("title: 'Công việc'"), true);
+  assert.equal(tasksSrc.includes('Đổi/Thay ca') || tasksSrc.includes('Đổi / Thay ca'), true);
+  assert.equal(tasksSrc.includes('Nhường ca'), false);
+
+  const mapSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/TakeawayMapView.tsx'), 'utf8');
+  assert.equal(mapSrc.includes("if (unitType === 'department') continue;"), true, 'Map must exclude department units');
+  assert.equal(mapSrc.includes('Quán') && mapSrc.includes('Cửa hàng') && mapSrc.includes('Quầy'), true);
+
+  // 2. Part B1: Strictly lower hierarchical user management & Google linking permissions
+  assert.equal(canCreateStaffRole('owner'), true);
+  assert.equal(canCreateStaffRole('chain_manager'), true);
+  assert.equal(canCreateStaffRole('store_manager'), true);
+  assert.equal(canCreateStaffRole('shop_manager'), true);
+  assert.equal(canCreateStaffRole('staff'), false);
+
+  assert.equal(canApproveGoogleLinkRole('admin'), true);
+  assert.equal(canApproveGoogleLinkRole('owner'), true);
+  assert.equal(canApproveGoogleLinkRole('chain_manager'), true);
+  assert.equal(canApproveGoogleLinkRole('store_manager'), false);
+  assert.equal(canApproveGoogleLinkRole('shop_manager'), false);
+
+  // Shop manager managing staff in own shop via storeId/assignedStoreIds
+  assert.equal(
+    canManagerManageStaff({
+      actorRole: 'shop_manager',
+      actorUid: 'uid_shop_tth21',
+      actorStoreId: 'str_tth21',
+      actorAssignedStoreIds: ['str_tth21'],
+      target: { role: 'staff', storeId: 'str_tth21', assignedStoreIds: ['str_tth21'] },
+    }),
+    true
+  );
+  // Owner can manage chain_manager/store_manager/shop_manager/staff, never admin or peer owner
+  assert.equal(
+    canManagerManageStaff({
+      actorRole: 'owner',
+      actorUid: 'uid_owner_1',
+      target: { role: 'chain_manager', assignedStoreIds: ['str_1'] },
+    }),
+    true
+  );
+  assert.equal(
+    canManagerManageStaff({
+      actorRole: 'owner',
+      actorUid: 'uid_owner_1',
+      target: { role: 'owner', assignedStoreIds: [] },
+    }),
+    false
+  );
+  assert.equal(
+    canManagerManageStaff({
+      actorRole: 'owner',
+      actorUid: 'uid_owner_1',
+      target: { role: 'admin', assignedStoreIds: [] },
+    }),
+    false
+  );
+
+  // 3. Part B2: Shop manager configures payroll for ALL staff in managed shop, even when explicit directManagerId differs
+  const shopStaffWithOtherDirectMgr = {
+    id: 'stf_tth21_1',
+    role: 'staff' as const,
+    storeId: 'str_tth21',
+    assignedStoreIds: ['str_tth21'],
+    directManagerId: 'chain_mgr_9',
+    directManagerUid: 'uid_chain_mgr_9',
+  };
+  assert.equal(
+    canActorEditStaffPayroll({
+      actorUserId: 'shop_mgr_tth21',
+      actorUid: 'uid_shop_tth21',
+      actorRole: 'shop_manager',
+      actorStoreId: 'str_tth21',
+      actorAssignedStoreIds: ['str_tth21'],
+      target: shopStaffWithOtherDirectMgr,
+    }),
+    true,
+    'Shop manager must be able to configure payroll for all staff in their managed shop regardless of directManagerId'
+  );
+  assert.equal(
+    canActorEditStaffPayroll({
+      actorUserId: 'shop_mgr_tth21',
+      actorUid: 'uid_shop_tth21',
+      actorRole: 'shop_manager',
+      actorStoreId: 'str_tth21',
+      actorAssignedStoreIds: ['str_tth21'],
+      target: { id: 'stf_other', role: 'staff', storeId: 'str_other', assignedStoreIds: ['str_other'] },
+    }),
+    false,
+    'Shop manager must NOT configure payroll for staff outside their managed shop'
+  );
+
+  // 4. Firestore rules structural guarantees
+  const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  assert.equal(rulesSrc.includes('function isGoogleLinkApprover()'), true);
+  assert.equal(rulesSrc.includes('function isCatalogManager()'), true);
+  assert.equal(rulesSrc.includes('match /shiftCatalogs/{shiftId}'), true);
+  assert.equal(rulesSrc.includes('match /jobTitles/{jobTitleId}'), true);
+  assert.equal(rulesSrc.includes('match /leaveTypes/{leaveTypeId}'), true);
+  assert.equal(rulesSrc.includes("incoming().allowedWorkspaces.hasOnly(['opening', 'takeaway'])"), true);
+});
+
+test('Test 115: Quán & Cửa hàng direct work locations, dynamic official shifts, overtime workflow & zero-double-counting payroll, strict dd/mm/yyyy + 24h & HRM rename', () => {
+  // 1. Unified work locations include Quán (shop) & Cửa hàng (store) directly, exclude department, and keep child Takeaway kiosks
+  const stores = [
+    {
+      id: 'str_quan_1',
+      code: 'Q1',
+      name: 'Quán HCN Quận 1',
+      unitType: 'shop' as const,
+      address: '12 Lê Lợi',
+      lat: 10.77,
+      lng: 106.7,
+      mapsUrl: '',
+      notes: '',
+      radiusMeters: 120,
+      checkInNotice: 'Đồng phục đầy đủ',
+      shiftTemplates: [
+        { id: 'cat_1', name: 'Ca Sáng', startTime: '07:00', endTime: '11:00', earlyCheckInMinutes: 30, lateGraceMinutes: 10, shiftCatalogId: 'cat_1' },
+        { id: 'cat_2', name: 'Ca Trưa', startTime: '11:00', endTime: '15:00', earlyCheckInMinutes: 30, lateGraceMinutes: 10, shiftCatalogId: 'cat_2' },
+        { id: 'cat_3', name: 'Ca Chiều', startTime: '15:00', endTime: '19:00', earlyCheckInMinutes: 30, lateGraceMinutes: 10, shiftCatalogId: 'cat_3' },
+        { id: 'cat_4', name: 'Ca Tối', startTime: '19:00', endTime: '23:00', earlyCheckInMinutes: 30, lateGraceMinutes: 10, shiftCatalogId: 'cat_4' },
+      ],
+      isActive: true,
+      createdBy: 'admin_1',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+    {
+      id: 'str_ch_1',
+      code: 'CH1',
+      name: 'Cửa hàng Gò Vấp',
+      unitType: 'store' as const,
+      address: '99 Quang Trung',
+      lat: 10.83,
+      lng: 106.66,
+      mapsUrl: '',
+      notes: '',
+      radiusMeters: 150,
+      checkInNotice: '',
+      shiftTemplates: [{ id: 'cat_1', name: 'Ca Sáng', startTime: '06:30', endTime: '11:30', earlyCheckInMinutes: 30, lateGraceMinutes: 10, shiftCatalogId: 'cat_1' }],
+      isActive: true,
+      createdBy: 'admin_1',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+    {
+      id: 'str_dept_1',
+      code: 'PB1',
+      name: 'Phòng Kế toán',
+      unitType: 'department' as const,
+      address: 'VP',
+      lat: null,
+      lng: null,
+      mapsUrl: '',
+      notes: '',
+      isActive: true,
+      createdBy: 'admin_1',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+  ];
+  const kiosks = [
+    {
+      id: 'ksk_gv_1',
+      storeId: 'str_ch_1',
+      code: 'QGV1',
+      name: 'Quầy Takeaway Quang Trung',
+      address: '99 Quang Trung',
+      lat: 10.83,
+      lng: 106.66,
+      mapsUrl: '',
+      radiusMeters: 100,
+      checkInNotice: '',
+      shiftTemplates: [{ id: 'tpl_k1', name: 'Ca Sáng', startTime: '06:00', endTime: '11:00', earlyCheckInMinutes: 30, lateGraceMinutes: 10 }],
+      isActive: true,
+      createdBy: 'admin_1',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+  ];
+
+  const unified = buildUnifiedWorkLocations(stores, kiosks);
+  assert.equal(unified.length, 3, 'Should include Quán, Cửa hàng, and child Quầy Takeaway, excluding Phòng ban');
+  assert.equal(unified.some((u) => u.id === buildUnitLocationId('str_quan_1') && u.locationKind === 'shop'), true);
+  assert.equal(unified.some((u) => u.id === buildUnitLocationId('str_ch_1') && u.locationKind === 'store'), true);
+  assert.equal(unified.some((u) => u.id === buildUnitLocationId('str_dept_1')), false);
+  assert.equal(unified.some((u) => u.id === 'ksk_gv_1' && u.locationKind === 'kiosk'), true);
+
+  // shop_manager can manage their own Quán direct location (unit_<storeId>), not child Takeaway kiosks or other shops
+  assert.equal(canUserManageKiosk('shop_manager', [], 'unit_str_quan_1', ['str_quan_1'], 'str_quan_1'), true);
+  assert.equal(canUserManageKiosk('shop_manager', [], 'unit_str_other', ['str_quan_1'], 'str_other'), false);
+  assert.equal(canUserManageKiosk('shop_manager', [], 'ksk_gv_1', ['str_quan_1'], 'str_ch_1'), false);
+
+  // 2. Dynamic shift payroll rates (>3 slots with shiftCatalogId) & standalone hourlyRateVnd
+  const dynamicRates = sanitizePayrollShiftRates([
+    { slotIndex: 1, shiftCatalogId: 'cat_1', shiftName: 'Ca Sáng', unitType: 'per_shift', amount: 160_000 },
+    { slotIndex: 2, shiftCatalogId: 'cat_2', shiftName: 'Ca Trưa', unitType: 'per_shift', amount: 170_000 },
+    { slotIndex: 3, shiftCatalogId: 'cat_3', shiftName: 'Ca Chiều', unitType: 'per_shift', amount: 180_000 },
+    { slotIndex: 4, shiftCatalogId: 'cat_4', shiftName: 'Ca Tối', unitType: 'per_shift', amount: 200_000 },
+    { slotIndex: 5, shiftCatalogId: 'cat_5', shiftName: 'Ca Đêm', unitType: 'per_hour', amount: 40_000 },
+  ]);
+  assert.equal(dynamicRates.length, 5);
+  assert.equal(dynamicRates[3].shiftCatalogId, 'cat_4');
+  assert.equal(dynamicRates[4].unitType, 'per_hour');
+  assert.equal(sanitizeHourlyRateVnd(35_000), 35_000);
+  assert.equal(sanitizeHourlyRateVnd(-100), 0);
+  assert.equal(sanitizeOvertimeMultiplier(1.5), 1.5);
+  assert.equal(sanitizeOvertimeMultiplier(2), 2);
+  assert.equal(sanitizeOvertimeMultiplier(3), 3);
+  assert.equal(sanitizeOvertimeMultiplier(99), 1.5);
+
+  // 3. computeAttendanceExtraMinutes: standard shift & overnight shift (22:00–02:00)
+  const localTs = (ymd: string, hhmm: string) => {
+    const [y, m, d] = ymd.split('-').map(Number);
+    const [hh, mm] = hhmm.split(':').map(Number);
+    return new Date(y, m - 1, d, hh, mm, 0, 0).toISOString();
+  };
+  const stdExtra = computeAttendanceExtraMinutes({
+    workDate: '2026-12-15',
+    expectedStartTime: '08:00',
+    expectedEndTime: '12:00',
+    checkInAt: localTs('2026-12-15', '07:30'),
+    checkOutAt: localTs('2026-12-15', '12:45'),
+  });
+  assert.deepEqual(stdExtra, { earlyMinutes: 30, lateMinutes: 45, totalExtraMinutes: 75 });
+
+  const overnightExtra = computeAttendanceExtraMinutes({
+    workDate: '2026-12-15',
+    expectedStartTime: '22:00',
+    expectedEndTime: '02:00',
+    checkInAt: localTs('2026-12-15', '21:40'),
+    checkOutAt: localTs('2026-12-16', '02:20'),
+  });
+  assert.deepEqual(overnightExtra, { earlyMinutes: 20, lateMinutes: 20, totalExtraMinutes: 40 });
+
+  // 4. Zero-double-counting OT payroll for BOTH per_shift and per_hour across 1.5x / 2x / 3x
+  const baseShift = {
+    id: 'sh_ot_1',
+    kioskId: 'unit_str_quan_1',
+    storeId: 'str_quan_1',
+    userId: 'u_ot_1',
+    workDate: '2026-12-15',
+    shiftTemplateId: 'cat_1',
+    shiftName: 'Ca Sáng',
+    startTime: '08:00',
+    endTime: '12:00',
+    earlyCheckInMinutes: 30,
+    lateGraceMinutes: 10,
+    notes: '',
+    status: 'scheduled' as const,
+    createdBy: 'mgr_1',
+    createdAt: '2026-12-14T00:00:00.000Z',
+    updatedAt: '2026-12-14T00:00:00.000Z',
+  };
+  const attWith1hExtra = {
+    id: 'att_ot_1',
+    shiftId: 'sh_ot_1',
+    kioskId: 'unit_str_quan_1',
+    storeId: 'str_quan_1',
+    userId: 'u_ot_1',
+    workDate: '2026-12-15',
+    shiftName: 'Ca Sáng',
+    expectedStartTime: '08:00',
+    expectedEndTime: '12:00',
+    checkInAt: localTs('2026-12-15', '07:30'),
+    checkInLat: 10.77,
+    checkInLng: 106.7,
+    checkInDistanceMeters: 10,
+    checkInGpsWarning: false,
+    checkInStatus: 'on_time' as const,
+    checkInNote: '',
+    noticeAcknowledged: true,
+    checkOutAt: localTs('2026-12-15', '12:30'),
+    checkOutLat: 10.77,
+    checkOutLng: 106.7,
+    checkOutDistanceMeters: 10,
+    checkOutGpsWarning: false,
+    checkOutStatus: 'completed' as const,
+    checkOutNote: '',
+    createdAt: localTs('2026-12-15', '07:30'),
+    updatedAt: localTs('2026-12-15', '12:30'),
+  };
+  const makeApprovedOt = (multiplier: 1.5 | 2 | 3) => ({
+    id: `ot_${multiplier}`,
+    attendanceId: 'att_ot_1',
+    shiftId: 'sh_ot_1',
+    userId: 'u_ot_1',
+    userUid: 'uid_ot_1',
+    userName: 'NV Tăng Ca',
+    userCode: 'NV01',
+    storeId: 'str_quan_1',
+    kioskId: 'unit_str_quan_1',
+    workDate: '2026-12-15',
+    shiftName: 'Ca Sáng',
+    expectedStartTime: '08:00',
+    expectedEndTime: '12:00',
+    earlyMinutes: 30,
+    lateMinutes: 30,
+    scope: 'both' as const,
+    requestedMinutes: 60,
+    approvedMinutes: 60,
+    multiplier,
+    reason: 'Đông khách',
+    status: 'approved' as const,
+    reviewedByUserId: 'mgr_1',
+    reviewedByUid: 'uid_mgr_1',
+    reviewedByName: 'QL',
+    reviewedAt: localTs('2026-12-15', '12:40'),
+    reviewNote: '',
+    createdAt: localTs('2026-12-15', '12:35'),
+    updatedAt: localTs('2026-12-15', '12:40'),
+  });
+
+  // 4a. per_shift (160,000 VND / 4h shift = 40,000/h) + 60m OT at 1.5x => base 160,000 + OT 60,000
+  const perShiftRateCfg = {
+    id: 'u_ot_1',
+    userId: 'u_ot_1',
+    userName: 'NV Tăng Ca',
+    storeId: 'str_quan_1',
+    shiftRates: [{ slotIndex: 1, shiftCatalogId: 'cat_1', shiftName: 'Ca Sáng', unitType: 'per_shift' as const, amount: 160_000 }],
+    hourlyRateVnd: 0,
+    note: '',
+    updatedByUserId: 'mgr_1',
+    updatedByUid: 'uid_mgr_1',
+    updatedByName: 'QL',
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  };
+  const perShiftRes = calculateShiftEstimatedPay({
+    shift: baseShift,
+    attendance: attWith1hExtra,
+    rateConfig: perShiftRateCfg,
+    approvedOvertime: makeApprovedOt(1.5),
+  });
+  assert.equal(perShiftRes.accruedToNowPayVnd, 160_000);
+  assert.equal(perShiftRes.overtimePayVnd, 60_000);
+
+  // 4b. per_hour (30,000 VND/h, 4h official + 1h extra = 5h raw):
+  // Base pay MUST be clamped strictly to 4h (120,000), NEVER 5h (150,000), + 1h OT at 2x (60,000) or 3x (90,000)
+  const perHourRateCfg = {
+    ...perShiftRateCfg,
+    shiftRates: [{ slotIndex: 1, shiftCatalogId: 'cat_1', shiftName: 'Ca Sáng', unitType: 'per_hour' as const, amount: 30_000 }],
+    hourlyRateVnd: 30_000,
+  };
+  const perHour2x = calculateShiftEstimatedPay({
+    shift: baseShift,
+    attendance: attWith1hExtra,
+    rateConfig: perHourRateCfg,
+    approvedOvertime: makeApprovedOt(2),
+  });
+  assert.equal(perHour2x.accruedToNowPayVnd, 120_000, 'per_hour base pay must clamp to official 4h window to prevent double-counting OT');
+  assert.equal(perHour2x.overtimePayVnd, 60_000);
+
+  const perHour3x = calculateShiftEstimatedPay({
+    shift: baseShift,
+    attendance: attWith1hExtra,
+    rateConfig: perHourRateCfg,
+    approvedOvertime: makeApprovedOt(3),
+  });
+  assert.equal(perHour3x.accruedToNowPayVnd, 120_000);
+  assert.equal(perHour3x.overtimePayVnd, 90_000);
+
+  // 5. Strict dd/mm/yyyy & 24h utilities and HRM module rename
+  assert.equal(formatDateDMY('2026-04-09'), '09/04/2026');
+  assert.equal(formatMonthMY('2026-04'), '04/2026');
+  assert.equal(parseDateDMYToYMD('09/04/2026'), '2026-04-09');
+  assert.equal(parseDateDMYToYMD('31/02/2026'), null);
+  assert.equal(normalizeTime24hInput('8:5'), '08:05');
+  assert.equal(normalizeTime24hInput('23:59'), '23:59');
+  assert.equal(normalizeTime24hInput('25:00'), null);
+  assert.equal(formatTime24h(localTs('2026-04-09', '17:05')), '17:05');
+  assert.equal(formatDateTime24h(localTs('2026-04-09', '17:05')), '09/04/2026 17:05');
+
+  const hrmModule = APP_MODULES.find((m) => m.id === 'takeaway');
+  assert.equal(hrmModule?.label, 'HRM');
+
+  // 6. Zero native <input type="date|time|month"> across src/components
+  const compDir = path.resolve(process.cwd(), 'src/components');
+  const compFiles = fs.readdirSync(compDir).filter((f) => f.endsWith('.tsx'));
+  const nativeDateInputViolations: string[] = [];
+  for (const file of compFiles) {
+    const content = fs.readFileSync(path.join(compDir, file), 'utf8');
+    if (/type=["'](date|time|month)["']/.test(content)) {
+      nativeDateInputViolations.push(file);
+    }
+  }
+  assert.deepEqual(nativeDateInputViolations, [], 'All date/time/month inputs must use strict dd/mm/yyyy & 24h components');
+});
+
+

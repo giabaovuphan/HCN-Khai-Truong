@@ -12,6 +12,7 @@ import type {
   OpeningAttendance,
   OpeningEvent,
   SalaryAdvanceStatus,
+  ShiftCatalogItem,
   StaffDayOff,
   TakeawayKiosk,
   TakeawayShiftTemplate,
@@ -25,8 +26,10 @@ import {
   canUsersSwapInSameScope,
   getOpeningSessionTimes,
   hasGlobalTakeawayAccessRole,
+  isUnitLocationId,
   normalizeUserRole,
   resolveEffectiveUserStoreIds,
+  resolveStoreIdForLocation,
 } from '../lib/firestoreValidation';
 import { sortStoresList, sortTakeawayKiosksList } from '../lib/firestoreSyncMappers';
 import {
@@ -220,6 +223,81 @@ export function formatWorkedDuration(checkInAt: string | null, checkOutAt: strin
   return mins > 0 ? `${hours}g ${mins}p` : `${hours} giờ`;
 }
 
+export interface AttendanceExtraMinutesBreakdown {
+  earlyMinutes: number;
+  lateMinutes: number;
+  totalExtraMinutes: number;
+}
+
+/**
+ * Computes extra minutes worked outside the official shift window
+ * (checking in before expectedStartTime and/or checking out after expectedEndTime).
+ * Overnight-safe when expectedEndTime <= expectedStartTime.
+ */
+export function computeAttendanceExtraMinutes(params: {
+  workDate: string;
+  expectedStartTime: string;
+  expectedEndTime: string;
+  checkInAt: string | null | undefined;
+  checkOutAt: string | null | undefined;
+}): AttendanceExtraMinutesBreakdown {
+  const { workDate, expectedStartTime, expectedEndTime, checkInAt, checkOutAt } = params;
+  if (!workDate || !expectedStartTime || !expectedEndTime || !checkInAt || !checkOutAt) {
+    return { earlyMinutes: 0, lateMinutes: 0, totalExtraMinutes: 0 };
+  }
+  const inMs = new Date(checkInAt).getTime();
+  const outMs = new Date(checkOutAt).getTime();
+  if (!Number.isFinite(inMs) || !Number.isFinite(outMs) || outMs < inMs) {
+    return { earlyMinutes: 0, lateMinutes: 0, totalExtraMinutes: 0 };
+  }
+  const startMs = timeMinutesOnDateMs(workDate, expectedStartTime);
+  let endMs = timeMinutesOnDateMs(workDate, expectedEndTime);
+  if (parseTimeToMinutes(expectedEndTime) <= parseTimeToMinutes(expectedStartTime)) {
+    endMs += 24 * 60 * 60 * 1000;
+  }
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
+    return { earlyMinutes: 0, lateMinutes: 0, totalExtraMinutes: 0 };
+  }
+  const earlyMinutes = Math.max(0, Math.min(720, Math.floor((startMs - inMs) / 60_000)));
+  const lateMinutes = Math.max(0, Math.min(720, Math.floor((outMs - endMs) / 60_000)));
+  return {
+    earlyMinutes,
+    lateMinutes,
+    totalExtraMinutes: earlyMinutes + lateMinutes,
+  };
+}
+
+/**
+ * Computes worked minutes strictly inside the official shift window [expectedStart, expectedEnd].
+ * Prevents double-counting early/late overtime minutes for hourly-paid staff.
+ */
+export function computeOfficialClampedWorkedMinutes(params: {
+  workDate: string;
+  expectedStartTime: string;
+  expectedEndTime: string;
+  checkInAt: string | null | undefined;
+  checkOutAt: string | null | undefined;
+}): number {
+  const { workDate, expectedStartTime, expectedEndTime, checkInAt, checkOutAt } = params;
+  if (!workDate || !expectedStartTime || !expectedEndTime || !checkInAt || !checkOutAt) {
+    return 0;
+  }
+  const inMs = new Date(checkInAt).getTime();
+  const outMs = new Date(checkOutAt).getTime();
+  if (!Number.isFinite(inMs) || !Number.isFinite(outMs) || outMs <= inMs) {
+    return 0;
+  }
+  const startMs = timeMinutesOnDateMs(workDate, expectedStartTime);
+  let endMs = timeMinutesOnDateMs(workDate, expectedEndTime);
+  if (parseTimeToMinutes(expectedEndTime) <= parseTimeToMinutes(expectedStartTime)) {
+    endMs += 24 * 60 * 60 * 1000;
+  }
+  const clampedStart = Math.max(inMs, startMs);
+  const clampedEnd = Math.min(outMs, endMs);
+  if (clampedEnd <= clampedStart) return 0;
+  return Math.round((clampedEnd - clampedStart) / 60_000);
+}
+
 export function canUserManageKiosk(
   role: UserRole | 'manager' | string,
   assignedKioskIds: string[] | undefined,
@@ -229,11 +307,22 @@ export function canUserManageKiosk(
 ): boolean {
   const normalized = normalizeUserRole(role);
   if (hasGlobalTakeawayAccessRole(normalized)) return true;
+  const resolvedStoreId = resolveStoreIdForLocation(kioskId, kioskStoreId);
   if (normalized === 'chain_manager' || normalized === 'store_manager') {
-    if (kioskStoreId && Array.isArray(assignedStoreIds) && assignedStoreIds.includes(kioskStoreId)) {
+    if (resolvedStoreId && Array.isArray(assignedStoreIds) && assignedStoreIds.includes(resolvedStoreId)) {
       return true;
     }
     return Array.isArray(assignedKioskIds) && assignedKioskIds.includes(kioskId);
+  }
+  if (normalized === 'shop_manager') {
+    if (
+      isUnitLocationId(kioskId) &&
+      resolvedStoreId &&
+      Array.isArray(assignedStoreIds) &&
+      assignedStoreIds.includes(resolvedStoreId)
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -249,11 +338,19 @@ export function filterScopedKiosks(
   const allowedKiosks = new Set((assignedKioskIds || []).filter(Boolean));
   const allowedStores = new Set((assignedStoreIds || []).filter(Boolean));
   if (allowedKiosks.size === 0 && allowedStores.size === 0) return [];
-  return kiosks.filter(
-    (k) =>
-      (Boolean(k.storeId) && allowedStores.has(String(k.storeId))) ||
+  return kiosks.filter((k) => {
+    const resolvedStoreId = resolveStoreIdForLocation(k.id, k.storeId);
+    if (normalized === 'shop_manager') {
+      return (
+        (isUnitLocationId(k.id) && Boolean(resolvedStoreId) && allowedStores.has(resolvedStoreId)) ||
+        allowedKiosks.has(k.id)
+      );
+    }
+    return (
+      (Boolean(resolvedStoreId) && allowedStores.has(resolvedStoreId)) ||
       allowedKiosks.has(k.id)
-  );
+    );
+  });
 }
 
 export function filterStaffForKioskShift(params: {
@@ -638,6 +735,9 @@ export function formatActionError(
     if (extractedPath.startsWith('attendanceAdjustmentRequests')) {
       return 'Thiếu quyền gửi hoặc xử lý đề xuất bổ sung chấm công. Vui lòng kiểm tra trạng thái tài khoản, hồ sơ liên kết hoặc kỳ công tháng đã khóa chưa.';
     }
+    if (extractedPath.startsWith('overtimeRequests')) {
+      return 'Thiếu quyền gửi hoặc duyệt đề xuất tăng ca. Vui lòng kiểm tra ca đã ra ca đầy đủ và kỳ công tháng chưa khóa.';
+    }
     if (extractedPath.startsWith('openingAttendances')) {
       return 'Thiếu quyền chấm công lịch khai trương. Vui lòng kiểm tra phân công còn hiệu lực hoặc kỳ công tháng đã chốt chưa.';
     }
@@ -858,6 +958,7 @@ export function planWeeklyKioskShiftClone<TStaff extends WeeklyCloneStaffLike>(p
   dayOffs: StaffDayOff[];
   skipDayOffUsers: boolean;
   copyNotes: boolean;
+  shiftCatalogs?: ShiftCatalogItem[];
   canManageShiftForTarget?: (args: { kiosk: TakeawayKiosk; staff: TStaff }) => boolean;
 }): WeeklyKioskShiftClonePlan {
   const sourceDates = Array.from({ length: 7 }, (_, idx) => addDays(params.sourceStartYMD, idx));
@@ -952,6 +1053,7 @@ export function planWeeklyKioskShiftClone<TStaff extends WeeklyCloneStaffLike>(p
       continue;
     }
 
+    const activeCatalogShifts = (params.shiftCatalogs || []).filter((sc) => sc.isActive);
     const template =
       kiosk.shiftTemplates.find((t) => t.id === src.shiftTemplateId) ||
       kiosk.shiftTemplates.find(
@@ -959,6 +1061,13 @@ export function planWeeklyKioskShiftClone<TStaff extends WeeklyCloneStaffLike>(p
           t.name.trim().toLowerCase() === src.shiftName.trim().toLowerCase() &&
           t.startTime === src.startTime &&
           t.endTime === src.endTime
+      ) ||
+      activeCatalogShifts.find((sc) => sc.id === src.shiftTemplateId) ||
+      activeCatalogShifts.find(
+        (sc) =>
+          sc.name.trim().toLowerCase() === src.shiftName.trim().toLowerCase() &&
+          sc.startTime === src.startTime &&
+          sc.endTime === src.endTime
       );
     if (!template) {
       pushSkip(
@@ -1697,7 +1806,7 @@ export function isKioskShiftEligibleForSwap(params: {
       (sw.sourceShiftId === shift.id || sw.targetShiftId === shift.id)
   );
   if (existingSwap) {
-    return { eligible: false, reason: 'Ca này đang có phiếu đổi/nhường ca chờ xử lý.' };
+    return { eligible: false, reason: 'Ca này đang có phiếu đổi/thay ca chờ xử lý.' };
   }
   const nowMs = params.nowMs ?? Date.now();
   if (computeKioskShiftEndMs(shift) <= nowMs) {

@@ -70,6 +70,7 @@ import {
   mapChatConversationDoc,
   mapChatMessageDoc,
   mapDayOffDoc,
+  mapJobTitleDoc,
   mapJoinRequestDoc,
   mapKioskAttendanceDoc,
   mapKioskChecklistSubmissionDoc,
@@ -77,14 +78,17 @@ import {
   mapKioskFeedbackDoc,
   mapKioskShiftDoc,
   mapKioskShiftSwapDoc,
+  mapLeaveTypeDoc,
   mapNotificationDoc,
   mapOfficialPayslipDoc,
   mapOpeningAttendanceDoc,
   mapOpeningDoc,
+  mapOvertimeRequestDoc,
   mapPayrollEntryDoc,
   mapPayrollPeriodDoc,
   mapPayrollStandardDaysDoc,
   mapSalaryAdvanceDoc,
+  mapShiftCatalogDoc,
   mapStaffCodeConfigDoc,
   mapStaffPayrollRateDoc,
   mapStaffProfileDoc,
@@ -97,17 +101,21 @@ import {
   sortAttendanceAdjustmentsList,
   sortAuditLogsList,
   sortDayOffsList,
+  sortJobTitlesList,
   sortKioskAttendancesList,
   sortKioskFeedbacksList,
   sortKioskShiftSwapsList,
   sortKioskShiftsList,
+  sortLeaveTypesList,
   sortNotificationsList,
   sortOfficialPayslipsList,
   sortOpeningAttendancesList,
   sortOpeningsList,
+  sortOvertimeRequestsList,
   sortPayrollEntriesList,
   sortPayrollPeriodsList,
   sortSalaryAdvancesList,
+  sortShiftCatalogsList,
   sortStoresList,
   sortTakeawayKiosksList,
   type RawPrivateInfo,
@@ -130,13 +138,16 @@ import {
   buildDirectConversationId,
   buildDirectPairKey,
   buildPayrollPeriodKey,
+  buildUnifiedWorkLocations,
   buildUserChatStateDocId,
   canAccessConfigTabRole,
   canAccessUsersTabRole,
   canActorClosePayrollPeriod,
   canActorCreateGroupChat,
   canActorEditStaffPayroll,
+  canActorEditWorkspacesForRole,
   canActorInterveneAttendance,
+  canActorManageRoleRank,
   canActorManageUnitScope,
   canActorReviewSalaryAdvanceStep,
   canActorSendChatBroadcast,
@@ -145,8 +156,11 @@ import {
   canApproveGoogleLinkRole,
   canApproveSalaryAdvanceRole,
   canCreateStaffRole,
+  canEditCatalogViewPermissionRole,
   canEditGoOpeningRole,
+  canEditSchedulePermissionRole,
   canManageAttendanceRecordsRole,
+  canManageCatalogRole,
   canManagePayrollConfigRole,
   canManagerManageStaff,
   canManagerReviewScopedRequest,
@@ -167,6 +181,7 @@ import {
   DEFAULT_OPENING_RADIUS_METERS,
   DEFAULT_STAFF_CODE_CONFIG,
   evaluateChecklistCompletion,
+  getCreatableRolesForActor,
   getOpeningSessionTimes,
   getRoleHierarchyRank,
   hasGlobalTakeawayAccessRole,
@@ -174,6 +189,7 @@ import {
   isChainOperatorRole,
   isDateInLockedPayrollPeriod,
   isDuplicateStaffCode,
+  isFullAdminRole,
   isManagerOrAboveRole,
   isPayrollPeriodLockedForMonthAndStore,
   isSelfAttendanceRole,
@@ -189,23 +205,28 @@ import {
   normalizeStoreNameKey,
   normalizeUnitType,
   normalizeUserRole,
+  overtimeScopeLabel,
   PHONE_MAX_LEN,
   payslipAckStatusLabel,
   resolveAllowedWorkspaces,
   resolveCanGoOpening,
   resolveCanScheduleOpenings,
+  resolveCanViewCatalogs,
   resolveDayOffTeamUids,
   resolveDefaultWorkspace,
   resolveEffectiveAssignedKioskIds,
   resolveEffectiveChecklistItems,
   resolveEffectiveUserStoreIds,
   resolveSimulatedSessionCapabilities,
+  resolveStoreIdForLocation,
   resolveUserAccessSyncPlan,
   sanitizeAdminRoleSimulationConfig,
   sanitizeAllowedWorkspaces,
   sanitizeChecklistItems,
+  sanitizeHourlyRateVnd,
   sanitizeId,
   sanitizeKioskIds,
+  sanitizeOvertimeMultiplier,
   sanitizePayrollShiftRates,
   sanitizeSafeHttpUrl,
   sanitizeShiftTemplates,
@@ -224,6 +245,7 @@ import {
   VALID_FEEDBACK_PRIORITIES,
   VALID_FEEDBACK_STATUSES,
   VALID_OPENING_STATUSES,
+  VALID_OVERTIME_SCOPES,
   VALID_PAYROLL_ENTRY_KINDS,
   VALID_PAYROLL_RECURRENCES,
   VALID_ROLES,
@@ -266,6 +288,8 @@ import type {
   CreateChatBroadcastInput,
   CreateGroupConversationInput,
   JoinRequestItem,
+  JobTitleItem,
+  JobTitlePayloadInput,
   KioskAttendance,
   KioskAttendanceManualCreateInput,
   KioskAttendanceManualDeleteInput,
@@ -286,11 +310,17 @@ import type {
   KioskShiftSwapMode,
   KioskShiftSwapPayloadInput,
   KioskShiftSwapRequest,
+  LeaveTypeItem,
+  LeaveTypePayloadInput,
   LegacyUserRole,
   OfficialPayslip,
   OpeningAttendance,
   OpeningEvent,
   OpeningPayloadInput,
+  OvertimeMultiplier,
+  OvertimeRequest,
+  OvertimeRequestPayloadInput,
+  OvertimeScopeKind,
   PayrollAdjustmentEntry,
   PayrollAdjustmentEntryInput,
   PayrollEntryKind,
@@ -306,6 +336,8 @@ import type {
   SendChatMessageInput,
   SendUpcoming24hRemindersResult,
   SessionCapabilities,
+  ShiftCatalogItem,
+  ShiftCatalogPayloadInput,
   StaffCodeConfig,
   StaffDayOff,
   StaffDayOffPayloadInput,
@@ -341,6 +373,7 @@ import {
   formatDateRunsSummary,
   formatDisplayDate,
   formatOpeningNotesNotificationSnippet,
+  formatTime24h,
   formatUpcomingShiftsBrief,
   getOpeningEffectiveDates,
   hasEffectiveAssignmentResponseChange,
@@ -355,6 +388,7 @@ import {
 } from '../utils/scheduleUtils';
 import {
   buildLocalDateTimestamp,
+  computeAttendanceExtraMinutes,
   evaluateCheckInTiming,
   evaluateCheckOutTiming,
   evaluateGpsRadius,
@@ -470,6 +504,8 @@ const DEFAULT_CAPABILITIES: SessionCapabilities = {
   allowedWorkspaces: ['opening'],
   defaultWorkspace: 'opening',
   canAccessConfigTab: false,
+  canViewCatalogs: false,
+  canManageCatalogs: false,
   canManageSchedule: false,
   canScheduleOpenings: false,
   canManageTakeawayChain: false,
@@ -656,6 +692,9 @@ export function useRealtimeSync() {
   const [stores, setStores] = useState<TakeawayStore[]>([]);
   const [storesLoaded, setStoresLoaded] = useState<boolean>(false);
   const [takeawayKiosks, setTakeawayKiosks] = useState<TakeawayKiosk[]>([]);
+  const [shiftCatalogs, setShiftCatalogs] = useState<ShiftCatalogItem[]>([]);
+  const [jobTitles, setJobTitles] = useState<JobTitleItem[]>([]);
+  const [leaveTypes, setLeaveTypes] = useState<LeaveTypeItem[]>([]);
   const [kioskShifts, setKioskShifts] = useState<KioskShift[]>([]);
   const [kioskAttendances, setKioskAttendances] = useState<KioskAttendance[]>([]);
   const [openingAttendances, setOpeningAttendances] = useState<OpeningAttendance[]>([]);
@@ -666,6 +705,7 @@ export function useRealtimeSync() {
   const [attendanceAdjustmentRequests, setAttendanceAdjustmentRequests] = useState<
     AttendanceAdjustmentRequest[]
   >([]);
+  const [overtimeRequests, setOvertimeRequests] = useState<OvertimeRequest[]>([]);
   const [salaryAdvanceRequests, setSalaryAdvanceRequests] = useState<SalaryAdvanceRequest[]>([]);
   const [payrollStandardDays, setPayrollStandardDays] = useState<PayrollStandardDaysConfig[]>([]);
   const [staffPayrollRates, setStaffPayrollRates] = useState<StaffPayrollRateConfig[]>([]);
@@ -710,13 +750,17 @@ export function useRealtimeSync() {
   const activeChatConversationIdRef = useRef<string | null>(null);
   activeChatConversationIdRef.current = activeChatConversationId;
 
+  const unifiedWorkLocations = useMemo(
+    () => buildUnifiedWorkLocations(stores, takeawayKiosks),
+    [stores, takeawayKiosks]
+  );
   const storeNameMap = useMemo(
     () => new Map(stores.map((s) => [s.id, s.code ? `${s.code} · ${s.name}` : s.name])),
     [stores]
   );
   const kioskNameMap = useMemo(
-    () => new Map(takeawayKiosks.map((k) => [k.id, k.code ? `${k.code} · ${k.name}` : k.name])),
-    [takeawayKiosks]
+    () => new Map(unifiedWorkLocations.map((k) => [k.id, k.code ? `${k.code} · ${k.name}` : k.name])),
+    [unifiedWorkLocations]
   );
 
   const [isBooting, setIsBooting] = useState<boolean>(true);
@@ -833,6 +877,8 @@ export function useRealtimeSync() {
           phone: '',
           storeId: p.storeId || '',
           department: p.department,
+          ...(p.jobTitleId ? { jobTitleId: p.jobTitleId } : {}),
+          ...(p.jobTitleName ? { jobTitleName: p.jobTitleName } : {}),
           ...(p.bio ? { bio: p.bio } : {}),
           ...(p.avatarDataUrl ? { avatarDataUrl: p.avatarDataUrl } : {}),
           isActive: p.isActive,
@@ -873,6 +919,8 @@ export function useRealtimeSync() {
           phone: '',
           storeId: p.storeId || '',
           department: p.department,
+          ...(p.jobTitleId ? { jobTitleId: p.jobTitleId } : {}),
+          ...(p.jobTitleName ? { jobTitleName: p.jobTitleName } : {}),
           ...(p.bio ? { bio: p.bio } : {}),
           ...(p.avatarDataUrl ? { avatarDataUrl: p.avatarDataUrl } : {}),
           isActive: p.isActive,
@@ -890,7 +938,7 @@ export function useRealtimeSync() {
     if (!canOpenTab || !adminDirectoryActive) {
       return [];
     }
-    const canViewPrivate = Boolean(sessionCapabilities.canApproveGoogleLink);
+    const canViewPrivate = isFullAdminRole(sessionCapabilities.role);
     return staffProfilesRaw
       .map((p) => {
         const priv = canViewPrivate ? staffPrivateMap[p.id] : undefined;
@@ -904,6 +952,7 @@ export function useRealtimeSync() {
           role: p.role,
           canScheduleOpenings: p.canScheduleOpenings,
           canGoOpening: p.canGoOpening !== false,
+          canViewCatalogs: p.canViewCatalogs,
           allowedWorkspaces,
           defaultWorkspace,
           assignedStoreIds: p.assignedStoreIds,
@@ -914,6 +963,8 @@ export function useRealtimeSync() {
           ...(canViewPrivate && priv?.birthDate ? { birthDate: priv.birthDate } : {}),
           storeId: p.storeId || '',
           department: p.department,
+          ...(p.jobTitleId ? { jobTitleId: p.jobTitleId } : {}),
+          ...(p.jobTitleName ? { jobTitleName: p.jobTitleName } : {}),
           ...(p.bio ? { bio: p.bio } : {}),
           ...(p.avatarDataUrl ? { avatarDataUrl: p.avatarDataUrl } : {}),
           isActive: p.isActive,
@@ -927,7 +978,6 @@ export function useRealtimeSync() {
   }, [
     sessionCapabilities.canCreateStaff,
     sessionCapabilities.role,
-    sessionCapabilities.canApproveGoogleLink,
     adminDirectoryActive,
     staffProfilesRaw,
     staffPrivateMap,
@@ -956,6 +1006,7 @@ export function useRealtimeSync() {
           role: matchedRaw.role,
           canScheduleOpenings: matchedRaw.canScheduleOpenings,
           canGoOpening: matchedRaw.canGoOpening !== false,
+          canViewCatalogs: matchedRaw.canViewCatalogs,
           allowedWorkspaces: activeAllowed,
           defaultWorkspace: activeDefault,
           assignedStoreIds: matchedRaw.assignedStoreIds,
@@ -966,6 +1017,8 @@ export function useRealtimeSync() {
           ...(resolvedSelfPrivate?.birthDate ? { birthDate: resolvedSelfPrivate.birthDate } : {}),
           storeId: matchedRaw.storeId || '',
           department: matchedRaw.department,
+          ...(matchedRaw.jobTitleId ? { jobTitleId: matchedRaw.jobTitleId } : {}),
+          ...(matchedRaw.jobTitleName ? { jobTitleName: matchedRaw.jobTitleName } : {}),
           ...(matchedRaw.bio ? { bio: matchedRaw.bio } : {}),
           ...(matchedRaw.avatarDataUrl ? { avatarDataUrl: matchedRaw.avatarDataUrl } : {}),
           isActive: matchedRaw.isActive,
@@ -1295,6 +1348,8 @@ export function useRealtimeSync() {
           allowedWorkspaces,
           defaultWorkspace,
           canAccessConfigTab: true,
+          canViewCatalogs: true,
+          canManageCatalogs: true,
           canManageSchedule: true,
           canScheduleOpenings: true,
           canManageTakeawayChain: true,
@@ -1326,12 +1381,18 @@ export function useRealtimeSync() {
         const canCreateStaff = isActive && canCreateStaffRole(role);
         const canApproveGoogleLink = isActive && canApproveGoogleLinkRole(role);
         const canEditGoOpening = isActive && canEditGoOpeningRole(role);
+        const canManageCatalogs = isActive && canManageCatalogRole(role);
+        const canViewCatalogs =
+          canManageCatalogs ||
+          (isActive && resolveCanViewCatalogs(role, memberData.canViewCatalogs));
         return {
           isActive,
           role,
           allowedWorkspaces,
           defaultWorkspace,
           canAccessConfigTab: isActive && canAccessConfigTabRole(role),
+          canViewCatalogs,
+          canManageCatalogs,
           canManageSchedule: canManageChain,
           canScheduleOpenings: Boolean(
             isActive && resolveCanScheduleOpenings(role, memberData.canScheduleOpenings)
@@ -1341,7 +1402,7 @@ export function useRealtimeSync() {
             canManageGlobalTakeaway ||
             Boolean(
               isActive &&
-                (role === 'chain_manager' || role === 'store_manager') &&
+                (role === 'chain_manager' || role === 'store_manager' || role === 'shop_manager') &&
                 (assignedKioskIds.length > 0 || assignedStoreIds.length > 0)
             ),
           assignedStoreIds,
@@ -1368,6 +1429,8 @@ export function useRealtimeSync() {
           allowedWorkspaces: ['opening'],
           defaultWorkspace: 'opening',
           canAccessConfigTab: true,
+          canViewCatalogs: true,
+          canManageCatalogs: true,
           canManageSchedule: true,
           canScheduleOpenings: true,
           canManageTakeawayChain: true,
@@ -1419,6 +1482,7 @@ export function useRealtimeSync() {
               ? sanitizeKioskIds(serverCaps.assignedKioskIds)
               : [];
           const isGlobalTakeawayFallback = isActive && hasGlobalTakeawayAccessRole(role);
+          const canManageCatalogsFallback = isActive && canManageCatalogRole(role);
           return {
             isActive,
             role,
@@ -1426,6 +1490,12 @@ export function useRealtimeSync() {
             defaultWorkspace,
             canAccessConfigTab: Boolean(
               serverCaps.canAccessConfigTab ?? (isActive && canAccessConfigTabRole(role))
+            ),
+            canViewCatalogs: Boolean(
+              serverCaps.canViewCatalogs ?? canManageCatalogsFallback
+            ),
+            canManageCatalogs: Boolean(
+              serverCaps.canManageCatalogs ?? canManageCatalogsFallback
             ),
             canManageSchedule: Boolean(serverCaps.canManageSchedule),
             canScheduleOpenings: Boolean(serverCaps.canScheduleOpenings),
@@ -1436,7 +1506,7 @@ export function useRealtimeSync() {
               serverCaps.canManageAssignedKiosks ??
                 (isGlobalTakeawayFallback ||
                   (isActive &&
-                    (role === 'chain_manager' || role === 'store_manager') &&
+                    (role === 'chain_manager' || role === 'store_manager' || role === 'shop_manager') &&
                     (assignedKioskIds.length > 0 || assignedStoreIds.length > 0)))
             ),
             assignedStoreIds,
@@ -1506,6 +1576,7 @@ export function useRealtimeSync() {
           staffId: targetStaffId,
           role: inviteRole,
           canScheduleOpenings: inviteCanSchedule,
+          canViewCatalogs: resolveCanViewCatalogs(inviteRole, inviteData.canViewCatalogs),
           assignedStoreIds: inviteAssignedStoreIds,
           assignedKioskIds: inviteAssignedKioskIds,
           allowedWorkspaces: inviteAllowedWorkspaces,
@@ -1653,10 +1724,14 @@ export function useRealtimeSync() {
         setStores([]);
         setStoresLoaded(false);
         setTakeawayKiosks([]);
+        setShiftCatalogs([]);
+        setJobTitles([]);
+        setLeaveTypes([]);
         setKioskShifts([]);
         setKioskAttendances([]);
         setKioskFeedbacks([]);
         setAttendanceAdjustmentRequests([]);
+        setOvertimeRequests([]);
         setSalaryAdvanceRequests([]);
         setPayrollStandardDays([]);
         setStaffPayrollRates([]);
@@ -1710,6 +1785,8 @@ export function useRealtimeSync() {
             allowedWorkspaces: bootAllowed,
             defaultWorkspace: bootDefault,
             canAccessConfigTab: true,
+            canViewCatalogs: true,
+            canManageCatalogs: true,
             canManageSchedule: true,
             canScheduleOpenings: true,
             canManageTakeawayChain: true,
@@ -1886,6 +1963,7 @@ export function useRealtimeSync() {
     lastConvMsgSigRef.current = new Map();
 
     const teamProfilesMap = new Map<string, RawStaffProfile>();
+    const storeProfilesMap = new Map<string, RawStaffProfile>();
     const extraProfilesMap = new Map<string, RawStaffProfile>();
     const attemptedProfileIds = new Set<string>();
 
@@ -1898,6 +1976,9 @@ export function useRealtimeSync() {
 
     const emitProfiles = () => {
       const merged = new Map<string, RawStaffProfile>(extraProfilesMap);
+      for (const [id, profile] of storeProfilesMap.entries()) {
+        merged.set(id, profile);
+      }
       for (const [id, profile] of teamProfilesMap.entries()) {
         merged.set(id, profile);
       }
@@ -2001,6 +2082,7 @@ export function useRealtimeSync() {
           !realSessionCapabilities.canManageSchedule &&
           myStaffId &&
           !teamProfilesMap.has(myStaffId) &&
+          !storeProfilesMap.has(myStaffId) &&
           !extraProfilesMap.has(myStaffId) &&
           !attemptedProfileIds.has(myStaffId)
         ) {
@@ -2025,6 +2107,30 @@ export function useRealtimeSync() {
         }
       }
     );
+
+    const scopedMgrStoreIds = sanitizeStoreIds(realSessionCapabilities.assignedStoreIds ?? []);
+    const unsubStoreProfiles =
+      !realSessionCapabilities.canManageSchedule &&
+      (realSessionCapabilities.role === 'store_manager' ||
+        realSessionCapabilities.role === 'shop_manager') &&
+      scopedMgrStoreIds.length > 0
+        ? onSnapshot(
+            query(
+              collection(db, 'staffProfiles'),
+              where('assignedStoreIds', 'array-contains-any', scopedMgrStoreIds.slice(0, 10))
+            ),
+            (snap) => {
+              storeProfilesMap.clear();
+              for (const d of snap.docs) {
+                storeProfilesMap.set(d.id, mapStaffProfileDoc(d));
+              }
+              emitProfiles();
+            },
+            () => {
+              // Secondary store-scoped profile backfill; primary teamUids listener stays authoritative
+            }
+          )
+        : () => {};
 
     const openingsQuery = realSessionCapabilities.canManageSchedule
       ? collection(db, 'openings')
@@ -2280,19 +2386,24 @@ export function useRealtimeSync() {
       }
     );
 
-    // Core Takeaway Stores, Kiosks, Shifts & Attendances listeners scoped by role & module permission
+    // Core Takeaway Stores, Kiosks, Catalogs, Shifts & Attendances listeners scoped by role & module permission
     const isChainTakeaway = realSessionCapabilities.canManageTakeawayChain;
     const isScopedAttendanceMgr =
       !isChainTakeaway && canManageAttendanceRecordsRole(realSessionCapabilities.role);
     const shouldSyncTakeaway = Boolean(
       realSessionCapabilities.canManageUsers ||
+        realSessionCapabilities.canManageCatalogs ||
+        realSessionCapabilities.canViewCatalogs ||
         canManageAttendanceRecordsRole(realSessionCapabilities.role) ||
         resolveAllowedWorkspaces(realSessionCapabilities.allowedWorkspaces).includes('takeaway')
     );
 
-    const storesQuery = isChainTakeaway
-      ? collection(db, 'stores')
-      : query(collection(db, 'stores'), where('teamUids', 'array-contains', uid));
+    const storesQuery =
+      isChainTakeaway ||
+      realSessionCapabilities.canManageCatalogs ||
+      realSessionCapabilities.canViewCatalogs
+        ? collection(db, 'stores')
+        : query(collection(db, 'stores'), where('teamUids', 'array-contains', uid));
 
     const unsubStores = onSnapshot(
       storesQuery,
@@ -2303,6 +2414,30 @@ export function useRealtimeSync() {
       () => {
         setStoresLoaded(true);
       }
+    );
+
+    const unsubShiftCatalogs = onSnapshot(
+      collection(db, 'shiftCatalogs'),
+      (snap) => {
+        setShiftCatalogs(sortShiftCatalogsList(snap.docs.map(mapShiftCatalogDoc)));
+      },
+      () => {}
+    );
+
+    const unsubJobTitles = onSnapshot(
+      collection(db, 'jobTitles'),
+      (snap) => {
+        setJobTitles(sortJobTitlesList(snap.docs.map(mapJobTitleDoc)));
+      },
+      () => {}
+    );
+
+    const unsubLeaveTypes = onSnapshot(
+      collection(db, 'leaveTypes'),
+      (snap) => {
+        setLeaveTypes(sortLeaveTypesList(snap.docs.map(mapLeaveTypeDoc)));
+      },
+      () => {}
     );
 
     let unsubKiosks = () => {};
@@ -2417,6 +2552,56 @@ export function useRealtimeSync() {
         )
       : () => {};
 
+    const mgrOtMap = new Map<string, OvertimeRequest>();
+    const ownOtMap = new Map<string, OvertimeRequest>();
+    const emitOvertimeRequests = () => {
+      const merged = new Map<string, OvertimeRequest>(ownOtMap);
+      for (const [id, req] of mgrOtMap.entries()) merged.set(id, req);
+      setOvertimeRequests(sortOvertimeRequestsList(Array.from(merged.values())));
+    };
+
+    const primaryOtQuery = isGlobalTakeawayViewer
+      ? isFullHistoryLoaded
+        ? collection(db, 'overtimeRequests')
+        : query(collection(db, 'overtimeRequests'), limit(200))
+      : isScopedAttendanceMgr
+      ? query(
+          collection(db, 'overtimeRequests'),
+          where('managerUids', 'array-contains', uid),
+          ...(isFullHistoryLoaded ? [] : [limit(150)])
+        )
+      : query(
+          collection(db, 'overtimeRequests'),
+          where('userId', '==', myStaffId),
+          ...(isFullHistoryLoaded ? [] : [limit(100)])
+        );
+
+    const unsubOvertimePrimary = onSnapshot(
+      primaryOtQuery,
+      (snap) => {
+        mgrOtMap.clear();
+        for (const d of snap.docs) mgrOtMap.set(d.id, mapOvertimeRequestDoc(d));
+        emitOvertimeRequests();
+      },
+      () => {}
+    );
+
+    const unsubOvertimeOwn = isScopedAttendanceMgr
+      ? onSnapshot(
+          query(
+            collection(db, 'overtimeRequests'),
+            where('userId', '==', myStaffId),
+            ...(isFullHistoryLoaded ? [] : [limit(100)])
+          ),
+          (snap) => {
+            ownOtMap.clear();
+            for (const d of snap.docs) ownOtMap.set(d.id, mapOvertimeRequestDoc(d));
+            emitOvertimeRequests();
+          },
+          () => {}
+        )
+      : () => {};
+
     // One-time read for rarely changing appConfig/staffCode instead of permanent listener
     void getDoc(doc(db, 'appConfig', 'staffCode'))
       .then((snap) => {
@@ -2449,11 +2634,14 @@ export function useRealtimeSync() {
       setKioskAttendances([]);
       setKioskChecklistTemplates([]);
     } else {
-      const kiosksQuery = isChainTakeaway
-        ? collection(db, 'takeawayKiosks')
-        : isScopedAttendanceMgr
-        ? query(collection(db, 'takeawayKiosks'), where('managerUids', 'array-contains', uid))
-        : query(collection(db, 'takeawayKiosks'), where('viewerUids', 'array-contains', uid));
+      const kiosksQuery =
+        isChainTakeaway ||
+        realSessionCapabilities.canManageCatalogs ||
+        realSessionCapabilities.canViewCatalogs
+          ? collection(db, 'takeawayKiosks')
+          : isScopedAttendanceMgr
+          ? query(collection(db, 'takeawayKiosks'), where('managerUids', 'array-contains', uid))
+          : query(collection(db, 'takeawayKiosks'), where('viewerUids', 'array-contains', uid));
 
       unsubKiosks = onSnapshot(
         kiosksQuery,
@@ -2622,6 +2810,8 @@ export function useRealtimeSync() {
               allowedWorkspaces: nextAllowedWorkspaces,
               defaultWorkspace: nextDefaultWorkspace,
               canAccessConfigTab: true,
+              canViewCatalogs: true,
+              canManageCatalogs: true,
               staffId: nextStaffId || prev.staffId,
             }));
             if (nextStaffId && nextStaffId !== myStaffId) {
@@ -2644,6 +2834,10 @@ export function useRealtimeSync() {
             ? sanitizeKioskIds(data.assignedKioskIds)
             : [];
         const nextCanAccessConfigTab = nextIsActive && canAccessConfigTabRole(nextRole);
+        const nextCanManageCatalogs = nextIsActive && canManageCatalogRole(nextRole);
+        const nextCanViewCatalogs =
+          nextCanManageCatalogs ||
+          (nextIsActive && resolveCanViewCatalogs(nextRole, data.canViewCatalogs));
         const nextCanManageSchedule = nextIsActive && isChainOperatorRole(nextRole);
         const nextCanScheduleOpenings =
           nextIsActive && resolveCanScheduleOpenings(nextRole, data.canScheduleOpenings);
@@ -2652,7 +2846,7 @@ export function useRealtimeSync() {
           nextCanManageTakeawayChain ||
           Boolean(
             nextIsActive &&
-              (nextRole === 'chain_manager' || nextRole === 'store_manager') &&
+              (nextRole === 'chain_manager' || nextRole === 'store_manager' || nextRole === 'shop_manager') &&
               (nextAssignedKiosks.length > 0 || nextAssignedStores.length > 0)
           );
         const nextCanManageUsers = nextIsActive && nextRole === 'admin';
@@ -2679,6 +2873,8 @@ export function useRealtimeSync() {
           workspacesSig !== prevWorkspacesSig ||
           nextDefaultWorkspace !== prevDefaultWorkspace ||
           nextCanAccessConfigTab !== realSessionCapabilities.canAccessConfigTab ||
+          nextCanViewCatalogs !== Boolean(realSessionCapabilities.canViewCatalogs) ||
+          nextCanManageCatalogs !== Boolean(realSessionCapabilities.canManageCatalogs) ||
           nextCanManageSchedule !== realSessionCapabilities.canManageSchedule ||
           nextCanScheduleOpenings !== realSessionCapabilities.canScheduleOpenings ||
           nextCanManageTakeawayChain !== realSessionCapabilities.canManageTakeawayChain ||
@@ -2698,6 +2894,8 @@ export function useRealtimeSync() {
             allowedWorkspaces: nextAllowedWorkspaces,
             defaultWorkspace: nextDefaultWorkspace,
             canAccessConfigTab: nextCanAccessConfigTab,
+            canViewCatalogs: nextCanViewCatalogs,
+            canManageCatalogs: nextCanManageCatalogs,
             canManageSchedule: nextCanManageSchedule,
             canScheduleOpenings: nextCanScheduleOpenings,
             canManageTakeawayChain: nextCanManageTakeawayChain,
@@ -2850,12 +3048,16 @@ export function useRealtimeSync() {
     return () => {
       isDisposed = true;
       unsubProfiles();
+      unsubStoreProfiles();
       unsubOpenings();
       unsubAssignments();
       unsubOwnAssignments();
       unsubNotifs();
       unsubDayOffs();
       unsubStores();
+      unsubShiftCatalogs();
+      unsubJobTitles();
+      unsubLeaveTypes();
       unsubKiosks();
       unsubKioskShiftsPrimary();
       unsubKioskShiftsOwn();
@@ -2865,6 +3067,8 @@ export function useRealtimeSync() {
       unsubOpeningAttendancesOwn();
       unsubAdjustmentsPrimary();
       unsubAdjustmentsOwn();
+      unsubOvertimePrimary();
+      unsubOvertimeOwn();
       unsubConversations();
       unsubUserChatStates();
       unsubMember();
@@ -2878,6 +3082,8 @@ export function useRealtimeSync() {
     realSessionCapabilities.allowedWorkspaces,
     realSessionCapabilities.defaultWorkspace,
     realSessionCapabilities.canAccessConfigTab,
+    realSessionCapabilities.canViewCatalogs,
+    realSessionCapabilities.canManageCatalogs,
     realSessionCapabilities.canManageSchedule,
     realSessionCapabilities.canScheduleOpenings,
     realSessionCapabilities.canManageTakeawayChain,
@@ -3274,10 +3480,17 @@ export function useRealtimeSync() {
       })
       .catch(() => {});
 
+    const payrollScopeStores = resolveEffectiveUserStoreIds({
+      assignedStoreIds: realSessionCapabilities.assignedStoreIds,
+      storeId: currentUser?.storeId,
+    });
+
     const mgrRatesMap = new Map<string, StaffPayrollRateConfig>();
+    const storeRatesMap = new Map<string, StaffPayrollRateConfig>();
     const ownRatesMap = new Map<string, StaffPayrollRateConfig>();
     const emitPayrollRates = () => {
       const merged = new Map<string, StaffPayrollRateConfig>(ownRatesMap);
+      for (const [id, item] of storeRatesMap.entries()) merged.set(id, item);
       for (const [id, item] of mgrRatesMap.entries()) merged.set(id, item);
       setStaffPayrollRates(Array.from(merged.values()));
     };
@@ -3298,6 +3511,25 @@ export function useRealtimeSync() {
       () => {}
     );
 
+    const unsubRatesStore =
+      isScopedUnitMgr &&
+      (realSessionCapabilities.role === 'store_manager' ||
+        realSessionCapabilities.role === 'shop_manager') &&
+      payrollScopeStores.length > 0
+        ? onSnapshot(
+            query(
+              collection(db, 'staffPayrollRates'),
+              where('storeId', 'in', payrollScopeStores.slice(0, 10))
+            ),
+            (snap) => {
+              storeRatesMap.clear();
+              for (const d of snap.docs) storeRatesMap.set(d.id, mapStaffPayrollRateDoc(d));
+              emitPayrollRates();
+            },
+            () => {}
+          )
+        : () => {};
+
     const unsubRatesOwn = isScopedUnitMgr
       ? onSnapshot(
           query(collection(db, 'staffPayrollRates'), where('userId', '==', myStaffId)),
@@ -3311,9 +3543,11 @@ export function useRealtimeSync() {
       : () => {};
 
     const mgrEntriesMap = new Map<string, PayrollAdjustmentEntry>();
+    const storeEntriesMap = new Map<string, PayrollAdjustmentEntry>();
     const ownEntriesMap = new Map<string, PayrollAdjustmentEntry>();
     const emitPayrollEntries = () => {
       const merged = new Map<string, PayrollAdjustmentEntry>(ownEntriesMap);
+      for (const [id, item] of storeEntriesMap.entries()) merged.set(id, item);
       for (const [id, item] of mgrEntriesMap.entries()) merged.set(id, item);
       setPayrollEntries(sortPayrollEntriesList(Array.from(merged.values())));
     };
@@ -3344,6 +3578,26 @@ export function useRealtimeSync() {
       () => {}
     );
 
+    const unsubEntriesStore =
+      isScopedUnitMgr &&
+      (realSessionCapabilities.role === 'store_manager' ||
+        realSessionCapabilities.role === 'shop_manager') &&
+      payrollScopeStores.length > 0
+        ? onSnapshot(
+            query(
+              collection(db, 'payrollEntries'),
+              where('storeId', 'in', payrollScopeStores.slice(0, 10)),
+              ...(isFullHistoryLoaded ? [] : [limit(300)])
+            ),
+            (snap) => {
+              storeEntriesMap.clear();
+              for (const d of snap.docs) storeEntriesMap.set(d.id, mapPayrollEntryDoc(d));
+              emitPayrollEntries();
+            },
+            () => {}
+          )
+        : () => {};
+
     const unsubEntriesOwn = isScopedUnitMgr
       ? onSnapshot(
           query(
@@ -3360,10 +3614,6 @@ export function useRealtimeSync() {
         )
       : () => {};
 
-    const payrollScopeStores = resolveEffectiveUserStoreIds({
-      assignedStoreIds: realSessionCapabilities.assignedStoreIds,
-      storeId: currentUser?.storeId,
-    });
     const periodsQuery = isAnyManager
       ? collection(db, 'payrollPeriods')
       : query(
@@ -3386,8 +3636,10 @@ export function useRealtimeSync() {
     return () => {
       cancelled = true;
       unsubRatesPrimary();
+      unsubRatesStore();
       unsubRatesOwn();
       unsubEntriesPrimary();
+      unsubEntriesStore();
       unsubEntriesOwn();
       unsubPeriods();
     };
@@ -3902,9 +4154,7 @@ export function useRealtimeSync() {
 
     const normalizedRole = normalizeUserRole(realSessionCapabilities.role);
     const canViewAllFirestoreAudit = Boolean(
-      realSessionCapabilities.canApproveGoogleLink ||
-        normalizedRole === 'owner' ||
-        normalizedRole === 'admin'
+      normalizedRole === 'owner' || normalizedRole === 'admin'
     );
 
     let activeAuditUnsub = () => {};
@@ -4024,7 +4274,7 @@ export function useRealtimeSync() {
     };
   }, [firebaseUser, authGateState, myStaffId]);
 
-  // Lazy-load staffPrivate & joinRequests (Admin only)
+  // Lazy-load staffPrivate (Admin only) & joinRequests (Admin, Owner, Chain Manager)
   useEffect(() => {
     if (
       !firebaseUser ||
@@ -4039,8 +4289,9 @@ export function useRealtimeSync() {
 
     let unsubPrivate = () => {};
     let unsubJoinRequests = () => {};
+    const isFullAdminSession = isFullAdminRole(realSessionCapabilities.role);
 
-    if (realSessionCapabilities.canApproveGoogleLink) {
+    if (isFullAdminSession) {
       unsubPrivate = onSnapshot(
         collection(db, 'staffPrivate'),
         (snap) => {
@@ -4065,7 +4316,11 @@ export function useRealtimeSync() {
           }
         }
       );
+    } else {
+      setStaffPrivateMap({});
+    }
 
+    if (realSessionCapabilities.canApproveGoogleLink) {
       unsubJoinRequests = onSnapshot(
         collection(db, 'joinRequests'),
         (snap) => {
@@ -4081,7 +4336,6 @@ export function useRealtimeSync() {
         }
       );
     } else {
-      setStaffPrivateMap({});
       setJoinRequests([]);
     }
 
@@ -4094,6 +4348,7 @@ export function useRealtimeSync() {
   }, [
     firebaseUser,
     authGateState,
+    realSessionCapabilities.role,
     realSessionCapabilities.canApproveGoogleLink,
     realSessionCapabilities.canCreateStaff,
     adminDirectoryActive,
@@ -4267,6 +4522,7 @@ export function useRealtimeSync() {
     setKioskFeedbacks([]);
     setStaffCodeConfig({ ...DEFAULT_STAFF_CODE_CONFIG });
     setAttendanceAdjustmentRequests([]);
+    setOvertimeRequests([]);
     setSalaryAdvanceRequests([]);
     setPayrollStandardDays([]);
     setStaffPayrollRates([]);
@@ -4539,9 +4795,7 @@ export function useRealtimeSync() {
     try {
       const normalizedRole = normalizeUserRole(realSessionCapabilities.role);
       const canViewAllFirestoreAudit = Boolean(
-        realSessionCapabilities.canApproveGoogleLink ||
-          normalizedRole === 'owner' ||
-          normalizedRole === 'admin'
+        normalizedRole === 'owner' || normalizedRole === 'admin'
       );
 
       const olderServerPromise = oldestCreatedAt
@@ -4670,7 +4924,7 @@ export function useRealtimeSync() {
           title: 'Đã cập nhật phân hệ mặc định (Kiểm thử)',
           message:
             workspace === 'takeaway'
-              ? 'Quầy Takeaway được đặt làm mặc định trong phiên kiểm thử.'
+              ? 'HRM được đặt làm mặc định trong phiên kiểm thử.'
               : 'Khai Trương được đặt làm mặc định trong phiên kiểm thử.',
           tone: 'success',
         });
@@ -4708,7 +4962,7 @@ export function useRealtimeSync() {
           title: 'Đã lưu phân hệ mặc định',
           message:
             workspace === 'takeaway'
-              ? 'Quầy Takeaway sẽ mở mặc định khi bạn đăng nhập.'
+              ? 'HRM sẽ mở mặc định khi bạn đăng nhập.'
               : 'Khai Trương sẽ mở mặc định khi bạn đăng nhập.',
           tone: 'success',
         });
@@ -4851,12 +5105,29 @@ export function useRealtimeSync() {
       const isGlobalTakeawayViewer = isChainTakeaway;
       const isScopedUnitMgr =
         !isGlobalTakeawayViewer && canManagePayrollConfigRole(realSessionCapabilities.role);
+      const scopedPayrollStoreIds = isScopedUnitMgr
+        ? resolveEffectiveUserStoreIds({
+            assignedStoreIds: realSessionCapabilities.assignedStoreIds,
+            storeId: currentUser?.storeId,
+          }).slice(0, 10)
+        : [];
+      const isStoreOrShopMgr =
+        realSessionCapabilities.role === 'store_manager' ||
+        realSessionCapabilities.role === 'shop_manager';
+      const scopedMgrStoreIds =
+        !canManage && isStoreOrShopMgr
+          ? resolveEffectiveUserStoreIds({
+              assignedStoreIds: realSessionCapabilities.assignedStoreIds,
+              storeId: currentUser?.storeId,
+            }).slice(0, 10)
+          : [];
       const shouldSyncSalaryAdvance = Boolean(
         shouldSyncTakeaway || canApproveSalaryAdvanceRole(realSessionCapabilities.role)
       );
 
       const [
         profilesSnap,
+        storeProfilesSnap,
         openingsSnap,
         asgsSnap,
         ownAsgsSnap,
@@ -4873,7 +5144,9 @@ export function useRealtimeSync() {
         advSnap,
         payrollStdDaysSnap,
         payrollRatesSnap,
+        storePayrollRatesSnap,
         payrollEntriesSnap,
+        storePayrollEntriesSnap,
         payrollPeriodsSnap,
         officialPayslipsSnap,
       ] = await Promise.all([
@@ -4882,6 +5155,14 @@ export function useRealtimeSync() {
             ? collection(db, 'staffProfiles')
             : query(collection(db, 'staffProfiles'), where('teamUids', 'array-contains', uid))
         ),
+        scopedMgrStoreIds.length > 0
+          ? getDocs(
+              query(
+                collection(db, 'staffProfiles'),
+                where('assignedStoreIds', 'array-contains-any', scopedMgrStoreIds)
+              )
+            ).catch(() => null)
+          : Promise.resolve(null),
         getDocs(
           canManage
             ? collection(db, 'openings')
@@ -4920,13 +5201,17 @@ export function useRealtimeSync() {
             : query(collection(db, 'staffDayOffs'), where('userId', '==', myStaffId), limit(150))
         ),
         getDocs(
-          isChainTakeaway
+          isChainTakeaway ||
+            realSessionCapabilities.canManageCatalogs ||
+            realSessionCapabilities.canViewCatalogs
             ? collection(db, 'stores')
             : query(collection(db, 'stores'), where('teamUids', 'array-contains', uid))
         ).catch(() => null),
         shouldSyncTakeaway
           ? getDocs(
-              isChainTakeaway
+              isChainTakeaway ||
+                realSessionCapabilities.canManageCatalogs ||
+                realSessionCapabilities.canViewCatalogs
                 ? collection(db, 'takeawayKiosks')
                 : isScopedAttendanceMgr
                 ? query(collection(db, 'takeawayKiosks'), where('managerUids', 'array-contains', uid))
@@ -4992,6 +5277,14 @@ export function useRealtimeSync() {
             ? query(collection(db, 'staffPayrollRates'), where('managerUids', 'array-contains', uid))
             : query(collection(db, 'staffPayrollRates'), where('userId', '==', myStaffId))
         ).catch(() => null),
+        scopedPayrollStoreIds.length > 0 && isStoreOrShopMgr
+          ? getDocs(
+              query(
+                collection(db, 'staffPayrollRates'),
+                where('storeId', 'in', scopedPayrollStoreIds)
+              )
+            ).catch(() => null)
+          : Promise.resolve(null),
         getDocs(
           isGlobalTakeawayViewer
             ? query(collection(db, 'payrollEntries'), where('targetMonth', '>=', historyCutoffMonth))
@@ -4999,6 +5292,15 @@ export function useRealtimeSync() {
             ? query(collection(db, 'payrollEntries'), where('managerUids', 'array-contains', uid), limit(300))
             : query(collection(db, 'payrollEntries'), where('userId', '==', myStaffId), limit(150))
         ).catch(() => null),
+        scopedPayrollStoreIds.length > 0 && isStoreOrShopMgr
+          ? getDocs(
+              query(
+                collection(db, 'payrollEntries'),
+                where('storeId', 'in', scopedPayrollStoreIds),
+                limit(300)
+              )
+            ).catch(() => null)
+          : Promise.resolve(null),
         getDocs(
           realSessionCapabilities.role === 'staff'
             ? query(
@@ -5057,7 +5359,16 @@ export function useRealtimeSync() {
         }
       }
 
-      setStaffProfilesRaw(profilesSnap.docs.map(mapStaffProfileDoc));
+      const mergedProfiles = new Map<string, RawStaffProfile>();
+      for (const d of profilesSnap.docs) {
+        mergedProfiles.set(d.id, mapStaffProfileDoc(d));
+      }
+      if (storeProfilesSnap) {
+        for (const d of storeProfilesSnap.docs) {
+          mergedProfiles.set(d.id, mapStaffProfileDoc(d));
+        }
+      }
+      setStaffProfilesRaw(Array.from(mergedProfiles.values()));
       setOpenings(sortOpeningsList(Array.from(openingsMap.values())));
       setAssignments(nextAssignments);
       setNotifications(sortNotificationsList(notifsSnap.docs.map(mapNotificationDoc)));
@@ -5112,11 +5423,33 @@ export function useRealtimeSync() {
             .sort((a, b) => b.year - a.year || a.scopeKey.localeCompare(b.scopeKey))
         );
       }
-      if (payrollRatesSnap) {
-        setStaffPayrollRates(payrollRatesSnap.docs.map(mapStaffPayrollRateDoc));
+      if (payrollRatesSnap || storePayrollRatesSnap) {
+        const mergedRates = new Map<string, StaffPayrollRateConfig>();
+        if (payrollRatesSnap) {
+          for (const d of payrollRatesSnap.docs) {
+            mergedRates.set(d.id, mapStaffPayrollRateDoc(d));
+          }
+        }
+        if (storePayrollRatesSnap) {
+          for (const d of storePayrollRatesSnap.docs) {
+            mergedRates.set(d.id, mapStaffPayrollRateDoc(d));
+          }
+        }
+        setStaffPayrollRates(Array.from(mergedRates.values()));
       }
-      if (payrollEntriesSnap) {
-        setPayrollEntries(sortPayrollEntriesList(payrollEntriesSnap.docs.map(mapPayrollEntryDoc)));
+      if (payrollEntriesSnap || storePayrollEntriesSnap) {
+        const mergedEntries = new Map<string, PayrollAdjustmentEntry>();
+        if (payrollEntriesSnap) {
+          for (const d of payrollEntriesSnap.docs) {
+            mergedEntries.set(d.id, mapPayrollEntryDoc(d));
+          }
+        }
+        if (storePayrollEntriesSnap) {
+          for (const d of storePayrollEntriesSnap.docs) {
+            mergedEntries.set(d.id, mapPayrollEntryDoc(d));
+          }
+        }
+        setPayrollEntries(sortPayrollEntriesList(Array.from(mergedEntries.values())));
       }
       if (payrollPeriodsSnap) {
         setPayrollPeriods(sortPayrollPeriodsList(payrollPeriodsSnap.docs.map(mapPayrollPeriodDoc)));
@@ -5145,9 +5478,13 @@ export function useRealtimeSync() {
     firebaseUser,
     authGateState,
     myStaffId,
+    currentUser?.storeId,
     realSessionCapabilities.canManageSchedule,
     realSessionCapabilities.canManageTakeawayChain,
     realSessionCapabilities.canManageUsers,
+    realSessionCapabilities.canManageCatalogs,
+    realSessionCapabilities.canViewCatalogs,
+    realSessionCapabilities.assignedStoreIds,
     realSessionCapabilities.allowedWorkspaces,
     realSessionCapabilities.role,
     apiFetch,
@@ -5332,9 +5669,7 @@ export function useRealtimeSync() {
       });
 
       const hasGlobalAccessSync =
-        sessionCapabilities.role === 'admin' ||
-        sessionCapabilities.role === 'owner' ||
-        Boolean(sessionCapabilities.canApproveGoogleLink);
+        sessionCapabilities.role === 'admin' || sessionCapabilities.role === 'owner';
 
       const [
         openingsSnap,
@@ -5427,7 +5762,8 @@ export function useRealtimeSync() {
       const ops: Array<(batch: WriteBatch) => void> = [];
 
       // Cascade Store -> Kiosk assignments onto subordinate managers when Admin or Chain Manager syncs
-      const isAdminSync = Boolean(sessionCapabilities.canApproveGoogleLink);
+      const isAdminSync =
+        isFullAdminRole(sessionCapabilities.role) || sessionCapabilities.role === 'owner';
       const isChainMgrSync = sessionCapabilities.role === 'chain_manager';
       const driftedManagers: Array<{ id: string; linkedUid: string; nextKiosks: string[] }> = [];
       for (const p of freshProfiles) {
@@ -5904,7 +6240,7 @@ export function useRealtimeSync() {
     if (
       !firebaseUser ||
       authGateState !== 'ready' ||
-      !sessionCapabilities.canApproveGoogleLink ||
+      !isFullAdminRole(sessionCapabilities.role) ||
       !storesLoaded ||
       staffProfilesRaw.length === 0
     ) {
@@ -7463,6 +7799,18 @@ export function useRealtimeSync() {
         : rawSessions;
 
       const reason = clampString(payload.reason, 300);
+      const rawLeaveTypeId = payload.leaveTypeId ? clampString(payload.leaveTypeId, 128) : '';
+      const matchedLeaveType = rawLeaveTypeId
+        ? leaveTypes.find((lt) => lt.id === rawLeaveTypeId)
+        : undefined;
+      const leaveTypeId = matchedLeaveType
+        ? matchedLeaveType.id
+        : rawLeaveTypeId
+        ? sanitizeId(rawLeaveTypeId, 'lvt')
+        : '';
+      const leaveTypeName = matchedLeaveType
+        ? clampString(matchedLeaveType.name, 120)
+        : clampString(payload.leaveTypeName || '', 120);
       const teamUids = resolveDayOffTeamUids({
         staffProfiles: staffProfilesRaw,
         targetUserId,
@@ -7498,6 +7846,8 @@ export function useRealtimeSync() {
               batch.update(ref, {
                 workDate: op.workDate,
                 session: op.session,
+                leaveTypeId,
+                leaveTypeName,
                 reason: op.reason,
                 ...(sessionCapabilities.canManageSchedule ? { teamUids } : {}),
                 updatedAt: serverTimestamp(),
@@ -7509,6 +7859,8 @@ export function useRealtimeSync() {
               userId: targetUserId,
               workDate: op.workDate,
               session: op.session,
+              ...(leaveTypeId ? { leaveTypeId } : {}),
+              ...(leaveTypeName ? { leaveTypeName } : {}),
               reason: op.reason,
               createdByUserId: currentUser.id,
               createdByUid: firebaseUser.uid,
@@ -7535,6 +7887,7 @@ export function useRealtimeSync() {
             '',
             normalizedSessions.map(sessionLabel).join(', ')
           ),
+          leaveTypeName ? createAuditChange('leaveTypeName', 'Loại ngày nghỉ', '', leaveTypeName) : null,
           reason ? createAuditChange('reason', 'Lý do', '', reason) : null,
         ].filter((c): c is AuditLogChangeItem => Boolean(c));
 
@@ -7547,8 +7900,8 @@ export function useRealtimeSync() {
           changes: dayOffChanges,
           summary:
             targetUserId === currentUser.id
-              ? `Đăng ký ${dates.length} ngày nghỉ (${formatDateRunsSummary(dates, true)})`
-              : `Nhập lịch off (${dates.length} ngày: ${formatDateRunsSummary(dates, true)}) cho ${staffName}`,
+              ? `Đăng ký ${dates.length} ngày nghỉ (${formatDateRunsSummary(dates, true)})${leaveTypeName ? ` · ${leaveTypeName}` : ''}`
+              : `Nhập lịch off (${dates.length} ngày: ${formatDateRunsSummary(dates, true)}) cho ${staffName}${leaveTypeName ? ` · ${leaveTypeName}` : ''}`,
         });
 
         pushToast({
@@ -7568,6 +7921,7 @@ export function useRealtimeSync() {
       currentUser,
       sessionCapabilities.canManageSchedule,
       dayOffs,
+      leaveTypes,
       staffProfilesRaw,
       recordAuditLog,
       pushToast,
@@ -7589,6 +7943,21 @@ export function useRealtimeSync() {
         throw new Error('Buổi nghỉ không hợp lệ.');
       }
       const reason = clampString(input.reason, 300);
+      const rawLeaveTypeId =
+        input.leaveTypeId !== undefined ? clampString(input.leaveTypeId, 128) : existing.leaveTypeId || '';
+      const matchedLeaveType = rawLeaveTypeId
+        ? leaveTypes.find((lt) => lt.id === rawLeaveTypeId)
+        : undefined;
+      const leaveTypeId = matchedLeaveType
+        ? matchedLeaveType.id
+        : rawLeaveTypeId
+        ? sanitizeId(rawLeaveTypeId, 'lvt')
+        : '';
+      const leaveTypeName = matchedLeaveType
+        ? clampString(matchedLeaveType.name, 120)
+        : input.leaveTypeId !== undefined
+        ? clampString(input.leaveTypeName || '', 120)
+        : existing.leaveTypeName || '';
 
       const plan = planDayOffSingleUpdate({
         existingDayOffs: dayOffs,
@@ -7610,6 +7979,8 @@ export function useRealtimeSync() {
             batch.update(doc(db, 'staffDayOffs', plan.targetId), {
               workDate: plan.workDate,
               session: plan.session,
+              leaveTypeId,
+              leaveTypeName,
               reason: plan.reason,
               ...(sessionCapabilities.canManageSchedule ? { teamUids } : {}),
               updatedAt: serverTimestamp(),
@@ -7634,6 +8005,7 @@ export function useRealtimeSync() {
             sessionLabel(existing.session),
             sessionLabel(plan.session)
           ),
+          createAuditChange('leaveTypeName', 'Loại ngày nghỉ', existing.leaveTypeName || '', leaveTypeName),
           createAuditChange('reason', 'Lý do', existing.reason, plan.reason),
         ].filter((c): c is AuditLogChangeItem => Boolean(c));
 
@@ -7663,6 +8035,7 @@ export function useRealtimeSync() {
       firebaseUser,
       currentUser,
       dayOffs,
+      leaveTypes,
       sessionCapabilities.canManageSchedule,
       staffProfilesRaw,
       recordAuditLog,
@@ -7731,6 +8104,7 @@ export function useRealtimeSync() {
       role: UserRole;
       canScheduleOpenings?: boolean;
       canGoOpening?: boolean;
+      canViewCatalogs?: boolean;
       allowedWorkspaces?: AppModuleId[];
       defaultWorkspace?: AppModuleId;
       assignedStoreIds?: string[];
@@ -7739,12 +8113,18 @@ export function useRealtimeSync() {
       phone: string;
       storeId?: string;
       department: string;
+      jobTitleId?: string;
+      jobTitleName?: string;
       linkedEmail?: string;
     }) => {
       if (!firebaseUser) throw new Error('Bạn chưa đăng nhập.');
-      const isAdminActor = Boolean(sessionCapabilities.canApproveGoogleLink);
-      const canCreate = isAdminActor || Boolean(sessionCapabilities.canCreateStaff);
-      if (!canCreate) {
+      const actorRole = normalizeUserRole(sessionCapabilities.role);
+      const isFullAdmin = isFullAdminRole(actorRole);
+      const isOwnerActor = actorRole === 'owner';
+      const isChainMgrActor = actorRole === 'chain_manager';
+      const creatableRoles = getCreatableRolesForActor(actorRole);
+      const canCreate = isFullAdmin || Boolean(sessionCapabilities.canCreateStaff);
+      if (!canCreate || creatableRoles.length === 0) {
         throw new Error('Tài khoản của bạn không có quyền khởi tạo hồ sơ nhân sự.');
       }
 
@@ -7755,6 +8135,13 @@ export function useRealtimeSync() {
       if (staffProfilesRaw.some((u) => u.username.toLowerCase() === username)) {
         throw new Error('Tên đăng nhập này đã tồn tại.');
       }
+
+      const normalizedInputRole = normalizeUserRole(data.role);
+      if (!VALID_ROLES.includes(normalizedInputRole)) throw new Error('Vai trò không hợp lệ.');
+      if (!creatableRoles.includes(normalizedInputRole)) {
+        throw new Error('Bạn chỉ được khởi tạo tài khoản có cấp bậc thấp hơn vai trò của mình.');
+      }
+      const requestedRole = normalizedInputRole;
 
       let staffCode = data.staffCode !== undefined ? normalizeStaffCodeInput(data.staffCode) : '';
       let generatedNextSeq: number | null = null;
@@ -7776,15 +8163,6 @@ export function useRealtimeSync() {
         }
       }
 
-      const requestedRole = isAdminActor
-        ? normalizeUserRole(data.role)
-        : sessionCapabilities.role === 'chain_manager'
-        ? data.role === 'store_manager'
-          ? 'store_manager'
-          : 'staff'
-        : 'staff';
-      if (!VALID_ROLES.includes(requestedRole)) throw new Error('Vai trò không hợp lệ.');
-
       const actorAllowedStores = resolveEffectiveUserStoreIds({
         assignedStoreIds: sessionCapabilities.assignedStoreIds,
         storeId: currentUser?.storeId,
@@ -7797,28 +8175,24 @@ export function useRealtimeSync() {
           assignedStoreIds: data.assignedStoreIds,
           storeId: data.storeId,
         });
-        if (
-          !isAdminActor &&
-          (sessionCapabilities.role === 'chain_manager' ||
-            sessionCapabilities.role === 'store_manager' ||
-            (sessionCapabilities.role === 'shop_manager' && actorAllowedStores.length > 0))
-        ) {
-          if (candidateStoreIds.some((sid) => !actorAllowedStores.includes(sid))) {
-            throw new Error('Bạn chỉ được gán nhân sự vào các Cửa hàng thuộc quyền quản lý của mình.');
+        if (!isFullAdmin && !isOwnerActor) {
+          if (actorAllowedStores.length > 0 && candidateStoreIds.some((sid) => !actorAllowedStores.includes(sid))) {
+            throw new Error('Bạn chỉ được gán nhân sự vào các đơn vị thuộc quyền quản lý của mình.');
           }
           if (
-            sessionCapabilities.role === 'chain_manager' &&
-            requestedRole === 'store_manager' &&
-            actorAllowedStores.length === 0
+            (requestedRole === 'store_manager' || requestedRole === 'shop_manager') &&
+            actorAllowedStores.length > 0 &&
+            candidateStoreIds.length === 0
           ) {
-            throw new Error('Tài khoản Quản lý chuỗi chưa được gán Cửa hàng phụ trách.');
+            assignedStoreIds = [actorAllowedStores[0]];
+          } else {
+            assignedStoreIds =
+              candidateStoreIds.length > 0
+                ? candidateStoreIds
+                : actorAllowedStores.length > 0
+                ? [actorAllowedStores[0]]
+                : [];
           }
-          assignedStoreIds =
-            candidateStoreIds.length > 0
-              ? candidateStoreIds
-              : actorAllowedStores.length > 0
-              ? [actorAllowedStores[0]]
-              : [];
         } else {
           assignedStoreIds = candidateStoreIds;
         }
@@ -7831,13 +8205,21 @@ export function useRealtimeSync() {
       const matchedStore = storeId ? stores.find((s) => s.id === storeId) : undefined;
       const department = matchedStore
         ? clampString(matchedStore.name, 120)
-        : clampString(data.department, 120);
+        : clampString(data.department || (!isFullAdmin && !isOwnerActor ? currentUser?.department || '' : ''), 120);
+      const rawJobTitleId = data.jobTitleId ? clampString(data.jobTitleId, 128) : '';
+      const matchedJobTitle = rawJobTitleId
+        ? jobTitles.find((jt) => jt.id === rawJobTitleId)
+        : undefined;
+      const jobTitleId = matchedJobTitle ? matchedJobTitle.id : rawJobTitleId;
+      const jobTitleName = matchedJobTitle
+        ? clampString(matchedJobTitle.name, 120)
+        : clampString(data.jobTitleName || '', 120);
 
       let directManagerId = '';
       let directManagerUid = '';
       if (data.directManagerId) {
-        if (!isAdminActor && sessionCapabilities.role !== 'chain_manager') {
-          throw new Error('Chỉ Quản trị viên hoặc Quản lý chuỗi mới được gán Quản lý trực tiếp.');
+        if (!isFullAdmin && !isOwnerActor && !isChainMgrActor) {
+          throw new Error('Chỉ Quản trị viên, Chủ đầu tư hoặc Quản lý chuỗi mới được gán Quản lý trực tiếp.');
         }
         const cleanMgrId = assertValidId(data.directManagerId, 'Quản lý trực tiếp');
         const mgrProfile = staffProfilesRaw.find((u) => u.id === cleanMgrId);
@@ -7851,27 +8233,37 @@ export function useRealtimeSync() {
         directManagerUid = mgrProfile.linkedUid || '';
       }
 
-      const phone = isAdminActor ? clampString(data.phone, 40) : '';
-      const linkedEmail = isAdminActor ? clampString(data.linkedEmail || '', 200).toLowerCase() : '';
-      const canScheduleOpenings = isAdminActor
+      const phone = isFullAdmin ? clampString(data.phone, 40) : '';
+      const linkedEmail = isFullAdmin ? clampString(data.linkedEmail || '', 200).toLowerCase() : '';
+      const canScheduleOpenings = canEditSchedulePermissionRole(actorRole)
         ? resolveCanScheduleOpenings(requestedRole, data.canScheduleOpenings)
         : false;
-      const canGoOpening =
-        isAdminActor || sessionCapabilities.role === 'chain_manager'
-          ? resolveCanGoOpening(data.canGoOpening)
-          : true;
-      const allowedWorkspaces: AppModuleId[] = isAdminActor
+      const canGoOpening = canEditGoOpeningRole(actorRole)
+        ? resolveCanGoOpening(data.canGoOpening)
+        : true;
+      const canViewCatalogs = canEditCatalogViewPermissionRole(actorRole)
+        ? resolveCanViewCatalogs(requestedRole, data.canViewCatalogs)
+        : canManageCatalogRole(requestedRole);
+
+      const canCustomizeWorkspaces = canActorEditWorkspacesForRole(actorRole, requestedRole);
+      const allowedWorkspaces: AppModuleId[] = canCustomizeWorkspaces
         ? data.allowedWorkspaces !== undefined
           ? sanitizeAllowedWorkspaces(data.allowedWorkspaces)
-          : resolveAllowedWorkspaces(undefined)
-        : sessionCapabilities.role === 'chain_manager' && requestedRole === 'store_manager'
+          : isFullAdmin || isOwnerActor
+          ? resolveAllowedWorkspaces(undefined)
+          : requestedRole === 'store_manager' || requestedRole === 'shop_manager'
+          ? ['opening', 'takeaway']
+          : ['opening', 'takeaway']
+        : requestedRole === 'shop_manager' || requestedRole === 'staff'
         ? ['opening', 'takeaway']
         : ['opening'];
-      const defaultWorkspace: AppModuleId = isAdminActor
+      const defaultWorkspace: AppModuleId = canCustomizeWorkspaces
         ? resolveDefaultWorkspace(data.defaultWorkspace, allowedWorkspaces)
-        : sessionCapabilities.role === 'chain_manager' && requestedRole === 'store_manager'
+        : requestedRole === 'shop_manager'
         ? 'takeaway'
-        : 'opening';
+        : allowedWorkspaces.includes('opening')
+        ? 'opening'
+        : resolveDefaultWorkspace(undefined, allowedWorkspaces);
       const assignedKioskIds =
         requestedRole === 'chain_manager' || requestedRole === 'store_manager'
           ? resolveEffectiveAssignedKioskIds({
@@ -7894,12 +8286,15 @@ export function useRealtimeSync() {
           role: requestedRole,
           canScheduleOpenings,
           canGoOpening,
+          canViewCatalogs,
           allowedWorkspaces,
           defaultWorkspace,
           assignedStoreIds,
           assignedKioskIds,
           storeId,
           department,
+          ...(jobTitleId ? { jobTitleId } : {}),
+          ...(jobTitleName ? { jobTitleName } : {}),
           ...(directManagerId ? { directManagerId, directManagerUid } : {}),
           isActive: true,
           linkedUid: '',
@@ -7917,7 +8312,7 @@ export function useRealtimeSync() {
         });
 
         if (generatedNextSeq !== null && generatedNextSeq > effectiveCodeConfig.nextSequence) {
-          const safeNextSeq = isAdminActor
+          const safeNextSeq = isFullAdmin
             ? generatedNextSeq
             : Math.min(effectiveCodeConfig.nextSequence + 50, generatedNextSeq);
           if (existingConfigDocExists) {
@@ -7926,13 +8321,7 @@ export function useRealtimeSync() {
               updatedAt: serverTimestamp(),
               updatedByUid: firebaseUser.uid,
             });
-          } else if (
-            isAdminActor ||
-            (effectiveCodeConfig.prefix === 'NV' &&
-              effectiveCodeConfig.separator === '-' &&
-              effectiveCodeConfig.padLength === 4 &&
-              safeNextSeq <= 50)
-          ) {
+          } else {
             batch.set(doc(db, 'appConfig', 'staffCode'), {
               id: 'staffCode',
               enabled: effectiveCodeConfig.enabled,
@@ -7946,7 +8335,7 @@ export function useRealtimeSync() {
           }
         }
 
-        if (isAdminActor && linkedEmail && linkedEmail.includes('@')) {
+        if (isFullAdmin && linkedEmail && linkedEmail.includes('@')) {
           const inviteId = `inv_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
           batch.set(doc(db, 'emailInvites', inviteId), {
             id: inviteId,
@@ -7954,6 +8343,7 @@ export function useRealtimeSync() {
             staffId: id,
             role: requestedRole,
             canScheduleOpenings,
+            canViewCatalogs,
             allowedWorkspaces,
             defaultWorkspace,
             assignedStoreIds,
@@ -7986,6 +8376,7 @@ export function useRealtimeSync() {
               kioskNameMap
             )[0]?.after || requestedRole
           ),
+          jobTitleName ? createAuditChange('jobTitleName', 'Chức danh', '', jobTitleName) : null,
           assignedStoreIds.length > 0
             ? createAuditChange(
                 'assignedStoreIds',
@@ -7998,7 +8389,7 @@ export function useRealtimeSync() {
             'allowedWorkspaces',
             'Phân hệ truy cập',
             '',
-            allowedWorkspaces.map((w) => (w === 'takeaway' ? 'Quầy Takeaway' : 'Khai Trương')).join(', ')
+            allowedWorkspaces.map((w) => (w === 'takeaway' ? 'Công việc' : 'Khai Trương')).join(', ')
           ),
         ].filter((c): c is AuditLogChangeItem => Boolean(c));
 
@@ -8014,9 +8405,9 @@ export function useRealtimeSync() {
         });
         pushToast({
           title: 'Đã tạo hồ sơ nhân sự',
-          message: isAdminActor
+          message: isFullAdmin
             ? `${staffCode ? `[${staffCode}] ` : ''}Tài khoản ${username} đã sẵn sàng sử dụng.`
-            : `Đã tạo hồ sơ ${staffCode ? `[${staffCode}] ` : ''}${username}. Quản trị viên sẽ duyệt gán tài khoản Google khi nhân sự đăng nhập.`,
+            : `Đã tạo hồ sơ ${staffCode ? `[${staffCode}] ` : ''}${username}. Quản lý chuỗi trở lên sẽ duyệt gán tài khoản Google khi nhân sự đăng nhập.`,
           tone: 'success',
         });
       } catch (err) {
@@ -8026,13 +8417,14 @@ export function useRealtimeSync() {
     [
       firebaseUser,
       currentUser?.storeId,
-      sessionCapabilities.canApproveGoogleLink,
+      currentUser?.department,
       sessionCapabilities.canCreateStaff,
       sessionCapabilities.role,
       sessionCapabilities.assignedStoreIds,
       staffProfilesRaw,
       staffCodeConfig,
       stores,
+      jobTitles,
       takeawayKiosks,
       activeTeamUids,
       storeNameMap,
@@ -8052,6 +8444,7 @@ export function useRealtimeSync() {
         role: UserRole;
         canScheduleOpenings: boolean;
         canGoOpening: boolean;
+        canViewCatalogs: boolean;
         allowedWorkspaces: AppModuleId[];
         defaultWorkspace: AppModuleId;
         assignedStoreIds: string[];
@@ -8060,6 +8453,8 @@ export function useRealtimeSync() {
         phone: string;
         storeId: string;
         department: string;
+        jobTitleId: string;
+        jobTitleName: string;
         isActive: boolean;
         linkedEmail: string;
       }>
@@ -8069,11 +8464,13 @@ export function useRealtimeSync() {
       const existing = staffProfilesRaw.find((u) => u.id === id);
       if (!existing) throw new Error('Không tìm thấy người dùng.');
 
-      const isAdminActor = Boolean(sessionCapabilities.canApproveGoogleLink);
+      const actorRole = normalizeUserRole(sessionCapabilities.role);
+      const isFullAdmin = isFullAdminRole(actorRole);
+      const isOwnerActor = actorRole === 'owner';
 
-      // Case 1: Chain Manager -> manages subordinate store_manager & staff in assigned stores,
+      // Case 1: Chain Manager -> manages subordinate roles (<= store_manager) in scope,
       // or toggles canGoOpening on other accounts for Khai Truong
-      if (!isAdminActor && sessionCapabilities.role === 'chain_manager') {
+      if (!isFullAdmin && !isOwnerActor && actorRole === 'chain_manager') {
         const isSubordinate = canManagerManageStaff({
           actorRole: 'chain_manager',
           actorUid: firebaseUser.uid,
@@ -8085,16 +8482,20 @@ export function useRealtimeSync() {
           data.staffCode !== undefined ||
           data.internalName !== undefined ||
           data.username !== undefined ||
+          data.role !== undefined ||
           data.storeId !== undefined ||
           data.assignedStoreIds !== undefined ||
           data.directManagerId !== undefined ||
+          data.allowedWorkspaces !== undefined ||
+          data.defaultWorkspace !== undefined ||
+          data.canViewCatalogs !== undefined ||
           data.isActive !== undefined ||
           data.department !== undefined;
 
         if (!isSubordinate) {
           if (data.canGoOpening === undefined || hasSubordinateProfileEdit) {
             throw new Error(
-              'Quản lý chuỗi chỉ được sửa thông tin/cửa hàng với Quản lý cửa hàng & Nhân viên trực thuộc, hoặc bật/tắt quyền đi khai trương.'
+              'Quản lý chuỗi chỉ được sửa thông tin/quyền với cấp dưới (từ Quản lý cửa hàng trở xuống) thuộc phạm vi, hoặc bật/tắt quyền đi khai trương.'
             );
           }
           const nextCanGoOpening = resolveCanGoOpening(data.canGoOpening);
@@ -8145,6 +8546,11 @@ export function useRealtimeSync() {
           throw new Error('Tên đăng nhập này đã tồn tại.');
         }
 
+        const requestedRole = data.role !== undefined ? normalizeUserRole(data.role) : existing.role;
+        if (!VALID_ROLES.includes(requestedRole) || !canActorManageRoleRank('chain_manager', requestedRole)) {
+          throw new Error('Quản lý chuỗi chỉ được gán vai trò từ Quản lý cửa hàng trở xuống.');
+        }
+
         const actorAllowedStores = resolveEffectiveUserStoreIds({
           assignedStoreIds: sessionCapabilities.assignedStoreIds,
           storeId: currentUser?.storeId,
@@ -8158,24 +8564,31 @@ export function useRealtimeSync() {
             : undefined;
         if (
           incomingStoreIds !== undefined &&
+          actorAllowedStores.length > 0 &&
           incomingStoreIds.some((sid) => !actorAllowedStores.includes(sid))
         ) {
           throw new Error('Bạn chỉ được phân công Cửa hàng thuộc phạm vi quản lý của mình.');
         }
         const nextAssignedStoreIds =
           incomingStoreIds !== undefined
-            ? mergeScopedStoreAssignments({
-                existingStoreIds: existingEffectiveStores,
-                selectedScopedStoreIds: incomingStoreIds,
-                actorAllowedStoreIds: actorAllowedStores,
-              })
+            ? actorAllowedStores.length > 0
+              ? mergeScopedStoreAssignments({
+                  existingStoreIds: existingEffectiveStores,
+                  selectedScopedStoreIds: incomingStoreIds,
+                  actorAllowedStoreIds: actorAllowedStores,
+                })
+              : incomingStoreIds
             : existingEffectiveStores;
-        if (existing.role === 'store_manager' && nextAssignedStoreIds.length === 0) {
-          throw new Error('Quản lý cửa hàng phải phụ trách ít nhất 1 Cửa hàng.');
+        if (
+          (requestedRole === 'store_manager' || requestedRole === 'shop_manager') &&
+          actorAllowedStores.length > 0 &&
+          nextAssignedStoreIds.length === 0
+        ) {
+          throw new Error('Quản lý cửa hàng / Quán phải phụ trách ít nhất 1 đơn vị.');
         }
         const nextStoreId = nextAssignedStoreIds[0] || '';
         const nextAssignedKioskIds =
-          existing.role === 'store_manager'
+          requestedRole === 'store_manager'
             ? resolveEffectiveAssignedKioskIds({
                 assignedStoreIds: nextAssignedStoreIds,
                 assignedKioskIds: existing.assignedKioskIds,
@@ -8192,6 +8605,40 @@ export function useRealtimeSync() {
           data.canGoOpening !== undefined
             ? resolveCanGoOpening(data.canGoOpening)
             : resolveCanGoOpening(existing.canGoOpening);
+        const nextCanViewCatalogs =
+          data.canViewCatalogs !== undefined
+            ? resolveCanViewCatalogs(requestedRole, data.canViewCatalogs)
+            : resolveCanViewCatalogs(requestedRole, existing.canViewCatalogs);
+        const prevAllowedWorkspaces = resolveAllowedWorkspaces(existing.allowedWorkspaces);
+        const nextAllowedWorkspaces =
+          data.allowedWorkspaces !== undefined &&
+          canActorEditWorkspacesForRole('chain_manager', requestedRole)
+            ? sanitizeAllowedWorkspaces(data.allowedWorkspaces)
+            : prevAllowedWorkspaces;
+        const prevDefaultWorkspace = resolveDefaultWorkspace(
+          existing.defaultWorkspace,
+          prevAllowedWorkspaces
+        );
+        const nextDefaultWorkspace = resolveDefaultWorkspace(
+          data.defaultWorkspace !== undefined &&
+          canActorEditWorkspacesForRole('chain_manager', requestedRole)
+            ? data.defaultWorkspace
+            : existing.defaultWorkspace,
+          nextAllowedWorkspaces
+        );
+        const rawJobTitleId =
+          data.jobTitleId !== undefined
+            ? clampString(data.jobTitleId, 128)
+            : existing.jobTitleId || '';
+        const matchedJobTitle = rawJobTitleId
+          ? jobTitles.find((jt) => jt.id === rawJobTitleId)
+          : undefined;
+        const nextJobTitleId = matchedJobTitle ? matchedJobTitle.id : rawJobTitleId;
+        const nextJobTitleName = matchedJobTitle
+          ? clampString(matchedJobTitle.name, 120)
+          : data.jobTitleId !== undefined
+          ? clampString(data.jobTitleName || '', 120)
+          : existing.jobTitleName || '';
         const nextIsActive = data.isActive !== undefined ? Boolean(data.isActive) : existing.isActive;
 
         let nextDirectManagerId = String(existing.directManagerId || '');
@@ -8209,7 +8656,7 @@ export function useRealtimeSync() {
             if (!mgrProfile || !mgrProfile.isActive) {
               throw new Error('Quản lý trực tiếp được chọn không tồn tại hoặc đã bị khóa.');
             }
-            if (getRoleHierarchyRank(mgrProfile.role) <= getRoleHierarchyRank(existing.role)) {
+            if (getRoleHierarchyRank(mgrProfile.role) <= getRoleHierarchyRank(requestedRole)) {
               throw new Error('Quản lý trực tiếp phải có cấp bậc cao hơn nhân sự được gán.');
             }
             nextDirectManagerId = mgrProfile.id;
@@ -8227,7 +8674,21 @@ export function useRealtimeSync() {
           nextDirectManagerId !== String(existing.directManagerId || '') ||
           nextDirectManagerUid !== String(existing.directManagerUid || '');
         const activeChanged = nextIsActive !== existing.isActive;
-        const needMemberUpdate = Boolean(existing.linkedUid && (activeChanged || storesChanged || kiosksChanged));
+        const roleChanged = requestedRole !== existing.role;
+        const modulesChanged =
+          prevAllowedWorkspaces.join(',') !== nextAllowedWorkspaces.join(',') ||
+          prevDefaultWorkspace !== nextDefaultWorkspace;
+        const catalogViewChanged =
+          nextCanViewCatalogs !== resolveCanViewCatalogs(existing.role, existing.canViewCatalogs);
+        const needMemberUpdate = Boolean(
+          existing.linkedUid &&
+            (activeChanged ||
+              roleChanged ||
+              storesChanged ||
+              kiosksChanged ||
+              modulesChanged ||
+              catalogViewChanged)
+        );
 
         try {
           const existingMemberSnap = needMemberUpdate
@@ -8239,29 +8700,44 @@ export function useRealtimeSync() {
             ...(data.staffCode !== undefined ? { staffCode: nextStaffCode } : {}),
             internalName,
             username,
+            role: requestedRole,
+            allowedWorkspaces: nextAllowedWorkspaces,
+            defaultWorkspace: nextDefaultWorkspace,
             storeId: nextStoreId,
             assignedStoreIds: nextAssignedStoreIds,
             assignedKioskIds: nextAssignedKioskIds,
             department: nextDepartment,
+            ...(data.jobTitleId !== undefined
+              ? { jobTitleId: nextJobTitleId, jobTitleName: nextJobTitleName }
+              : {}),
             ...(data.directManagerId !== undefined
               ? { directManagerId: nextDirectManagerId, directManagerUid: nextDirectManagerUid }
               : {}),
             canGoOpening: nextCanGoOpening,
+            canViewCatalogs: nextCanViewCatalogs,
             isActive: nextIsActive,
             updatedAt: serverTimestamp(),
           });
           if (existing.linkedUid && needMemberUpdate && existingMemberSnap?.exists()) {
             batch.update(doc(db, 'members', existing.linkedUid), {
+              ...(roleChanged ? { role: requestedRole } : {}),
               ...(activeChanged ? { isActive: nextIsActive } : {}),
+              ...(catalogViewChanged ? { canViewCatalogs: nextCanViewCatalogs } : {}),
+              ...(modulesChanged
+                ? {
+                    allowedWorkspaces: nextAllowedWorkspaces,
+                    defaultWorkspace: nextDefaultWorkspace,
+                  }
+                : {}),
               ...(storesChanged ? { assignedStoreIds: nextAssignedStoreIds } : {}),
               ...(kiosksChanged ? { assignedKioskIds: nextAssignedKioskIds } : {}),
               updatedAt: serverTimestamp(),
             });
           }
-          if (storesChanged || directManagerChanged) {
+          if (storesChanged || directManagerChanged || roleChanged || activeChanged) {
             const updatedTargetProfile = {
               id,
-              role: existing.role,
+              role: requestedRole,
               storeId: nextStoreId,
               assignedStoreIds: nextAssignedStoreIds,
               assignedKioskIds: nextAssignedKioskIds,
@@ -8285,14 +8761,14 @@ export function useRealtimeSync() {
             }
             for (const r of staffPayrollRates.filter((x) => x.userId === id)) {
               batch.update(doc(db, 'staffPayrollRates', r.id), {
-                managerUids: nextMgrUids,
+                managerUids: computePayrollManagerUidsForTarget(updatedTargetProfile),
                 updatedByUid: firebaseUser.uid,
                 updatedAt: serverTimestamp(),
               });
             }
             for (const pe of payrollEntries.filter((x) => x.userId === id)) {
               batch.update(doc(db, 'payrollEntries', pe.id), {
-                managerUids: nextMgrUids,
+                managerUids: computePayrollManagerUidsForTarget(updatedTargetProfile, undefined, pe.storeId),
                 updatedAt: serverTimestamp(),
               });
             }
@@ -8313,7 +8789,7 @@ export function useRealtimeSync() {
             }
           }
           await batch.commit();
-          if (existing.linkedUid && (storesChanged || kiosksChanged || activeChanged)) {
+          if (existing.linkedUid && (storesChanged || kiosksChanged || activeChanged || roleChanged || modulesChanged)) {
             await syncTeamUidsEverywhere().catch(() => {});
           }
           void recordAuditLog({
@@ -8329,10 +8805,13 @@ export function useRealtimeSync() {
                 ...(data.staffCode !== undefined ? { staffCode: nextStaffCode } : {}),
                 internalName,
                 username,
+                role: requestedRole,
+                allowedWorkspaces: nextAllowedWorkspaces,
                 assignedStoreIds: nextAssignedStoreIds,
                 assignedKioskIds: nextAssignedKioskIds,
                 department: nextDepartment,
                 canGoOpening: nextCanGoOpening,
+                canViewCatalogs: nextCanViewCatalogs,
                 isActive: nextIsActive,
               },
               storeNameMap,
@@ -8340,7 +8819,7 @@ export function useRealtimeSync() {
             ),
             summary: activeChanged
               ? `${nextIsActive ? 'Mở khóa' : 'Khóa'} tài khoản nhân sự ${internalName}`
-              : `Quản lý chuỗi cập nhật hồ sơ/cửa hàng cho ${internalName}`,
+              : `Quản lý chuỗi cập nhật hồ sơ/quyền cho ${internalName}`,
           });
           pushToast({
             title: 'Đã cập nhật hồ sơ nhân sự',
@@ -8353,13 +8832,14 @@ export function useRealtimeSync() {
         return;
       }
 
-      // Case 2: Store Manager or Shop Manager -> basic info + multi-store scoped update + Lock/Unlock on scoped staff
+      // Case 2: Store Manager or Shop Manager -> basic info + unit-scoped update + Lock/Unlock on strictly lower staff
       if (
-        !isAdminActor &&
-        (sessionCapabilities.role === 'store_manager' || sessionCapabilities.role === 'shop_manager')
+        !isFullAdmin &&
+        !isOwnerActor &&
+        (actorRole === 'store_manager' || actorRole === 'shop_manager')
       ) {
         const allowed = canManagerManageStaff({
-          actorRole: sessionCapabilities.role,
+          actorRole,
           actorUid: firebaseUser.uid,
           actorDepartment: currentUser?.department,
           actorStoreId: currentUser?.storeId,
@@ -8367,7 +8847,7 @@ export function useRealtimeSync() {
           target: existing,
         });
         if (!allowed) {
-          throw new Error('Bạn chỉ có quyền thao tác với nhân viên thuộc quyền quản lý của mình.');
+          throw new Error('Bạn chỉ có quyền thao tác với nhân sự cấp dưới thuộc đơn vị mình phụ trách.');
         }
 
         const nextStaffCode =
@@ -8404,9 +8884,9 @@ export function useRealtimeSync() {
 
         let nextAssignedStoreIds = existingEffectiveStores;
         if (incomingStoreIds !== undefined) {
-          if (sessionCapabilities.role === 'store_manager' || actorEffectiveStores.length > 0) {
+          if (actorEffectiveStores.length > 0) {
             if (incomingStoreIds.some((sid) => !actorEffectiveStores.includes(sid))) {
-              throw new Error('Bạn chỉ được chuyển nhân viên trong các Cửa hàng mình phụ trách.');
+              throw new Error('Bạn chỉ được chuyển nhân sự trong các đơn vị mình phụ trách.');
             }
             nextAssignedStoreIds = mergeScopedStoreAssignments({
               existingStoreIds: existingEffectiveStores,
@@ -8424,6 +8904,19 @@ export function useRealtimeSync() {
           : data.department !== undefined
           ? clampString(data.department, 120)
           : existing.department;
+        const rawJobTitleId =
+          data.jobTitleId !== undefined
+            ? clampString(data.jobTitleId, 128)
+            : existing.jobTitleId || '';
+        const matchedJobTitle = rawJobTitleId
+          ? jobTitles.find((jt) => jt.id === rawJobTitleId)
+          : undefined;
+        const nextJobTitleId = matchedJobTitle ? matchedJobTitle.id : rawJobTitleId;
+        const nextJobTitleName = matchedJobTitle
+          ? clampString(matchedJobTitle.name, 120)
+          : data.jobTitleId !== undefined
+          ? clampString(data.jobTitleName || '', 120)
+          : existing.jobTitleName || '';
         const nextIsActive = data.isActive !== undefined ? Boolean(data.isActive) : existing.isActive;
         const storesChanged =
           existingEffectiveStores.slice().sort().join(',') !== nextAssignedStoreIds.slice().sort().join(',');
@@ -8443,6 +8936,9 @@ export function useRealtimeSync() {
             storeId: nextStoreId,
             assignedStoreIds: nextAssignedStoreIds,
             department: nextDepartment,
+            ...(data.jobTitleId !== undefined
+              ? { jobTitleId: nextJobTitleId, jobTitleName: nextJobTitleName }
+              : {}),
             isActive: nextIsActive,
             updatedAt: serverTimestamp(),
           });
@@ -8479,7 +8975,7 @@ export function useRealtimeSync() {
               : `Cập nhật thông tin cơ bản cho ${internalName}`,
           });
           pushToast({
-            title: 'Đã cập nhật hồ sơ nhân viên',
+            title: 'Đã cập nhật hồ sơ nhân sự',
             message: `${internalName} đã được lưu lên đám mây.`,
             tone: 'success',
           });
@@ -8489,12 +8985,15 @@ export function useRealtimeSync() {
         return;
       }
 
-      // Case 3: Admin only for full user edits
-      if (!isAdminActor) {
+      // Case 3: Admin (full access) or Owner (subordinate roles < owner, without PII/admins access)
+      if (!isFullAdmin && !isOwnerActor) {
         throw new Error('Bạn không có quyền chỉnh sửa tài khoản này.');
       }
+      if (isOwnerActor && !canActorManageRoleRank('owner', existing.role)) {
+        throw new Error('Chủ đầu tư chỉ được chỉnh sửa các vai trò cấp dưới (từ Quản lý chuỗi trở xuống).');
+      }
 
-      const existingPriv = staffPrivateMap[id];
+      const existingPriv = isFullAdmin ? staffPrivateMap[id] : undefined;
       const nextStaffCode =
         data.staffCode !== undefined
           ? normalizeStaffCodeInput(data.staffCode)
@@ -8507,6 +9006,11 @@ export function useRealtimeSync() {
       const username =
         data.username !== undefined ? validateUsername(data.username) : validateUsername(existing.username);
       const role = data.role !== undefined ? normalizeUserRole(data.role) : existing.role;
+      if (!VALID_ROLES.includes(role)) throw new Error('Vai trò không hợp lệ.');
+      if (isOwnerActor && !canActorManageRoleRank('owner', role)) {
+        throw new Error('Chủ đầu tư không thể nâng quyền lên Chủ đầu tư hoặc Quản trị viên.');
+      }
+
       const prevCanScheduleOpenings = resolveCanScheduleOpenings(
         existing.role,
         existing.canScheduleOpenings
@@ -8521,6 +9025,12 @@ export function useRealtimeSync() {
         data.canGoOpening !== undefined
           ? resolveCanGoOpening(data.canGoOpening)
           : resolveCanGoOpening(existing.canGoOpening);
+      const nextCanViewCatalogs =
+        data.canViewCatalogs !== undefined
+          ? resolveCanViewCatalogs(role, data.canViewCatalogs)
+          : role !== existing.role
+          ? resolveCanViewCatalogs(role, canManageCatalogRole(role) ? true : existing.canViewCatalogs)
+          : resolveCanViewCatalogs(role, existing.canViewCatalogs);
       const prevAllowedWorkspaces = resolveAllowedWorkspaces(existing.allowedWorkspaces);
       const nextAllowedWorkspaces =
         data.allowedWorkspaces !== undefined
@@ -8567,16 +9077,32 @@ export function useRealtimeSync() {
         : data.department !== undefined
         ? clampString(data.department, 120)
         : existing.department;
-      const phone =
-        data.phone !== undefined ? clampString(data.phone, 40) : existingPriv?.phone || '';
+      const rawJobTitleId =
+        data.jobTitleId !== undefined
+          ? clampString(data.jobTitleId, 128)
+          : existing.jobTitleId || '';
+      const matchedJobTitle = rawJobTitleId
+        ? jobTitles.find((jt) => jt.id === rawJobTitleId)
+        : undefined;
+      const nextJobTitleId = matchedJobTitle ? matchedJobTitle.id : rawJobTitleId;
+      const nextJobTitleName = matchedJobTitle
+        ? clampString(matchedJobTitle.name, 120)
+        : data.jobTitleId !== undefined
+        ? clampString(data.jobTitleName || '', 120)
+        : existing.jobTitleName || '';
+      const phone = isFullAdmin
+        ? data.phone !== undefined
+          ? clampString(data.phone, 40)
+          : existingPriv?.phone || ''
+        : '';
       const isActive = data.isActive !== undefined ? Boolean(data.isActive) : existing.isActive;
-      const linkedEmail =
-        data.linkedEmail !== undefined
+      const linkedEmail = isFullAdmin
+        ? data.linkedEmail !== undefined
           ? clampString(data.linkedEmail, 200).toLowerCase()
-          : (existingPriv?.email || '').toLowerCase();
+          : (existingPriv?.email || '').toLowerCase()
+        : '';
 
       if (!internalName) throw new Error('Tên nhân sự không được để trống.');
-      if (!VALID_ROLES.includes(role)) throw new Error('Vai trò không hợp lệ.');
 
       if (staffProfilesRaw.some((u) => u.id !== id && u.username.toLowerCase() === username)) {
         throw new Error('Tên đăng nhập này đã tồn tại.');
@@ -8600,6 +9126,8 @@ export function useRealtimeSync() {
         nextIsActive: isActive,
         previousCanScheduleOpenings: prevCanScheduleOpenings,
         nextCanScheduleOpenings,
+        previousCanViewCatalogs: existing.canViewCatalogs,
+        nextCanViewCatalogs,
         previousAssignedKioskIds: prevAssignedKioskIds,
         nextAssignedKioskIds,
         previousAssignedStoreIds: existingEffectiveStores,
@@ -8657,11 +9185,15 @@ export function useRealtimeSync() {
       const modulesChanged =
         prevAllowedWorkspaces.join(',') !== nextAllowedWorkspaces.join(',') ||
         prevDefaultWorkspace !== nextDefaultWorkspace;
+      const catalogViewChanged =
+        nextCanViewCatalogs !== resolveCanViewCatalogs(existing.role, existing.canViewCatalogs);
       const inviteNeedsRefresh =
+        isFullAdmin &&
         !existing.linkedUid &&
         (linkedEmail !== prevEmail ||
           role !== existing.role ||
           nextCanScheduleOpenings !== prevCanScheduleOpenings ||
+          catalogViewChanged ||
           storesChanged ||
           kiosksChanged ||
           modulesChanged);
@@ -8672,7 +9204,7 @@ export function useRealtimeSync() {
             ? await getDoc(doc(db, 'members', existing.linkedUid)).catch(() => null)
             : null;
         const existingAdminSnap =
-          accessPlan.adminGrantAction !== 'none' && existing.linkedUid
+          isFullAdmin && accessPlan.adminGrantAction !== 'none' && existing.linkedUid
             ? await getDoc(doc(db, 'admins', existing.linkedUid)).catch(() => null)
             : null;
         const existingInvitesSnap = inviteNeedsRefresh
@@ -8689,34 +9221,41 @@ export function useRealtimeSync() {
           role,
           canScheduleOpenings: nextCanScheduleOpenings,
           canGoOpening: nextCanGoOpening,
+          canViewCatalogs: nextCanViewCatalogs,
           allowedWorkspaces: nextAllowedWorkspaces,
           defaultWorkspace: nextDefaultWorkspace,
           assignedStoreIds: nextAssignedStoreIds,
           assignedKioskIds: nextAssignedKioskIds,
           storeId: nextStoreId,
           department,
+          ...(data.jobTitleId !== undefined
+            ? { jobTitleId: nextJobTitleId, jobTitleName: nextJobTitleName }
+            : {}),
           directManagerId: nextDirectManagerId,
           directManagerUid: nextDirectManagerUid,
           isActive,
           updatedAt: serverTimestamp(),
         });
-        batch.set(
-          doc(db, 'staffPrivate', id),
-          {
-            staffId: id,
-            phone,
-            email: linkedEmail,
-            linkedUid: existing.linkedUid || '',
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
+        if (isFullAdmin) {
+          batch.set(
+            doc(db, 'staffPrivate', id),
+            {
+              staffId: id,
+              phone,
+              email: linkedEmail,
+              linkedUid: existing.linkedUid || '',
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        }
 
         if (existing.linkedUid && accessPlan.syncMemberDoc) {
           if (existingMemberSnap?.exists()) {
             batch.update(doc(db, 'members', existing.linkedUid), {
               role,
               canScheduleOpenings: nextCanScheduleOpenings,
+              canViewCatalogs: nextCanViewCatalogs,
               allowedWorkspaces: nextAllowedWorkspaces,
               defaultWorkspace: nextDefaultWorkspace,
               assignedStoreIds: nextAssignedStoreIds,
@@ -8730,6 +9269,7 @@ export function useRealtimeSync() {
               staffId: id,
               role,
               canScheduleOpenings: nextCanScheduleOpenings,
+              canViewCatalogs: nextCanViewCatalogs,
               allowedWorkspaces: nextAllowedWorkspaces,
               defaultWorkspace: nextDefaultWorkspace,
               assignedStoreIds: nextAssignedStoreIds,
@@ -8742,7 +9282,7 @@ export function useRealtimeSync() {
           }
         }
 
-        if (existing.linkedUid && accessPlan.adminGrantAction === 'create_if_missing') {
+        if (isFullAdmin && existing.linkedUid && accessPlan.adminGrantAction === 'create_if_missing') {
           if (!existingAdminSnap?.exists()) {
             batch.set(doc(db, 'admins', existing.linkedUid), {
               uid: existing.linkedUid,
@@ -8750,7 +9290,7 @@ export function useRealtimeSync() {
               createdAt: serverTimestamp(),
             });
           }
-        } else if (existing.linkedUid && accessPlan.adminGrantAction === 'delete') {
+        } else if (isFullAdmin && existing.linkedUid && accessPlan.adminGrantAction === 'delete') {
           if (existingAdminSnap?.exists()) {
             batch.delete(doc(db, 'admins', existing.linkedUid));
           }
@@ -8770,6 +9310,7 @@ export function useRealtimeSync() {
               staffId: id,
               role,
               canScheduleOpenings: nextCanScheduleOpenings,
+              canViewCatalogs: nextCanViewCatalogs,
               allowedWorkspaces: nextAllowedWorkspaces,
               defaultWorkspace: nextDefaultWorkspace,
               assignedStoreIds: nextAssignedStoreIds,
@@ -8807,14 +9348,14 @@ export function useRealtimeSync() {
           }
           for (const r of staffPayrollRates.filter((x) => x.userId === id)) {
             batch.update(doc(db, 'staffPayrollRates', r.id), {
-              managerUids: nextMgrUids,
+              managerUids: computePayrollManagerUidsForTarget(updatedTargetProfile),
               updatedByUid: firebaseUser.uid,
               updatedAt: serverTimestamp(),
             });
           }
           for (const pe of payrollEntries.filter((x) => x.userId === id)) {
             batch.update(doc(db, 'payrollEntries', pe.id), {
-              managerUids: nextMgrUids,
+              managerUids: computePayrollManagerUidsForTarget(updatedTargetProfile, undefined, pe.storeId),
               updatedAt: serverTimestamp(),
             });
           }
@@ -8853,13 +9394,14 @@ export function useRealtimeSync() {
               role,
               canScheduleOpenings: nextCanScheduleOpenings,
               canGoOpening: nextCanGoOpening,
+              canViewCatalogs: nextCanViewCatalogs,
               allowedWorkspaces: nextAllowedWorkspaces,
               assignedStoreIds: nextAssignedStoreIds,
               assignedKioskIds: nextAssignedKioskIds,
               department,
-              phone,
+              ...(data.jobTitleId !== undefined ? { jobTitleName: nextJobTitleName } : {}),
+              ...(isFullAdmin ? { phone, linkedEmail } : {}),
               isActive,
-              linkedEmail,
             },
             storeNameMap,
             kioskNameMap
@@ -8905,12 +9447,12 @@ export function useRealtimeSync() {
       firebaseUser,
       currentUser?.department,
       currentUser?.storeId,
-      sessionCapabilities.canApproveGoogleLink,
       sessionCapabilities.role,
       sessionCapabilities.assignedStoreIds,
       staffProfilesRaw,
       staffPrivateMap,
       stores,
+      jobTitles,
       takeawayKiosks,
       kioskShifts,
       kioskAttendances,
@@ -8938,45 +9480,99 @@ export function useRealtimeSync() {
       assignedKioskIds?: string[],
       assignedStoreIds?: string[],
       allowedWorkspacesInput?: AppModuleId[],
-      defaultWorkspaceInput?: AppModuleId
+      defaultWorkspaceInput?: AppModuleId,
+      canViewCatalogsInput?: boolean
     ) => {
       if (!firebaseUser) throw new Error('Bạn chưa đăng nhập.');
       if (!sessionCapabilities.canApproveGoogleLink) {
-        throw new Error('Chỉ Quản trị viên mới có quyền duyệt gán tài khoản Google.');
+        throw new Error('Chỉ Quản trị viên, Chủ đầu tư hoặc Quản lý chuỗi mới có quyền duyệt gán tài khoản Google.');
       }
       assertValidId(staffId, 'ID nhân sự');
       assertValidId(targetUid, 'UID Google');
       const staff = staffProfilesRaw.find((u) => u.id === staffId);
       if (!staff) throw new Error('Không tìm thấy hồ sơ nhân sự.');
-      const staffPriv = staffPrivateMap[staffId];
 
-      const finalRole: UserRole =
+      const actorRole = normalizeUserRole(sessionCapabilities.role);
+      const isFullAdmin = isFullAdminRole(actorRole);
+      if (!isFullAdmin) {
+        if (staff.linkedUid) {
+          throw new Error('Hồ sơ nhân sự này đã được liên kết với tài khoản Google khác.');
+        }
+        const inScope = canManagerManageStaff({
+          actorRole,
+          actorUid: firebaseUser.uid,
+          actorStoreId: currentUser?.storeId,
+          actorDepartment: currentUser?.department,
+          actorAssignedStoreIds: sessionCapabilities.assignedStoreIds,
+          target: staff,
+        });
+        if (!inScope || !canActorManageRoleRank(actorRole, staff.role)) {
+          throw new Error('Bạn chỉ được gán tài khoản Google vào hồ sơ chưa liên kết thuộc phạm vi quản lý của mình.');
+        }
+      }
+
+      const staffPriv = isFullAdmin ? staffPrivateMap[staffId] : undefined;
+
+      const requestedRole: UserRole =
         assignedRole && VALID_ROLES.includes(assignedRole) ? assignedRole : staff.role;
-      const finalCanScheduleOpenings =
-        canScheduleOpenings !== undefined
+      if (!isFullAdmin && !canActorManageRoleRank(actorRole, requestedRole)) {
+        throw new Error('Bạn không thể gán vai trò ngang bằng hoặc cao hơn cấp bậc của mình.');
+      }
+      const finalRole = requestedRole;
+      const finalCanScheduleOpenings = canEditSchedulePermissionRole(actorRole)
+        ? canScheduleOpenings !== undefined
           ? resolveCanScheduleOpenings(finalRole, canScheduleOpenings)
           : finalRole === staff.role
           ? resolveCanScheduleOpenings(finalRole, staff.canScheduleOpenings)
-          : resolveCanScheduleOpenings(finalRole);
-      const finalCanGoOpening =
-        canGoOpening !== undefined
+          : resolveCanScheduleOpenings(finalRole)
+        : resolveCanScheduleOpenings(finalRole, false);
+      const finalCanGoOpening = canEditGoOpeningRole(actorRole)
+        ? canGoOpening !== undefined
           ? resolveCanGoOpening(canGoOpening)
-          : resolveCanGoOpening(staff.canGoOpening);
+          : resolveCanGoOpening(staff.canGoOpening)
+        : resolveCanGoOpening(staff.canGoOpening);
+      const canCustomizeWorkspaces = canActorEditWorkspacesForRole(actorRole, finalRole);
       const finalAllowedWorkspaces =
-        allowedWorkspacesInput !== undefined
+        canCustomizeWorkspaces && allowedWorkspacesInput !== undefined
           ? sanitizeAllowedWorkspaces(allowedWorkspacesInput)
           : resolveAllowedWorkspaces(staff.allowedWorkspaces);
       const finalDefaultWorkspace = resolveDefaultWorkspace(
-        defaultWorkspaceInput !== undefined ? defaultWorkspaceInput : staff.defaultWorkspace,
+        canCustomizeWorkspaces && defaultWorkspaceInput !== undefined
+          ? defaultWorkspaceInput
+          : staff.defaultWorkspace,
         finalAllowedWorkspaces
       );
-      const finalAssignedStoreIds = canSelectMultipleStoresRole(finalRole)
-        ? resolveEffectiveUserStoreIds({
-            assignedStoreIds:
-              assignedStoreIds !== undefined ? assignedStoreIds : staff.assignedStoreIds,
-            storeId: assignedStoreIds !== undefined ? '' : staff.storeId,
-          })
-        : [];
+
+      const actorAllowedStores = resolveEffectiveUserStoreIds({
+        assignedStoreIds: sessionCapabilities.assignedStoreIds,
+        storeId: currentUser?.storeId,
+      });
+      const existingEffectiveStores = resolveEffectiveUserStoreIds(staff);
+      let finalAssignedStoreIds: string[] = [];
+      if (canSelectMultipleStoresRole(finalRole)) {
+        const candidateStores =
+          assignedStoreIds !== undefined
+            ? sanitizeStoreIds(assignedStoreIds)
+            : existingEffectiveStores;
+        if (!isFullAdmin && actorRole === 'chain_manager' && actorAllowedStores.length > 0) {
+          if (
+            assignedStoreIds !== undefined &&
+            candidateStores.some((sid) => !actorAllowedStores.includes(sid))
+          ) {
+            throw new Error('Bạn chỉ được gán đơn vị thuộc phạm vi quản lý của mình.');
+          }
+          finalAssignedStoreIds =
+            assignedStoreIds !== undefined
+              ? mergeScopedStoreAssignments({
+                  existingStoreIds: existingEffectiveStores,
+                  selectedScopedStoreIds: candidateStores,
+                  actorAllowedStoreIds: actorAllowedStores,
+                })
+              : existingEffectiveStores;
+        } else {
+          finalAssignedStoreIds = candidateStores;
+        }
+      }
       const finalPrimaryStoreId = finalAssignedStoreIds[0] || '';
       const finalAssignedKioskIds =
         finalRole === 'chain_manager' || finalRole === 'store_manager'
@@ -8987,12 +9583,20 @@ export function useRealtimeSync() {
               kiosks: takeawayKiosks,
             })
           : [];
+      const finalCanViewCatalogs = canEditCatalogViewPermissionRole(actorRole)
+        ? resolveCanViewCatalogs(
+            finalRole,
+            canViewCatalogsInput !== undefined ? canViewCatalogsInput : staff.canViewCatalogs
+          )
+        : resolveCanViewCatalogs(finalRole, staff.canViewCatalogs);
       const cleanEmail = clampString(targetEmail, 200).toLowerCase();
       const nextTeamUids = boundTeamUids([...activeTeamUids, targetUid]);
 
       try {
         const existingMemberSnap = await getDoc(doc(db, 'members', targetUid)).catch(() => null);
-        const existingAdminSnap = await getDoc(doc(db, 'admins', targetUid)).catch(() => null);
+        const existingAdminSnap = isFullAdmin
+          ? await getDoc(doc(db, 'admins', targetUid)).catch(() => null)
+          : null;
 
         const ops: Array<(batch: WriteBatch) => void> = [
           (batch) =>
@@ -9000,6 +9604,7 @@ export function useRealtimeSync() {
               role: finalRole,
               canScheduleOpenings: finalCanScheduleOpenings,
               canGoOpening: finalCanGoOpening,
+              canViewCatalogs: finalCanViewCatalogs,
               allowedWorkspaces: finalAllowedWorkspaces,
               defaultWorkspace: finalDefaultWorkspace,
               storeId: finalPrimaryStoreId,
@@ -9010,24 +9615,34 @@ export function useRealtimeSync() {
               teamUids: nextTeamUids,
               updatedAt: serverTimestamp(),
             }),
-          (batch) =>
-            batch.set(
-              doc(db, 'staffPrivate', staffId),
-              {
-                staffId,
-                phone: staffPriv?.phone || '',
+          (batch) => {
+            if (isFullAdmin) {
+              batch.set(
+                doc(db, 'staffPrivate', staffId),
+                {
+                  staffId,
+                  phone: staffPriv?.phone || '',
+                  email: cleanEmail,
+                  linkedUid: targetUid,
+                  updatedAt: serverTimestamp(),
+                },
+                { merge: true }
+              );
+            } else {
+              batch.update(doc(db, 'staffPrivate', staffId), {
                 email: cleanEmail,
                 linkedUid: targetUid,
                 updatedAt: serverTimestamp(),
-              },
-              { merge: true }
-            ),
+              });
+            }
+          },
           (batch) => {
             if (existingMemberSnap?.exists()) {
               batch.update(doc(db, 'members', targetUid), {
                 staffId,
                 role: finalRole,
                 canScheduleOpenings: finalCanScheduleOpenings,
+                canViewCatalogs: finalCanViewCatalogs,
                 allowedWorkspaces: finalAllowedWorkspaces,
                 defaultWorkspace: finalDefaultWorkspace,
                 assignedStoreIds: finalAssignedStoreIds,
@@ -9041,6 +9656,7 @@ export function useRealtimeSync() {
                 staffId,
                 role: finalRole,
                 canScheduleOpenings: finalCanScheduleOpenings,
+                canViewCatalogs: finalCanViewCatalogs,
                 allowedWorkspaces: finalAllowedWorkspaces,
                 defaultWorkspace: finalDefaultWorkspace,
                 assignedStoreIds: finalAssignedStoreIds,
@@ -9054,18 +9670,20 @@ export function useRealtimeSync() {
           },
         ];
 
-        if (finalRole === 'admin') {
-          if (!existingAdminSnap?.exists()) {
-            ops.push((batch) =>
-              batch.set(doc(db, 'admins', targetUid), {
-                uid: targetUid,
-                createdBy: firebaseUser.uid,
-                createdAt: serverTimestamp(),
-              })
-            );
+        if (isFullAdmin) {
+          if (finalRole === 'admin') {
+            if (!existingAdminSnap?.exists()) {
+              ops.push((batch) =>
+                batch.set(doc(db, 'admins', targetUid), {
+                  uid: targetUid,
+                  createdBy: firebaseUser.uid,
+                  createdAt: serverTimestamp(),
+                })
+              );
+            }
+          } else if (targetUid !== firebaseUser.uid && existingAdminSnap?.exists()) {
+            ops.push((batch) => batch.delete(doc(db, 'admins', targetUid)));
           }
-        } else if (targetUid !== firebaseUser.uid && existingAdminSnap?.exists()) {
-          ops.push((batch) => batch.delete(doc(db, 'admins', targetUid)));
         }
 
         ops.push((batch) =>
@@ -9095,41 +9713,45 @@ export function useRealtimeSync() {
         }
 
         await commitInChunks(ops);
-        await syncTeamUidsEverywhere(targetUid);
+        await syncTeamUidsEverywhere(targetUid).catch(() => {});
 
-        // Backfill recipientUid on existing notifications & conversations for this staff member
+        // Backfill recipientUid on existing notifications & conversations for this staff member (best-effort)
         if (sessionCapabilities.canManageUsers) {
-          const [allNotifs, allConvs] = await Promise.all([
-            getDocs(query(collection(db, 'notifications'), where('recipientUserId', '==', staffId))),
-            getDocs(query(collection(db, 'conversations'), where('memberIds', 'array-contains', staffId))).catch(() => null),
-          ]);
-          if (!allNotifs.empty) {
-            await commitInChunks(
-              allNotifs.docs.map((d) => (batch) =>
-                batch.update(d.ref, { recipientUid: targetUid, updatedAt: serverTimestamp() })
-              )
-            );
-          }
-          if (allConvs && !allConvs.empty) {
-            const convBackfillOps: Array<(batch: WriteBatch) => void> = [];
-            for (const d of allConvs.docs) {
-              const data = d.data();
-              const existingMemberUids = Array.isArray(data.memberUids) ? (data.memberUids as string[]) : [];
-              const existingAdminIds = Array.isArray(data.adminUserIds) ? (data.adminUserIds as string[]) : [];
-              const existingAdminUids = Array.isArray(data.adminUids) ? (data.adminUids as string[]) : [];
-              const needMember = !existingMemberUids.includes(targetUid);
-              const needAdmin = existingAdminIds.includes(staffId) && !existingAdminUids.includes(targetUid);
-              if (needMember || needAdmin) {
-                convBackfillOps.push((batch) =>
-                  batch.update(d.ref, {
-                    memberUids: boundTeamUids([...existingMemberUids, targetUid]),
-                    ...(needAdmin ? { adminUids: boundTeamUids([...existingAdminUids, targetUid]) } : {}),
-                    updatedAt: serverTimestamp(),
-                  })
-                );
-              }
+          try {
+            const [allNotifs, allConvs] = await Promise.all([
+              getDocs(query(collection(db, 'notifications'), where('recipientUserId', '==', staffId))).catch(() => null),
+              getDocs(query(collection(db, 'conversations'), where('memberIds', 'array-contains', staffId))).catch(() => null),
+            ]);
+            if (allNotifs && !allNotifs.empty) {
+              await commitInChunks(
+                allNotifs.docs.map((d) => (batch) =>
+                  batch.update(d.ref, { recipientUid: targetUid, updatedAt: serverTimestamp() })
+                )
+              );
             }
-            await commitInChunks(convBackfillOps);
+            if (allConvs && !allConvs.empty) {
+              const convBackfillOps: Array<(batch: WriteBatch) => void> = [];
+              for (const d of allConvs.docs) {
+                const data = d.data();
+                const existingMemberUids = Array.isArray(data.memberUids) ? (data.memberUids as string[]) : [];
+                const existingAdminIds = Array.isArray(data.adminUserIds) ? (data.adminUserIds as string[]) : [];
+                const existingAdminUids = Array.isArray(data.adminUids) ? (data.adminUids as string[]) : [];
+                const needMember = !existingMemberUids.includes(targetUid);
+                const needAdmin = existingAdminIds.includes(staffId) && !existingAdminUids.includes(targetUid);
+                if (needMember || needAdmin) {
+                  convBackfillOps.push((batch) =>
+                    batch.update(d.ref, {
+                      memberUids: boundTeamUids([...existingMemberUids, targetUid]),
+                      ...(needAdmin ? { adminUids: boundTeamUids([...existingAdminUids, targetUid]) } : {}),
+                      updatedAt: serverTimestamp(),
+                    })
+                  );
+                }
+              }
+              await commitInChunks(convBackfillOps);
+            }
+          } catch {
+            // Non-fatal backfill error for scoped approvers
           }
         }
 
@@ -9147,8 +9769,8 @@ export function useRealtimeSync() {
         });
 
         pushToast({
-          title: 'Đã duyệt & cấp vai trò người dùng',
-          message: `${staff.internalName} (${cleanEmail}) đã được kích hoạt với vai trò mới.`,
+          title: 'Đã duyệt & liên kết tài khoản Google',
+          message: `${staff.internalName} (${cleanEmail}) đã được kích hoạt với quyền mới.`,
           tone: 'success',
         });
       } catch (err) {
@@ -9157,6 +9779,10 @@ export function useRealtimeSync() {
     },
     [
       firebaseUser,
+      currentUser?.storeId,
+      currentUser?.department,
+      sessionCapabilities.role,
+      sessionCapabilities.assignedStoreIds,
       sessionCapabilities.canApproveGoogleLink,
       sessionCapabilities.canManageUsers,
       staffProfilesRaw,
@@ -9189,8 +9815,8 @@ export function useRealtimeSync() {
       phone: string;
     }) => {
       if (!firebaseUser) throw new Error('Bạn chưa đăng nhập.');
-      if (!sessionCapabilities.canApproveGoogleLink) {
-        throw new Error('Chỉ Quản trị viên mới có quyền duyệt tạo người dùng từ yêu cầu tham gia.');
+      if (!isFullAdminRole(sessionCapabilities.role)) {
+        throw new Error('Chỉ Quản trị viên hệ thống mới có quyền tạo mới đồng thời khi duyệt Google.');
       }
       assertValidId(data.uid, 'UID Google');
       const internalName = clampString(data.internalName, 120);
@@ -9239,6 +9865,7 @@ export function useRealtimeSync() {
 
       const canScheduleOpenings = resolveCanScheduleOpenings(data.role, data.canScheduleOpenings);
       const canGoOpening = resolveCanGoOpening(data.canGoOpening);
+      const canViewCatalogs = canManageCatalogRole(data.role);
       const allowedWorkspaces =
         data.allowedWorkspaces !== undefined
           ? sanitizeAllowedWorkspaces(data.allowedWorkspaces)
@@ -9271,6 +9898,7 @@ export function useRealtimeSync() {
           role: data.role,
           canScheduleOpenings,
           canGoOpening,
+          canViewCatalogs,
           allowedWorkspaces,
           defaultWorkspace,
           assignedStoreIds,
@@ -9316,6 +9944,7 @@ export function useRealtimeSync() {
             staffId,
             role: data.role,
             canScheduleOpenings,
+            canViewCatalogs,
             allowedWorkspaces,
             defaultWorkspace,
             assignedStoreIds,
@@ -9329,6 +9958,7 @@ export function useRealtimeSync() {
             staffId,
             role: data.role,
             canScheduleOpenings,
+            canViewCatalogs,
             allowedWorkspaces,
             defaultWorkspace,
             assignedStoreIds,
@@ -9379,7 +10009,7 @@ export function useRealtimeSync() {
     },
     [
       firebaseUser,
-      sessionCapabilities.canApproveGoogleLink,
+      sessionCapabilities.role,
       staffProfilesRaw,
       staffCodeConfig,
       stores,
@@ -9394,7 +10024,7 @@ export function useRealtimeSync() {
   const dismissJoinRequest = useCallback(
     async (uid: string) => {
       if (!sessionCapabilities.canApproveGoogleLink) {
-        throw new Error('Chỉ Quản trị viên mới có quyền từ chối yêu cầu tham gia.');
+        throw new Error('Chỉ Quản trị viên, Chủ đầu tư hoặc Quản lý chuỗi mới có quyền từ chối yêu cầu tham gia.');
       }
       assertValidId(uid, 'UID');
       const existingReq = joinRequests.find((r) => r.uid === uid);
@@ -9417,8 +10047,8 @@ export function useRealtimeSync() {
 
   const deleteUser = useCallback(
     async (id: string) => {
-      if (!sessionCapabilities.canApproveGoogleLink) {
-        throw new Error('Chỉ Quản trị viên mới có quyền xóa hồ sơ nhân sự.');
+      if (!isFullAdminRole(sessionCapabilities.role)) {
+        throw new Error('Chỉ Quản trị viên hệ thống mới có quyền xóa hồ sơ nhân sự.');
       }
       assertValidId(id, 'ID người dùng');
       if (currentUser && id === currentUser.id) {
@@ -9484,7 +10114,7 @@ export function useRealtimeSync() {
       }
     },
     [
-      sessionCapabilities.canApproveGoogleLink,
+      sessionCapabilities.role,
       currentUser,
       staffProfilesRaw,
       assignments,
@@ -9500,14 +10130,26 @@ export function useRealtimeSync() {
   const createStore = useCallback(
     async (payload: TakeawayStorePayloadInput) => {
       if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
-      if (!sessionCapabilities.canManageTakeawayChain) {
-        throw new Error('Chỉ Quản trị viên hoặc Owner mới có quyền tạo Đơn vị mới.');
+      if (!sessionCapabilities.canManageCatalogs) {
+        throw new Error('Chỉ Quản trị viên hoặc Quản lý chuỗi mới có quyền tạo Đơn vị mới.');
       }
 
       const unitType: UnitType = normalizeUnitType(payload.unitType);
       const name = clampString(payload.name, 120);
       let code = clampString(payload.code, 40).toUpperCase();
       const address = clampString(payload.address, 400);
+      const lat = unitType === 'department' ? null : clampCoord(payload.lat, -90, 90);
+      const lng = unitType === 'department' ? null : clampCoord(payload.lng, -180, 180);
+      const safeInputMapsUrl = unitType === 'department' ? '' : sanitizeSafeHttpUrl(payload.mapsUrl, 1000);
+      const mapsUrl =
+        unitType === 'department'
+          ? ''
+          : safeInputMapsUrl ||
+            (lat !== null && lng !== null ? `https://www.google.com/maps/search/?api=1&query=${lat},${lng}` : '');
+      const radiusMeters = unitType === 'department' ? 80 : clampRadiusMeters(payload.radiusMeters ?? 80);
+      const checkInNotice = unitType === 'department' ? '' : clampString(payload.checkInNotice || '', 1500);
+      const shiftTemplates =
+        unitType === 'department' ? [] : sanitizeShiftTemplates(payload.shiftTemplates || []);
       const notes = clampString(payload.notes, 1000);
       if (!name) throw new Error('Vui lòng nhập tên Đơn vị.');
       if (!code) {
@@ -9527,6 +10169,12 @@ export function useRealtimeSync() {
           name,
           unitType,
           address,
+          lat,
+          lng,
+          mapsUrl,
+          radiusMeters,
+          checkInNotice,
+          shiftTemplates,
           notes,
           isActive: payload.isActive !== false,
           createdBy: currentUser.id,
@@ -9536,7 +10184,7 @@ export function useRealtimeSync() {
           updatedAt: serverTimestamp(),
         });
         void recordAuditLog({
-          module: 'config',
+          module: 'catalog',
           actionType: 'unit_create',
           targetType: 'unit',
           targetId: storeId,
@@ -9550,7 +10198,7 @@ export function useRealtimeSync() {
         });
         pushToast({
           title: `Đã tạo ${unitTypeLabel(unitType)} mới`,
-          message: `${code ? `${code} — ` : ''}${name} đã sẵn sàng gán quầy & nhân sự.`,
+          message: `${code ? `${code} — ` : ''}${name} đã sẵn sàng gán ca làm & nhân sự.`,
           tone: 'success',
         });
       } catch (err) {
@@ -9560,7 +10208,7 @@ export function useRealtimeSync() {
     [
       firebaseUser,
       currentUser,
-      sessionCapabilities.canManageTakeawayChain,
+      sessionCapabilities.canManageCatalogs,
       stores,
       activeTeamUids,
       recordAuditLog,
@@ -9572,20 +10220,46 @@ export function useRealtimeSync() {
     async (id: string, payload: TakeawayStorePayloadInput) => {
       if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
       assertValidId(id, 'ID Đơn vị');
-      const canEditScopedStore =
-        sessionCapabilities.canManageTakeawayChain ||
-        (sessionCapabilities.role === 'chain_manager' &&
-          Boolean(sessionCapabilities.assignedStoreIds?.includes(id)));
-      if (!canEditScopedStore) {
-        throw new Error('Bạn chỉ có quyền sửa các Cửa hàng thuộc phạm vi quản lý của mình.');
-      }
       const existing = stores.find((s) => s.id === id);
       if (!existing) throw new Error('Không tìm thấy Đơn vị.');
+
+      const isScopedUnitMgr =
+        (sessionCapabilities.role === 'store_manager' || sessionCapabilities.role === 'shop_manager') &&
+        (sessionCapabilities.assignedStoreIds?.includes(id) || currentUser.storeId === id);
+
+      if (!sessionCapabilities.canManageCatalogs && !isScopedUnitMgr) {
+        throw new Error('Bạn không có quyền chỉnh sửa cấu hình Đơn vị này.');
+      }
 
       const unitType: UnitType = normalizeUnitType(payload.unitType ?? existing.unitType);
       const name = clampString(payload.name, 120);
       const code = clampString(payload.code, 40).toUpperCase();
       const address = clampString(payload.address, 400);
+      const lat = unitType === 'department' ? null : clampCoord(payload.lat, -90, 90);
+      const lng = unitType === 'department' ? null : clampCoord(payload.lng, -180, 180);
+      const safeInputMapsUrl = unitType === 'department' ? '' : sanitizeSafeHttpUrl(payload.mapsUrl, 1000);
+      const mapsUrl =
+        unitType === 'department'
+          ? ''
+          : safeInputMapsUrl ||
+            (lat !== null && lng !== null ? `https://www.google.com/maps/search/?api=1&query=${lat},${lng}` : '');
+      const radiusMeters =
+        unitType === 'department'
+          ? 80
+          : clampRadiusMeters(payload.radiusMeters ?? existing.radiusMeters ?? 80);
+      const checkInNotice =
+        unitType === 'department'
+          ? ''
+          : clampString(
+              payload.checkInNotice !== undefined ? payload.checkInNotice : existing.checkInNotice || '',
+              1500
+            );
+      const shiftTemplates =
+        unitType === 'department'
+          ? []
+          : sanitizeShiftTemplates(
+              payload.shiftTemplates !== undefined ? payload.shiftTemplates : existing.shiftTemplates || []
+            );
       const notes = clampString(payload.notes, 1000);
       if (!name) throw new Error('Tên Đơn vị không được để trống.');
       const nameKey = normalizeStoreNameKey(name);
@@ -9596,22 +10270,39 @@ export function useRealtimeSync() {
       try {
         const ops: Array<(batch: WriteBatch) => void> = [
           (batch) =>
-            batch.update(doc(db, 'stores', id), {
-              code,
-              name,
-              unitType,
-              address,
-              notes,
-              isActive: payload.isActive !== false,
-              ...(sessionCapabilities.canManageTakeawayChain ? { teamUids: activeTeamUids } : {}),
-              updatedAt: serverTimestamp(),
-            }),
+            batch.update(
+              doc(db, 'stores', id),
+              sessionCapabilities.canManageCatalogs
+                ? {
+                    code,
+                    name,
+                    unitType,
+                    address,
+                    lat,
+                    lng,
+                    mapsUrl,
+                    radiusMeters,
+                    checkInNotice,
+                    shiftTemplates,
+                    notes,
+                    isActive: payload.isActive !== false,
+                    teamUids: activeTeamUids,
+                    updatedAt: serverTimestamp(),
+                  }
+                : {
+                    radiusMeters,
+                    checkInNotice,
+                    shiftTemplates,
+                    updatedAt: serverTimestamp(),
+                  }
+            ),
         ];
 
-        if (sessionCapabilities.canManageUsers && name !== existing.name) {
+        if (sessionCapabilities.canManageUsers && sessionCapabilities.canManageCatalogs && name !== existing.name) {
           for (const p of staffProfilesRaw) {
             const canSyncDept =
-              sessionCapabilities.canApproveGoogleLink ||
+              isFullAdminRole(sessionCapabilities.role) ||
+              sessionCapabilities.role === 'owner' ||
               canManagerManageStaff({
                 actorRole: sessionCapabilities.role,
                 actorUid: firebaseUser.uid,
@@ -9632,7 +10323,7 @@ export function useRealtimeSync() {
 
         await commitInChunks(ops);
         void recordAuditLog({
-          module: 'config',
+          module: 'catalog',
           actionType: 'unit_update',
           targetType: 'unit',
           targetId: id,
@@ -9660,8 +10351,7 @@ export function useRealtimeSync() {
     [
       firebaseUser,
       currentUser,
-      sessionCapabilities.canApproveGoogleLink,
-      sessionCapabilities.canManageTakeawayChain,
+      sessionCapabilities.canManageCatalogs,
       sessionCapabilities.role,
       sessionCapabilities.assignedStoreIds,
       sessionCapabilities.canManageUsers,
@@ -9676,12 +10366,8 @@ export function useRealtimeSync() {
   const toggleStoreActive = useCallback(
     async (id: string, isActive: boolean) => {
       assertValidId(id, 'ID Đơn vị');
-      const canEditScopedStore =
-        sessionCapabilities.canManageTakeawayChain ||
-        (sessionCapabilities.role === 'chain_manager' &&
-          Boolean(sessionCapabilities.assignedStoreIds?.includes(id)));
-      if (!canEditScopedStore) {
-        throw new Error('Bạn không có quyền thay đổi trạng thái Đơn vị này.');
+      if (!sessionCapabilities.canManageCatalogs) {
+        throw new Error('Chỉ Quản trị viên hoặc Quản lý chuỗi mới có quyền thay đổi trạng thái Đơn vị.');
       }
       const existing = stores.find((s) => s.id === id);
       try {
@@ -9690,7 +10376,7 @@ export function useRealtimeSync() {
           updatedAt: serverTimestamp(),
         });
         void recordAuditLog({
-          module: 'config',
+          module: 'catalog',
           actionType: 'unit_toggle',
           targetType: 'unit',
           targetId: id,
@@ -9715,20 +10401,13 @@ export function useRealtimeSync() {
         handleFirestoreError(err, OperationType.UPDATE, `stores/${id}`);
       }
     },
-    [
-      sessionCapabilities.canManageTakeawayChain,
-      sessionCapabilities.role,
-      sessionCapabilities.assignedStoreIds,
-      stores,
-      recordAuditLog,
-      pushToast,
-    ]
+    [sessionCapabilities.canManageCatalogs, stores, recordAuditLog, pushToast]
   );
 
   const deleteStore = useCallback(
     async (id: string) => {
-      if (!sessionCapabilities.canManageTakeawayChain) {
-        throw new Error('Chỉ Quản trị viên hoặc Owner mới có quyền xóa Đơn vị.');
+      if (!sessionCapabilities.canManageCatalogs) {
+        throw new Error('Chỉ Quản trị viên hoặc Quản lý chuỗi mới có quyền xóa Đơn vị.');
       }
       assertValidId(id, 'ID Đơn vị');
       const existing = stores.find((s) => s.id === id);
@@ -9741,7 +10420,7 @@ export function useRealtimeSync() {
       try {
         await deleteDoc(doc(db, 'stores', id));
         void recordAuditLog({
-          module: 'config',
+          module: 'catalog',
           actionType: 'unit_delete',
           targetType: 'unit',
           targetId: id,
@@ -9767,13 +10446,565 @@ export function useRealtimeSync() {
       }
     },
     [
-      sessionCapabilities.canManageTakeawayChain,
+      sessionCapabilities.canManageCatalogs,
       stores,
       takeawayKiosks,
       staffProfilesRaw,
       recordAuditLog,
       pushToast,
     ]
+  );
+
+  // --- DANH MUC DUNG CHUNG: CA LAM VIEC / CHUC DANH / LOAI NGAY NGHI ---
+
+  const createShiftCatalog = useCallback(
+    async (payload: ShiftCatalogPayloadInput) => {
+      if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      if (!sessionCapabilities.canManageCatalogs) {
+        throw new Error('Chỉ Quản trị viên hoặc Quản lý chuỗi mới có quyền tạo Ca làm việc.');
+      }
+      const name = clampString(payload.name, 80);
+      const code = clampString(payload.code, 40).toUpperCase();
+      const startTime = validateTimeHHmm(payload.startTime, 'Giờ bắt đầu');
+      const endTime = validateTimeHHmm(payload.endTime, 'Giờ kết thúc');
+      const earlyCheckInMinutes = Math.max(0, Math.min(180, Math.round(Number(payload.earlyCheckInMinutes) || 0)));
+      const lateGraceMinutes = Math.max(0, Math.min(180, Math.round(Number(payload.lateGraceMinutes) || 0)));
+      const notes = clampString(payload.notes, 500);
+      if (!name) throw new Error('Vui lòng nhập tên Ca làm việc.');
+      const nameKey = normalizeStoreNameKey(name);
+      if (shiftCatalogs.some((s) => normalizeStoreNameKey(s.name) === nameKey)) {
+        throw new Error('Tên Ca làm việc này đã tồn tại.');
+      }
+
+      const id = `shc_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+      try {
+        await setDoc(doc(db, 'shiftCatalogs', id), {
+          id,
+          code,
+          name,
+          startTime,
+          endTime,
+          earlyCheckInMinutes,
+          lateGraceMinutes,
+          notes,
+          isActive: payload.isActive !== false,
+          createdBy: currentUser.id,
+          createdByUid: firebaseUser.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        void recordAuditLog({
+          module: 'catalog',
+          actionType: 'shift_catalog_create',
+          targetType: 'shift_catalog',
+          targetId: id,
+          targetLabel: code ? `${code} · ${name}` : name,
+          changes: [
+            createAuditChange('name', 'Tên ca', '', name)!,
+            createAuditChange('time', 'Khung giờ', '', `${startTime} – ${endTime}`)!,
+          ],
+          summary: `Tạo ca làm việc mẫu ${name} (${startTime} – ${endTime})`,
+        });
+        pushToast({
+          title: 'Đã thêm Ca làm việc',
+          message: `${name} (${startTime} – ${endTime}) đã sẵn sàng sử dụng.`,
+          tone: 'success',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `shiftCatalogs/${id}`);
+      }
+    },
+    [firebaseUser, currentUser, sessionCapabilities.canManageCatalogs, shiftCatalogs, recordAuditLog, pushToast]
+  );
+
+  const updateShiftCatalog = useCallback(
+    async (id: string, payload: ShiftCatalogPayloadInput) => {
+      if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      assertValidId(id, 'ID Ca làm việc');
+      if (!sessionCapabilities.canManageCatalogs) {
+        throw new Error('Chỉ Quản trị viên hoặc Quản lý chuỗi mới có quyền sửa Ca làm việc.');
+      }
+      const existing = shiftCatalogs.find((s) => s.id === id);
+      if (!existing) throw new Error('Không tìm thấy Ca làm việc.');
+
+      const name = clampString(payload.name, 80);
+      const code = clampString(payload.code, 40).toUpperCase();
+      const startTime = validateTimeHHmm(payload.startTime, 'Giờ bắt đầu');
+      const endTime = validateTimeHHmm(payload.endTime, 'Giờ kết thúc');
+      const earlyCheckInMinutes = Math.max(0, Math.min(180, Math.round(Number(payload.earlyCheckInMinutes) || 0)));
+      const lateGraceMinutes = Math.max(0, Math.min(180, Math.round(Number(payload.lateGraceMinutes) || 0)));
+      const notes = clampString(payload.notes, 500);
+      if (!name) throw new Error('Tên Ca làm việc không được để trống.');
+      const nameKey = normalizeStoreNameKey(name);
+      if (shiftCatalogs.some((s) => s.id !== id && normalizeStoreNameKey(s.name) === nameKey)) {
+        throw new Error('Tên Ca làm việc này đã tồn tại.');
+      }
+
+      try {
+        await updateDoc(doc(db, 'shiftCatalogs', id), {
+          code,
+          name,
+          startTime,
+          endTime,
+          earlyCheckInMinutes,
+          lateGraceMinutes,
+          notes,
+          isActive: payload.isActive !== false,
+          updatedAt: serverTimestamp(),
+        });
+        const changes = [
+          createAuditChange('code', 'Mã ca', existing.code, code),
+          createAuditChange('name', 'Tên ca', existing.name, name),
+          createAuditChange('time', 'Khung giờ', `${existing.startTime} – ${existing.endTime}`, `${startTime} – ${endTime}`),
+          createAuditChange('isActive', 'Trạng thái', existing.isActive ? 'Bật' : 'Tắt', payload.isActive !== false ? 'Bật' : 'Tắt'),
+        ].filter((c): c is AuditLogChangeItem => Boolean(c));
+        void recordAuditLog({
+          module: 'catalog',
+          actionType: 'shift_catalog_update',
+          targetType: 'shift_catalog',
+          targetId: id,
+          targetLabel: code ? `${code} · ${name}` : name,
+          changes,
+          summary: `Cập nhật ca làm việc ${name} (${startTime} – ${endTime})`,
+        });
+        pushToast({
+          title: 'Đã cập nhật Ca làm việc',
+          message: `Thông tin ca ${name} đã được lưu.`,
+          tone: 'success',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `shiftCatalogs/${id}`);
+      }
+    },
+    [firebaseUser, currentUser, sessionCapabilities.canManageCatalogs, shiftCatalogs, recordAuditLog, pushToast]
+  );
+
+  const toggleShiftCatalogActive = useCallback(
+    async (id: string, isActive: boolean) => {
+      assertValidId(id, 'ID Ca làm việc');
+      if (!sessionCapabilities.canManageCatalogs) {
+        throw new Error('Chỉ Quản trị viên hoặc Quản lý chuỗi mới có quyền bật/tắt Ca làm việc.');
+      }
+      const existing = shiftCatalogs.find((s) => s.id === id);
+      try {
+        await updateDoc(doc(db, 'shiftCatalogs', id), {
+          isActive,
+          updatedAt: serverTimestamp(),
+        });
+        void recordAuditLog({
+          module: 'catalog',
+          actionType: 'shift_catalog_toggle',
+          targetType: 'shift_catalog',
+          targetId: id,
+          targetLabel: existing ? `${existing.code ? `${existing.code} · ` : ''}${existing.name}` : id,
+          changes: [
+            createAuditChange(
+              'isActive',
+              'Trạng thái',
+              existing?.isActive ? 'Đang hoạt động' : 'Tạm ngưng',
+              isActive ? 'Đang hoạt động' : 'Tạm ngưng'
+            )!,
+          ],
+          summary: `${isActive ? 'Kích hoạt' : 'Tạm ngưng'} ca làm việc ${existing?.name || id}`,
+        });
+        pushToast({
+          title: isActive ? 'Đã bật Ca làm việc' : 'Đã tắt Ca làm việc',
+          message: isActive ? 'Ca làm việc sẵn sàng sử dụng khi phân ca.' : 'Ca làm việc đã chuyển trạng thái tạm ngưng.',
+          tone: 'info',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `shiftCatalogs/${id}`);
+      }
+    },
+    [sessionCapabilities.canManageCatalogs, shiftCatalogs, recordAuditLog, pushToast]
+  );
+
+  const deleteShiftCatalog = useCallback(
+    async (id: string) => {
+      assertValidId(id, 'ID Ca làm việc');
+      if (!sessionCapabilities.canManageCatalogs) {
+        throw new Error('Chỉ Quản trị viên hoặc Quản lý chuỗi mới có quyền xóa Ca làm việc.');
+      }
+      const existing = shiftCatalogs.find((s) => s.id === id);
+      try {
+        await deleteDoc(doc(db, 'shiftCatalogs', id));
+        void recordAuditLog({
+          module: 'catalog',
+          actionType: 'shift_catalog_delete',
+          targetType: 'shift_catalog',
+          targetId: id,
+          targetLabel: existing?.name || id,
+          changes: [createAuditChange('shiftCatalog', 'Ca làm việc', existing?.name || id, 'Đã xóa')!],
+          summary: `Xóa ca làm việc ${existing?.name || id}`,
+        });
+        pushToast({
+          title: 'Đã xóa Ca làm việc',
+          message: 'Ca làm việc đã được gỡ khỏi danh mục.',
+          tone: 'info',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `shiftCatalogs/${id}`);
+      }
+    },
+    [sessionCapabilities.canManageCatalogs, shiftCatalogs, recordAuditLog, pushToast]
+  );
+
+  const createJobTitle = useCallback(
+    async (payload: JobTitlePayloadInput) => {
+      if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      if (!sessionCapabilities.canManageCatalogs) {
+        throw new Error('Chỉ Quản trị viên hoặc Quản lý chuỗi mới có quyền tạo Chức danh.');
+      }
+      const name = clampString(payload.name, 120);
+      const code = clampString(payload.code, 40).toUpperCase();
+      const notes = clampString(payload.notes, 500);
+      if (!name) throw new Error('Vui lòng nhập tên Chức danh.');
+      const nameKey = normalizeStoreNameKey(name);
+      if (jobTitles.some((j) => normalizeStoreNameKey(j.name) === nameKey)) {
+        throw new Error('Tên Chức danh này đã tồn tại.');
+      }
+
+      const id = `job_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+      try {
+        await setDoc(doc(db, 'jobTitles', id), {
+          id,
+          code,
+          name,
+          notes,
+          isActive: payload.isActive !== false,
+          createdBy: currentUser.id,
+          createdByUid: firebaseUser.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        void recordAuditLog({
+          module: 'catalog',
+          actionType: 'job_title_create',
+          targetType: 'job_title',
+          targetId: id,
+          targetLabel: code ? `${code} · ${name}` : name,
+          changes: [createAuditChange('name', 'Tên chức danh', '', name)!],
+          summary: `Tạo chức danh ${name}`,
+        });
+        pushToast({
+          title: 'Đã thêm Chức danh',
+          message: `Chức danh "${name}" đã sẵn sàng gán cho nhân sự.`,
+          tone: 'success',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `jobTitles/${id}`);
+      }
+    },
+    [firebaseUser, currentUser, sessionCapabilities.canManageCatalogs, jobTitles, recordAuditLog, pushToast]
+  );
+
+  const updateJobTitle = useCallback(
+    async (id: string, payload: JobTitlePayloadInput) => {
+      if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      assertValidId(id, 'ID Chức danh');
+      if (!sessionCapabilities.canManageCatalogs) {
+        throw new Error('Chỉ Quản trị viên hoặc Quản lý chuỗi mới có quyền sửa Chức danh.');
+      }
+      const existing = jobTitles.find((j) => j.id === id);
+      if (!existing) throw new Error('Không tìm thấy Chức danh.');
+      const name = clampString(payload.name, 120);
+      const code = clampString(payload.code, 40).toUpperCase();
+      const notes = clampString(payload.notes, 500);
+      if (!name) throw new Error('Tên Chức danh không được để trống.');
+      const nameKey = normalizeStoreNameKey(name);
+      if (jobTitles.some((j) => j.id !== id && normalizeStoreNameKey(j.name) === nameKey)) {
+        throw new Error('Tên Chức danh này đã tồn tại.');
+      }
+
+      try {
+        await updateDoc(doc(db, 'jobTitles', id), {
+          code,
+          name,
+          notes,
+          isActive: payload.isActive !== false,
+          updatedAt: serverTimestamp(),
+        });
+        const changes = [
+          createAuditChange('code', 'Mã chức danh', existing.code, code),
+          createAuditChange('name', 'Tên chức danh', existing.name, name),
+          createAuditChange('notes', 'Ghi chú', existing.notes, notes),
+          createAuditChange('isActive', 'Trạng thái', existing.isActive ? 'Bật' : 'Tắt', payload.isActive !== false ? 'Bật' : 'Tắt'),
+        ].filter((c): c is AuditLogChangeItem => Boolean(c));
+        void recordAuditLog({
+          module: 'catalog',
+          actionType: 'job_title_update',
+          targetType: 'job_title',
+          targetId: id,
+          targetLabel: code ? `${code} · ${name}` : name,
+          changes,
+          summary: `Cập nhật chức danh ${name}`,
+        });
+        pushToast({
+          title: 'Đã cập nhật Chức danh',
+          message: `Thông tin chức danh "${name}" đã được lưu.`,
+          tone: 'success',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `jobTitles/${id}`);
+      }
+    },
+    [firebaseUser, currentUser, sessionCapabilities.canManageCatalogs, jobTitles, recordAuditLog, pushToast]
+  );
+
+  const toggleJobTitleActive = useCallback(
+    async (id: string, isActive: boolean) => {
+      assertValidId(id, 'ID Chức danh');
+      if (!sessionCapabilities.canManageCatalogs) {
+        throw new Error('Chỉ Quản trị viên hoặc Quản lý chuỗi mới có quyền bật/tắt Chức danh.');
+      }
+      const existing = jobTitles.find((j) => j.id === id);
+      try {
+        await updateDoc(doc(db, 'jobTitles', id), {
+          isActive,
+          updatedAt: serverTimestamp(),
+        });
+        void recordAuditLog({
+          module: 'catalog',
+          actionType: 'job_title_toggle',
+          targetType: 'job_title',
+          targetId: id,
+          targetLabel: existing?.name || id,
+          changes: [
+            createAuditChange(
+              'isActive',
+              'Trạng thái',
+              existing?.isActive ? 'Đang hoạt động' : 'Tạm ngưng',
+              isActive ? 'Đang hoạt động' : 'Tạm ngưng'
+            )!,
+          ],
+          summary: `${isActive ? 'Kích hoạt' : 'Tạm ngưng'} chức danh ${existing?.name || id}`,
+        });
+        pushToast({
+          title: isActive ? 'Đã bật Chức danh' : 'Đã tắt Chức danh',
+          message: isActive ? 'Chức danh sẵn sàng gán trong hồ sơ nhân sự.' : 'Chức danh đã chuyển trạng thái tạm ngưng.',
+          tone: 'info',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `jobTitles/${id}`);
+      }
+    },
+    [sessionCapabilities.canManageCatalogs, jobTitles, recordAuditLog, pushToast]
+  );
+
+  const deleteJobTitle = useCallback(
+    async (id: string) => {
+      assertValidId(id, 'ID Chức danh');
+      if (!sessionCapabilities.canManageCatalogs) {
+        throw new Error('Chỉ Quản trị viên hoặc Quản lý chuỗi mới có quyền xóa Chức danh.');
+      }
+      const existing = jobTitles.find((j) => j.id === id);
+      if (staffProfilesRaw.some((u) => u.jobTitleId === id)) {
+        throw new Error('Chức danh đang được gán cho nhân sự. Vui lòng đổi chức danh nhân sự hoặc chọn Tắt thay vì xóa.');
+      }
+      try {
+        await deleteDoc(doc(db, 'jobTitles', id));
+        void recordAuditLog({
+          module: 'catalog',
+          actionType: 'job_title_delete',
+          targetType: 'job_title',
+          targetId: id,
+          targetLabel: existing?.name || id,
+          changes: [createAuditChange('jobTitle', 'Chức danh', existing?.name || id, 'Đã xóa')!],
+          summary: `Xóa chức danh ${existing?.name || id}`,
+        });
+        pushToast({
+          title: 'Đã xóa Chức danh',
+          message: 'Chức danh đã được gỡ khỏi danh mục.',
+          tone: 'info',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `jobTitles/${id}`);
+      }
+    },
+    [sessionCapabilities.canManageCatalogs, jobTitles, staffProfilesRaw, recordAuditLog, pushToast]
+  );
+
+  const createLeaveType = useCallback(
+    async (payload: LeaveTypePayloadInput) => {
+      if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      if (!sessionCapabilities.canManageCatalogs) {
+        throw new Error('Chỉ Quản trị viên hoặc Quản lý chuỗi mới có quyền tạo Loại ngày nghỉ.');
+      }
+      const name = clampString(payload.name, 120);
+      const code = clampString(payload.code, 40).toUpperCase();
+      const notes = clampString(payload.notes, 500);
+      const isPaid = Boolean(payload.isPaid);
+      if (!name) throw new Error('Vui lòng nhập tên Loại ngày nghỉ.');
+      const nameKey = normalizeStoreNameKey(name);
+      if (leaveTypes.some((lt) => normalizeStoreNameKey(lt.name) === nameKey)) {
+        throw new Error('Tên Loại ngày nghỉ này đã tồn tại.');
+      }
+
+      const id = `lvt_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+      try {
+        await setDoc(doc(db, 'leaveTypes', id), {
+          id,
+          code,
+          name,
+          isPaid,
+          notes,
+          isActive: payload.isActive !== false,
+          createdBy: currentUser.id,
+          createdByUid: firebaseUser.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        void recordAuditLog({
+          module: 'catalog',
+          actionType: 'leave_type_create',
+          targetType: 'leave_type',
+          targetId: id,
+          targetLabel: code ? `${code} · ${name}` : name,
+          changes: [
+            createAuditChange('name', 'Loại ngày nghỉ', '', name)!,
+            createAuditChange('isPaid', 'Hưởng lương', '', isPaid ? 'Có lương' : 'Không lương')!,
+          ],
+          summary: `Tạo loại ngày nghỉ ${name}`,
+        });
+        pushToast({
+          title: 'Đã thêm Loại ngày nghỉ',
+          message: `"${name}" đã sẵn sàng sử dụng khi báo lịch off.`,
+          tone: 'success',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `leaveTypes/${id}`);
+      }
+    },
+    [firebaseUser, currentUser, sessionCapabilities.canManageCatalogs, leaveTypes, recordAuditLog, pushToast]
+  );
+
+  const updateLeaveType = useCallback(
+    async (id: string, payload: LeaveTypePayloadInput) => {
+      if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      assertValidId(id, 'ID Loại ngày nghỉ');
+      if (!sessionCapabilities.canManageCatalogs) {
+        throw new Error('Chỉ Quản trị viên hoặc Quản lý chuỗi mới có quyền sửa Loại ngày nghỉ.');
+      }
+      const existing = leaveTypes.find((lt) => lt.id === id);
+      if (!existing) throw new Error('Không tìm thấy Loại ngày nghỉ.');
+      const name = clampString(payload.name, 120);
+      const code = clampString(payload.code, 40).toUpperCase();
+      const notes = clampString(payload.notes, 500);
+      const isPaid = Boolean(payload.isPaid);
+      if (!name) throw new Error('Tên Loại ngày nghỉ không được để trống.');
+      const nameKey = normalizeStoreNameKey(name);
+      if (leaveTypes.some((lt) => lt.id !== id && normalizeStoreNameKey(lt.name) === nameKey)) {
+        throw new Error('Tên Loại ngày nghỉ này đã tồn tại.');
+      }
+
+      try {
+        await updateDoc(doc(db, 'leaveTypes', id), {
+          code,
+          name,
+          isPaid,
+          notes,
+          isActive: payload.isActive !== false,
+          updatedAt: serverTimestamp(),
+        });
+        const changes = [
+          createAuditChange('code', 'Mã loại', existing.code, code),
+          createAuditChange('name', 'Loại ngày nghỉ', existing.name, name),
+          createAuditChange('isPaid', 'Hưởng lương', existing.isPaid ? 'Có lương' : 'Không lương', isPaid ? 'Có lương' : 'Không lương'),
+          createAuditChange('notes', 'Ghi chú', existing.notes, notes),
+          createAuditChange('isActive', 'Trạng thái', existing.isActive ? 'Bật' : 'Tắt', payload.isActive !== false ? 'Bật' : 'Tắt'),
+        ].filter((c): c is AuditLogChangeItem => Boolean(c));
+        void recordAuditLog({
+          module: 'catalog',
+          actionType: 'leave_type_update',
+          targetType: 'leave_type',
+          targetId: id,
+          targetLabel: code ? `${code} · ${name}` : name,
+          changes,
+          summary: `Cập nhật loại ngày nghỉ ${name}`,
+        });
+        pushToast({
+          title: 'Đã cập nhật Loại ngày nghỉ',
+          message: `Thông tin "${name}" đã được lưu.`,
+          tone: 'success',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `leaveTypes/${id}`);
+      }
+    },
+    [firebaseUser, currentUser, sessionCapabilities.canManageCatalogs, leaveTypes, recordAuditLog, pushToast]
+  );
+
+  const toggleLeaveTypeActive = useCallback(
+    async (id: string, isActive: boolean) => {
+      assertValidId(id, 'ID Loại ngày nghỉ');
+      if (!sessionCapabilities.canManageCatalogs) {
+        throw new Error('Chỉ Quản trị viên hoặc Quản lý chuỗi mới có quyền bật/tắt Loại ngày nghỉ.');
+      }
+      const existing = leaveTypes.find((lt) => lt.id === id);
+      try {
+        await updateDoc(doc(db, 'leaveTypes', id), {
+          isActive,
+          updatedAt: serverTimestamp(),
+        });
+        void recordAuditLog({
+          module: 'catalog',
+          actionType: 'leave_type_toggle',
+          targetType: 'leave_type',
+          targetId: id,
+          targetLabel: existing?.name || id,
+          changes: [
+            createAuditChange(
+              'isActive',
+              'Trạng thái',
+              existing?.isActive ? 'Đang hoạt động' : 'Tạm ngưng',
+              isActive ? 'Đang hoạt động' : 'Tạm ngưng'
+            )!,
+          ],
+          summary: `${isActive ? 'Kích hoạt' : 'Tạm ngưng'} loại ngày nghỉ ${existing?.name || id}`,
+        });
+        pushToast({
+          title: isActive ? 'Đã bật Loại ngày nghỉ' : 'Đã tắt Loại ngày nghỉ',
+          message: isActive ? 'Loại ngày nghỉ sẵn sàng chọn khi báo off.' : 'Loại ngày nghỉ đã chuyển trạng thái tạm ngưng.',
+          tone: 'info',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `leaveTypes/${id}`);
+      }
+    },
+    [sessionCapabilities.canManageCatalogs, leaveTypes, recordAuditLog, pushToast]
+  );
+
+  const deleteLeaveType = useCallback(
+    async (id: string) => {
+      assertValidId(id, 'ID Loại ngày nghỉ');
+      if (!sessionCapabilities.canManageCatalogs) {
+        throw new Error('Chỉ Quản trị viên hoặc Quản lý chuỗi mới có quyền xóa Loại ngày nghỉ.');
+      }
+      const existing = leaveTypes.find((lt) => lt.id === id);
+      if (dayOffs.some((d) => d.leaveTypeId === id)) {
+        throw new Error('Loại ngày nghỉ này đang được gắn với dữ liệu lịch off. Vui lòng chọn Tắt thay vì xóa.');
+      }
+      try {
+        await deleteDoc(doc(db, 'leaveTypes', id));
+        void recordAuditLog({
+          module: 'catalog',
+          actionType: 'leave_type_delete',
+          targetType: 'leave_type',
+          targetId: id,
+          targetLabel: existing?.name || id,
+          changes: [createAuditChange('leaveType', 'Loại ngày nghỉ', existing?.name || id, 'Đã xóa')!],
+          summary: `Xóa loại ngày nghỉ ${existing?.name || id}`,
+        });
+        pushToast({
+          title: 'Đã xóa Loại ngày nghỉ',
+          message: 'Loại ngày nghỉ đã được gỡ khỏi danh mục.',
+          tone: 'info',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `leaveTypes/${id}`);
+      }
+    },
+    [sessionCapabilities.canManageCatalogs, leaveTypes, dayOffs, recordAuditLog, pushToast]
   );
 
   // --- QUAY TAKEAWAY CRUD & ATTENDANCE ---
@@ -9783,7 +11014,7 @@ export function useRealtimeSync() {
       const storeId =
         overrideStoreId !== undefined
           ? overrideStoreId
-          : takeawayKiosks.find((k) => k.id === kioskId)?.storeId || '';
+          : resolveStoreIdForLocation(kioskId, takeawayKiosks);
       const uids = staffProfilesRaw
         .filter(
           (p) =>
@@ -9806,13 +11037,13 @@ export function useRealtimeSync() {
       const storeId =
         overrideStoreId !== undefined
           ? overrideStoreId
-          : takeawayKiosks.find((k) => k.id === kioskId)?.storeId || '';
+          : resolveStoreIdForLocation(kioskId, takeawayKiosks);
       const uids = staffProfilesRaw
         .filter(
           (p) =>
             p.isActive &&
             p.linkedUid &&
-            (!(p.role === 'chain_manager' || p.role === 'store_manager') ||
+            (!(p.role === 'chain_manager' || p.role === 'store_manager' || p.role === 'shop_manager') ||
               p.assignedKioskIds.includes(kioskId) ||
               (storeId !== '' && p.assignedStoreIds.includes(storeId)))
         )
@@ -9827,12 +11058,13 @@ export function useRealtimeSync() {
     (kioskId: string): boolean => {
       if (
         sessionCapabilities.role !== 'chain_manager' &&
-        sessionCapabilities.role !== 'store_manager'
+        sessionCapabilities.role !== 'store_manager' &&
+        sessionCapabilities.role !== 'shop_manager'
       ) {
         return false;
       }
       if (sessionCapabilities.assignedKioskIds.includes(kioskId)) return true;
-      const kioskStoreId = takeawayKiosks.find((k) => k.id === kioskId)?.storeId || '';
+      const kioskStoreId = resolveStoreIdForLocation(kioskId, takeawayKiosks);
       return Boolean(
         kioskStoreId && sessionCapabilities.assignedStoreIds?.includes(kioskStoreId)
       );
@@ -9848,16 +11080,17 @@ export function useRealtimeSync() {
   const createKiosk = useCallback(
     async (payload: TakeawayKioskPayloadInput) => {
       if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      const isCatalogMgr = sessionCapabilities.canManageCatalogs;
       const isGlobalTakeaway = sessionCapabilities.canManageTakeawayChain;
       const isScopedChainMgr =
         sessionCapabilities.role === 'chain_manager' &&
         (sessionCapabilities.assignedStoreIds?.length ?? 0) > 0;
-      if (!isGlobalTakeaway && !isScopedChainMgr) {
-        throw new Error('Chỉ Owner, Quản trị viên hoặc Quản lý chuỗi (đã gán cửa hàng) mới có thể tạo quầy takeaway mới.');
+      if (!isCatalogMgr && !isGlobalTakeaway && !isScopedChainMgr) {
+        throw new Error('Chỉ Quản trị viên, Quản lý chuỗi hoặc Owner mới có thể tạo quầy takeaway mới.');
       }
 
       const storeId = clampString(payload.storeId || '', 128);
-      if (!isGlobalTakeaway && isScopedChainMgr) {
+      if (!isCatalogMgr && !isGlobalTakeaway && isScopedChainMgr) {
         if (!storeId || !sessionCapabilities.assignedStoreIds?.includes(storeId)) {
           throw new Error('Quản lý chuỗi chỉ được tạo quầy thuộc Cửa hàng trong phạm vi quản lý của mình.');
         }
@@ -9908,7 +11141,7 @@ export function useRealtimeSync() {
           await syncTeamUidsEverywhere().catch(() => {});
         }
         const kioskCreateChanges = [
-          storeId ? createAuditChange('storeId', 'Thuộc Cửa hàng', '', storeNameMap.get(storeId) || storeId) : null,
+          storeId ? createAuditChange('storeId', 'Thuộc Đơn vị', '', storeNameMap.get(storeId) || storeId) : null,
           createAuditChange('address', 'Địa chỉ', '', address),
           createAuditChange('radiusMeters', 'Bán kính GPS', '', `${radiusMeters}m`),
           createAuditChange(
@@ -9942,6 +11175,7 @@ export function useRealtimeSync() {
     [
       firebaseUser,
       currentUser,
+      sessionCapabilities.canManageCatalogs,
       sessionCapabilities.canManageTakeawayChain,
       sessionCapabilities.role,
       sessionCapabilities.assignedStoreIds,
@@ -9959,18 +11193,19 @@ export function useRealtimeSync() {
     async (id: string, payload: TakeawayKioskPayloadInput) => {
       if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
       assertValidId(id, 'ID quầy');
+      const isCatalogMgr = sessionCapabilities.canManageCatalogs;
       const isGlobalTakeaway = sessionCapabilities.canManageTakeawayChain;
       const isAssignedMgr = isAssignedStoreManagerForKiosk(id);
-      if (!isGlobalTakeaway && !isAssignedMgr) {
+      if (!isCatalogMgr && !isGlobalTakeaway && !isAssignedMgr) {
         throw new Error('Bạn không có quyền chỉnh sửa cấu hình quầy này.');
       }
 
       const existingKiosk = takeawayKiosks.find((k) => k.id === id);
-      const canEditStore = isGlobalTakeaway || sessionCapabilities.role === 'chain_manager';
+      const canEditStore = isCatalogMgr || isGlobalTakeaway || sessionCapabilities.role === 'chain_manager';
       const nextStoreId = canEditStore
         ? clampString(payload.storeId ?? existingKiosk?.storeId ?? '', 128)
         : existingKiosk?.storeId || '';
-      if (!isGlobalTakeaway && sessionCapabilities.role === 'chain_manager') {
+      if (!isCatalogMgr && !isGlobalTakeaway && sessionCapabilities.role === 'chain_manager') {
         if (!nextStoreId || !sessionCapabilities.assignedStoreIds?.includes(nextStoreId)) {
           throw new Error('Quản lý chuỗi chỉ được gán quầy vào Cửa hàng thuộc phạm vi của mình.');
         }
@@ -10058,6 +11293,7 @@ export function useRealtimeSync() {
     [
       firebaseUser,
       currentUser,
+      sessionCapabilities.canManageCatalogs,
       sessionCapabilities.canManageTakeawayChain,
       sessionCapabilities.role,
       sessionCapabilities.assignedStoreIds,
@@ -10076,9 +11312,10 @@ export function useRealtimeSync() {
   const toggleKioskActive = useCallback(
     async (id: string, isActive: boolean) => {
       assertValidId(id, 'ID quầy');
+      const isCatalogMgr = sessionCapabilities.canManageCatalogs;
       const isChainOp = sessionCapabilities.canManageTakeawayChain;
       const isAssignedStoreMgr = isAssignedStoreManagerForKiosk(id);
-      if (!isChainOp && !isAssignedStoreMgr) {
+      if (!isCatalogMgr && !isChainOp && !isAssignedStoreMgr) {
         throw new Error('Bạn không có quyền thay đổi trạng thái quầy này.');
       }
       const existingKiosk = takeawayKiosks.find((k) => k.id === id);
@@ -10115,6 +11352,7 @@ export function useRealtimeSync() {
       }
     },
     [
+      sessionCapabilities.canManageCatalogs,
       sessionCapabilities.canManageTakeawayChain,
       isAssignedStoreManagerForKiosk,
       takeawayKiosks,
@@ -10179,13 +11417,15 @@ export function useRealtimeSync() {
       const isChainOp = sessionCapabilities.canManageTakeawayChain;
       const isAssignedStoreMgr = isAssignedStoreManagerForKiosk(payload.kioskId);
       if (!isChainOp && !isAssignedStoreMgr) {
-        throw new Error('Bạn không có quyền xếp ca cho quầy takeaway này.');
+        throw new Error('Bạn không có quyền xếp ca cho điểm làm việc này.');
       }
 
-      const kiosk = takeawayKiosks.find((k) => k.id === payload.kioskId);
-      if (!kiosk) throw new Error('Không tìm thấy thông tin quầy takeaway.');
-      const template = kiosk.shiftTemplates.find((t) => t.id === payload.shiftTemplateId);
-      if (!template) throw new Error('Vui lòng chọn khung giờ ca hợp lệ của quầy.');
+      const kiosk = unifiedWorkLocations.find((k) => k.id === payload.kioskId);
+      if (!kiosk) throw new Error('Không tìm thấy thông tin điểm làm việc.');
+      const template =
+        kiosk.shiftTemplates.find((t) => t.id === payload.shiftTemplateId) ||
+        shiftCatalogs.find((sc) => sc.isActive && sc.id === payload.shiftTemplateId);
+      if (!template) throw new Error('Vui lòng chọn khung giờ ca hợp lệ.');
 
       const userIds = Array.from(new Set(payload.userIds.filter(Boolean)));
       const workDates = Array.from(new Set(payload.workDates.map((d) => validateDateYMD(d)))).sort();
@@ -10243,6 +11483,7 @@ export function useRealtimeSync() {
             batch.set(doc(db, 'kioskShifts', shiftId), {
               id: shiftId,
               kioskId: kiosk.id,
+              storeId: kiosk.storeId || '',
               userId,
               assigneeUid: staff.linkedUid || '',
               workDate,
@@ -10280,7 +11521,7 @@ export function useRealtimeSync() {
       for (const [recipientId, dates] of userDatesNotif.entries()) {
         const staff = staffLookup.get(recipientId);
         const dateListText = dates.map((d) => formatDisplayDate(d)).join(', ');
-        const title = clampString(`Ca Takeaway mới: ${kiosk.name}`, 200);
+        const title = clampString(`Ca làm mới: ${kiosk.name}`, 200);
         const body = clampString(
           `Bạn được xếp ${template.name} (${template.startTime}–${template.endTime}) tại ${kiosk.name} (${dates.length} ngày: ${dateListText}).`,
           1000
@@ -10354,7 +11595,8 @@ export function useRealtimeSync() {
       sessionCapabilities.assignedStoreIds,
       sessionCapabilities.assignedKioskIds,
       isAssignedStoreManagerForKiosk,
-      takeawayKiosks,
+      unifiedWorkLocations,
+      shiftCatalogs,
       staffProfilesRaw,
       kioskShifts,
       computeDirectManagerUidsForTarget,
@@ -10675,12 +11917,13 @@ export function useRealtimeSync() {
         sourceStartYMD,
         targetStartYMD,
         kioskIds,
-        kiosks: takeawayKiosks,
+        kiosks: unifiedWorkLocations,
         shifts: kioskShifts,
         users: staffProfilesRaw,
         dayOffs,
         skipDayOffUsers: Boolean(input.skipDayOffUsers),
         copyNotes: Boolean(input.copyNotes),
+        shiftCatalogs,
         canManageShiftForTarget: ({ kiosk, staff }) =>
           canActorInterveneAttendance({
             actorUserId: currentUser.id,
@@ -10701,7 +11944,7 @@ export function useRealtimeSync() {
           title: 'Không có ca mới nào được sao chép',
           message:
             plan.sourceCount === 0
-              ? 'Tuần nguồn chưa có ca phân công phù hợp tại các quầy đã chọn.'
+              ? 'Tuần nguồn chưa có ca phân công phù hợp tại các điểm làm việc đã chọn.'
               : `Tất cả ${plan.sourceCount} ca ở tuần nguồn đều trùng lịch hoặc bị bỏ qua (${skippedCount} ca).`,
           tone: 'info',
         });
@@ -10726,7 +11969,7 @@ export function useRealtimeSync() {
       }
 
       const staffLookup = new Map(staffProfilesRaw.map((u) => [u.id, u]));
-      const kioskLookup = new Map(takeawayKiosks.map((k) => [k.id, k]));
+      const kioskLookup = new Map(unifiedWorkLocations.map((k) => [k.id, k]));
       const ops: Array<(batch: WriteBatch) => void> = [];
 
       // Group notifications per (userId, kioskId) so each employee gets 1 concise summary per kiosk
@@ -10747,6 +11990,7 @@ export function useRealtimeSync() {
           batch.set(doc(db, 'kioskShifts', shiftId), {
             id: shiftId,
             kioskId: item.kioskId,
+            storeId: item.storeId || '',
             userId: item.userId,
             assigneeUid: item.assigneeUid,
             workDate: item.workDate,
@@ -10895,7 +12139,8 @@ export function useRealtimeSync() {
       sessionCapabilities.assignedStoreIds,
       sessionCapabilities.assignedKioskIds,
       isAssignedStoreManagerForKiosk,
-      takeawayKiosks,
+      unifiedWorkLocations,
+      shiftCatalogs,
       kioskShifts,
       staffProfilesRaw,
       dayOffs,
@@ -10918,7 +12163,7 @@ export function useRealtimeSync() {
       if (!isChainOp && !isAssignedStoreMgr) {
         throw new Error('Bạn không có quyền xóa ca tại quầy này.');
       }
-      const kiosk = takeawayKiosks.find((k) => k.id === existing.kioskId);
+      const kiosk = unifiedWorkLocations.find((k) => k.id === existing.kioskId);
       assertPayrollPeriodUnlockedForDate(
         existing.workDate,
         kiosk?.storeId,
@@ -10980,7 +12225,7 @@ export function useRealtimeSync() {
       firebaseUser,
       currentUser,
       kioskShifts,
-      takeawayKiosks,
+      unifiedWorkLocations,
       staffProfilesRaw,
       sessionCapabilities.canManageTakeawayChain,
       sessionCapabilities.role,
@@ -11024,8 +12269,8 @@ export function useRealtimeSync() {
         throw new Error('Ca làm này đã được Check-in trước đó.');
       }
 
-      const kiosk = takeawayKiosks.find((k) => k.id === input.kioskId);
-      if (!kiosk) throw new Error('Không tìm thấy thông tin quầy takeaway.');
+      const kiosk = unifiedWorkLocations.find((k) => k.id === input.kioskId);
+      if (!kiosk) throw new Error('Không tìm thấy thông tin điểm làm việc.');
       assertPayrollPeriodUnlockedForDate(
         shift.workDate,
         kiosk.storeId,
@@ -11088,6 +12333,7 @@ export function useRealtimeSync() {
             id: attendanceId,
             shiftId: shift.id,
             kioskId: kiosk.id,
+            storeId: kiosk.storeId || '',
             userId: currentUser.id,
             userUid: firebaseUser.uid,
             workDate: shift.workDate,
@@ -11293,7 +12539,7 @@ export function useRealtimeSync() {
       sessionCapabilities.role,
       kioskShifts,
       kioskAttendances,
-      takeawayKiosks,
+      unifiedWorkLocations,
       kioskChecklistTemplates,
       staffProfilesRaw,
       computeDirectManagerUidsForTarget,
@@ -11325,8 +12571,8 @@ export function useRealtimeSync() {
       if (!att) throw new Error('Không tìm thấy bản ghi Check-in.');
       if (att.checkOutAt) throw new Error('Ca làm này đã Check-out rồi.');
 
-      const kiosk = takeawayKiosks.find((k) => k.id === input.kioskId);
-      if (!kiosk) throw new Error('Không tìm thấy thông tin quầy takeaway.');
+      const kiosk = unifiedWorkLocations.find((k) => k.id === input.kioskId);
+      if (!kiosk) throw new Error('Không tìm thấy thông tin điểm làm việc.');
       assertPayrollPeriodUnlockedForDate(
         att.workDate,
         kiosk.storeId,
@@ -11571,7 +12817,7 @@ export function useRealtimeSync() {
       currentUser,
       sessionCapabilities.role,
       kioskAttendances,
-      takeawayKiosks,
+      unifiedWorkLocations,
       kioskChecklistTemplates,
       staffProfilesRaw,
       computeDirectManagerUidsForTarget,
@@ -11606,8 +12852,8 @@ export function useRealtimeSync() {
         throw new Error('Chỉ thực hiện chấm công cho nhân sự vai trò Nhân viên.');
       }
 
-      const kiosk = takeawayKiosks.find((k) => k.id === kioskId);
-      if (!kiosk) throw new Error('Không tìm thấy quầy Takeaway.');
+      const kiosk = unifiedWorkLocations.find((k) => k.id === kioskId);
+      if (!kiosk) throw new Error('Không tìm thấy điểm làm việc.');
       assertPayrollPeriodUnlockedForDate(
         workDate,
         kiosk.storeId,
@@ -11706,6 +12952,7 @@ export function useRealtimeSync() {
           batch.set(doc(db, 'kioskShifts', shiftId), {
             id: shiftId,
             kioskId: kiosk.id,
+            storeId: kiosk.storeId || '',
             userId,
             assigneeUid: targetStaff.linkedUid || '',
             workDate,
@@ -11730,6 +12977,7 @@ export function useRealtimeSync() {
           id: attendanceId,
           shiftId,
           kioskId: kiosk.id,
+          storeId: kiosk.storeId || '',
           userId,
           userUid: targetStaff.linkedUid || '',
           workDate,
@@ -11798,7 +13046,7 @@ export function useRealtimeSync() {
       sessionCapabilities.assignedStoreIds,
       sessionCapabilities.assignedKioskIds,
       staffProfilesRaw,
-      takeawayKiosks,
+      unifiedWorkLocations,
       kioskShifts,
       kioskAttendances,
       computeDirectManagerUidsForTarget,
@@ -11818,7 +13066,7 @@ export function useRealtimeSync() {
       const att = kioskAttendances.find((a) => a.id === input.attendanceId);
       if (!att) throw new Error('Không tìm thấy bản ghi chấm công cần sửa.');
 
-      const kiosk = takeawayKiosks.find((k) => k.id === att.kioskId);
+      const kiosk = unifiedWorkLocations.find((k) => k.id === att.kioskId);
       assertPayrollPeriodUnlockedForDate(
         att.workDate,
         kiosk?.storeId,
@@ -11909,7 +13157,7 @@ export function useRealtimeSync() {
           updatedAt: serverTimestamp(),
         });
 
-        const prevTimeText = `${att.checkInAt ? new Date(att.checkInAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : '—'}${att.checkOutAt ? `–${new Date(att.checkOutAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}` : ''}`;
+        const prevTimeText = `${att.checkInAt ? formatTime24h(att.checkInAt) : '—'}${att.checkOutAt ? `–${formatTime24h(att.checkOutAt)}` : ''}`;
         const nextTimeText = `${checkInTime}${checkOutTime ? `–${checkOutTime}` : ''}`;
 
         void recordAuditLog({
@@ -11945,7 +13193,7 @@ export function useRealtimeSync() {
       sessionCapabilities.assignedStoreIds,
       sessionCapabilities.assignedKioskIds,
       kioskAttendances,
-      takeawayKiosks,
+      unifiedWorkLocations,
       kioskShifts,
       staffProfilesRaw,
       computeDirectManagerUidsForTarget,
@@ -11965,7 +13213,7 @@ export function useRealtimeSync() {
       const att = kioskAttendances.find((a) => a.id === input.attendanceId);
       if (!att) throw new Error('Không tìm thấy bản ghi chấm công cần xóa.');
 
-      const kiosk = takeawayKiosks.find((k) => k.id === att.kioskId);
+      const kiosk = unifiedWorkLocations.find((k) => k.id === att.kioskId);
       assertPayrollPeriodUnlockedForDate(
         att.workDate,
         kiosk?.storeId,
@@ -12040,7 +13288,7 @@ export function useRealtimeSync() {
       sessionCapabilities.assignedStoreIds,
       sessionCapabilities.assignedKioskIds,
       kioskAttendances,
-      takeawayKiosks,
+      unifiedWorkLocations,
       kioskShifts,
       staffProfilesRaw,
       recordAuditLog,
@@ -12053,8 +13301,8 @@ export function useRealtimeSync() {
     async (payload: KioskFeedbackPayloadInput) => {
       if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
       assertValidId(payload.kioskId, 'ID quầy');
-      const kiosk = takeawayKiosks.find((k) => k.id === payload.kioskId);
-      if (!kiosk) throw new Error('Không tìm thấy thông tin quầy takeaway.');
+      const kiosk = unifiedWorkLocations.find((k) => k.id === payload.kioskId);
+      if (!kiosk) throw new Error('Không tìm thấy thông tin điểm làm việc.');
 
       const workDate = validateDateYMD(payload.workDate, 'Ngày phản hồi');
       const category: KioskFeedbackCategory = VALID_FEEDBACK_CATEGORIES.includes(payload.category)
@@ -12077,7 +13325,7 @@ export function useRealtimeSync() {
           p.isActive &&
           p.id !== currentUser.id &&
           (hasGlobalTakeawayAccessRole(p.role) ||
-            ((p.role === 'chain_manager' || p.role === 'store_manager') &&
+            ((p.role === 'chain_manager' || p.role === 'store_manager' || p.role === 'shop_manager') &&
               (p.assignedKioskIds.includes(kiosk.id) ||
                 (Boolean(kiosk.storeId) && p.assignedStoreIds.includes(String(kiosk.storeId))))))
       );
@@ -12164,7 +13412,7 @@ export function useRealtimeSync() {
     [
       firebaseUser,
       currentUser,
-      takeawayKiosks,
+      unifiedWorkLocations,
       staffProfilesRaw,
       resolveKioskScopedManagerUids,
       dispatchPush,
@@ -12190,7 +13438,7 @@ export function useRealtimeSync() {
         ? input.status
         : existing.status;
       const cleanNote = clampString(input.resolutionNote, 1000);
-      const kiosk = takeawayKiosks.find((k) => k.id === existing.kioskId);
+      const kiosk = unifiedWorkLocations.find((k) => k.id === existing.kioskId);
 
       try {
         await updateDoc(doc(db, 'kioskFeedbacks', existing.id), {
@@ -12223,7 +13471,7 @@ export function useRealtimeSync() {
       firebaseUser,
       currentUser,
       kioskFeedbacks,
-      takeawayKiosks,
+      unifiedWorkLocations,
       sessionCapabilities.canManageTakeawayChain,
       isAssignedStoreManagerForKiosk,
       recordAuditLog,
@@ -12274,8 +13522,8 @@ export function useRealtimeSync() {
   const updateStaffCodeConfig = useCallback(
     async (input: Partial<StaffCodeConfig>) => {
       if (!firebaseUser) throw new Error('Bạn chưa đăng nhập.');
-      if (!sessionCapabilities.canApproveGoogleLink && sessionCapabilities.role !== 'admin') {
-        throw new Error('Chỉ Quản trị viên mới có quyền cấu hình mã nhân sự.');
+      if (!isFullAdminRole(sessionCapabilities.role)) {
+        throw new Error('Chỉ Quản trị viên hệ thống mới có quyền cấu hình mã nhân sự.');
       }
       const nextCfg = normalizeStaffCodeConfig({
         ...staffCodeConfig,
@@ -12326,13 +13574,13 @@ export function useRealtimeSync() {
         handleFirestoreError(err, OperationType.WRITE, 'appConfig/staffCode');
       }
     },
-    [firebaseUser, sessionCapabilities.canApproveGoogleLink, sessionCapabilities.role, staffCodeConfig, recordAuditLog, pushToast]
+    [firebaseUser, sessionCapabilities.role, staffCodeConfig, recordAuditLog, pushToast]
   );
 
   const backfillMissingStaffCodes = useCallback(async (): Promise<number> => {
     if (!firebaseUser) throw new Error('Bạn chưa đăng nhập.');
-    if (!sessionCapabilities.canApproveGoogleLink && sessionCapabilities.role !== 'admin') {
-      throw new Error('Chỉ Quản trị viên mới có quyền cấp mã nhân viên hàng loạt.');
+    if (!isFullAdminRole(sessionCapabilities.role)) {
+      throw new Error('Chỉ Quản trị viên hệ thống mới có quyền cấp mã nhân viên hàng loạt.');
     }
     const missing = staffProfilesRaw
       .filter((p) => !String(p.staffCode || '').trim())
@@ -12401,7 +13649,7 @@ export function useRealtimeSync() {
       handleFirestoreError(err, OperationType.WRITE, 'staffProfiles/backfill_codes');
       return 0;
     }
-  }, [firebaseUser, sessionCapabilities.canApproveGoogleLink, sessionCapabilities.role, staffProfilesRaw, staffCodeConfig, recordAuditLog, pushToast]);
+  }, [firebaseUser, sessionCapabilities.role, staffProfilesRaw, staffCodeConfig, recordAuditLog, pushToast]);
 
   const submitAttendanceAdjustment = useCallback(
     async (input: AttendanceAdjustmentPayloadInput) => {
@@ -12449,7 +13697,7 @@ export function useRealtimeSync() {
             'Ca làm này chưa có lượt Check-in nào. Vui lòng chọn "Thiếu giờ vào" hoặc "Cả vào & ra".'
           );
         }
-        const kiosk = takeawayKiosks.find((k) => k.id === shift.kioskId);
+        const kiosk = unifiedWorkLocations.find((k) => k.id === shift.kioskId);
         kioskId = shift.kioskId;
         storeId = storeId || kiosk?.storeId || '';
         openingId = '';
@@ -12488,9 +13736,9 @@ export function useRealtimeSync() {
         openingId = '';
         assignmentId = '';
         if (kioskId) {
-          assertValidId(kioskId, 'Quầy Takeaway');
-          const kiosk = takeawayKiosks.find((k) => k.id === kioskId);
-          if (!kiosk) throw new Error('Không tìm thấy quầy Takeaway đã chọn.');
+          assertValidId(kioskId, 'Điểm làm việc');
+          const kiosk = unifiedWorkLocations.find((k) => k.id === kioskId);
+          if (!kiosk) throw new Error('Không tìm thấy điểm làm việc đã chọn.');
           storeId = storeId || kiosk.storeId || '';
         }
         if (storeId) {
@@ -12677,7 +13925,7 @@ export function useRealtimeSync() {
       assignments,
       openings,
       openingAttendances,
-      takeawayKiosks,
+      unifiedWorkLocations,
       stores,
       kioskNameMap,
       storeNameMap,
@@ -12703,11 +13951,9 @@ export function useRealtimeSync() {
       }
 
       const targetStaff = staffProfilesRaw.find((u) => u.id === req.userId);
-      const reqKioskStoreId = req.storeId || (req.kioskId ? takeawayKiosks.find((k) => k.id === req.kioskId)?.storeId || '' : '');
+      const reqKioskStoreId = req.storeId || (req.kioskId ? resolveStoreIdForLocation(req.kioskId, takeawayKiosks) : '');
       const isAdminOrOwner =
-        sessionCapabilities.role === 'admin' ||
-        sessionCapabilities.role === 'owner' ||
-        sessionCapabilities.canApproveGoogleLink;
+        sessionCapabilities.role === 'admin' || sessionCapabilities.role === 'owner';
       const canReview =
         isAdminOrOwner ||
         (req.requestType === 'opening_assignment' &&
@@ -12979,7 +14225,7 @@ export function useRealtimeSync() {
               });
             }
           } else if (req.kioskId) {
-            const kiosk = takeawayKiosks.find((k) => k.id === req.kioskId);
+            const kiosk = unifiedWorkLocations.find((k) => k.id === req.kioskId);
             const managerUids = computeDirectManagerUidsForTarget(
               targetStaff || {
                 id: req.userId,
@@ -13239,7 +14485,7 @@ export function useRealtimeSync() {
       sessionCapabilities.canScheduleOpenings,
       sessionCapabilities.assignedStoreIds,
       sessionCapabilities.assignedKioskIds,
-      takeawayKiosks,
+      unifiedWorkLocations,
       kioskShifts,
       kioskAttendances,
       openings,
@@ -13302,6 +14548,433 @@ export function useRealtimeSync() {
       firebaseUser,
       currentUser,
       attendanceAdjustmentRequests,
+      recordAuditLog,
+      pushToast,
+      assertPayrollPeriodUnlockedForDate,
+    ]
+  );
+
+  // --- OVERTIME (TANG CA) REQUEST & APPROVAL ---
+
+  const submitOvertimeRequest = useCallback(
+    async (input: OvertimeRequestPayloadInput) => {
+      if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      if (!isSelfAttendanceRole(sessionCapabilities.role)) {
+        throw new Error('Chỉ vai trò Nhân viên mới gửi đề xuất tăng ca cá nhân.');
+      }
+
+      const attendanceId = clampString(input.attendanceId, 128);
+      assertValidId(attendanceId, 'Bản ghi chấm công');
+      const att = kioskAttendances.find((a) => a.id === attendanceId);
+      if (!att) throw new Error('Không tìm thấy bản ghi chấm công cần đề xuất tăng ca.');
+      if (att.userId !== currentUser.id) {
+        throw new Error('Bạn chỉ được đề xuất tăng ca cho bản ghi chấm công của chính mình.');
+      }
+      if (!att.checkInAt || !att.checkOutAt) {
+        throw new Error('Chỉ được đề xuất tăng ca sau khi đã hoàn tất Check-in và Check-out.');
+      }
+
+      const existingActive = overtimeRequests.find(
+        (r) =>
+          r.attendanceId === att.id &&
+          (r.status === 'pending' || r.status === 'approved')
+      );
+      if (existingActive) {
+        throw new Error(
+          existingActive.status === 'approved'
+            ? 'Ca làm này đã có đơn tăng ca được duyệt.'
+            : 'Ca làm này đã có đơn đề xuất tăng ca đang chờ duyệt.'
+        );
+      }
+
+      const kiosk = unifiedWorkLocations.find((k) => k.id === att.kioskId);
+      const storeId = att.storeId || kiosk?.storeId || resolveStoreIdForLocation(att.kioskId, takeawayKiosks);
+      assertPayrollPeriodUnlockedForDate(
+        att.workDate,
+        storeId,
+        att.kioskId,
+        'đề xuất tăng ca trong tháng đã chốt'
+      );
+
+      const extra = computeAttendanceExtraMinutes({
+        workDate: att.workDate,
+        expectedStartTime: att.expectedStartTime,
+        expectedEndTime: att.expectedEndTime,
+        checkInAt: att.checkInAt,
+        checkOutAt: att.checkOutAt,
+      });
+      if (extra.totalExtraMinutes <= 0) {
+        throw new Error('Ca làm này không có phút làm dư (vào sớm hoặc ra trễ) để đề xuất tăng ca.');
+      }
+
+      const scope: OvertimeScopeKind = VALID_OVERTIME_SCOPES.includes(input.scope)
+        ? input.scope
+        : extra.earlyMinutes > 0 && extra.lateMinutes > 0
+        ? 'both'
+        : extra.earlyMinutes > 0
+        ? 'early'
+        : 'late';
+
+      const maxScopeMinutes =
+        scope === 'early'
+          ? extra.earlyMinutes
+          : scope === 'late'
+          ? extra.lateMinutes
+          : extra.totalExtraMinutes;
+      if (maxScopeMinutes <= 0) {
+        throw new Error(`Không có phút dư cho loại "${overtimeScopeLabel(scope)}".`);
+      }
+
+      const requestedMinutes = Math.min(
+        maxScopeMinutes,
+        Math.max(1, Math.round(Number(input.requestedMinutes) || maxScopeMinutes))
+      );
+      const reason = clampString(input.reason, 500);
+      if (reason.length < 3) {
+        throw new Error('Vui lòng nhập lý do tăng ca (tối thiểu 3 ký tự).');
+      }
+
+      const reqId = `ot_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+      const unitLabel = kiosk?.name || storeNameMap.get(storeId) || 'Điểm làm việc';
+      const managerUids = computeDirectManagerUidsForTarget(currentUser, undefined, storeId);
+
+      const scopedManagers = staffProfilesRaw.filter(
+        (p) =>
+          p.isActive &&
+          p.id !== currentUser.id &&
+          (hasGlobalTakeawayAccessRole(p.role) ||
+            ((p.role === 'chain_manager' || p.role === 'store_manager' || p.role === 'shop_manager') &&
+              (p.assignedKioskIds.includes(att.kioskId) ||
+                (Boolean(storeId) && p.assignedStoreIds.includes(storeId)))))
+      );
+
+      const notifTitle = clampString(`Đề xuất tăng ca: ${currentUser.internalName}`, 200);
+      const notifMsg = clampString(
+        `${currentUser.internalName} đề xuất tăng ca ${requestedMinutes} phút (${overtimeScopeLabel(scope)}) cho ${att.shiftName} ngày ${formatDisplayDate(att.workDate)} tại ${unitLabel}. Lý do: ${reason}`,
+        1000
+      );
+
+      try {
+        const ops: Array<(batch: WriteBatch) => void> = [
+          (batch) =>
+            batch.set(doc(db, 'overtimeRequests', reqId), {
+              id: reqId,
+              attendanceId: att.id,
+              shiftId: att.shiftId,
+              kioskId: att.kioskId,
+              storeId,
+              userId: currentUser.id,
+              userUid: firebaseUser.uid,
+              userName: clampString(currentUser.internalName, 120),
+              userCode: sanitizeStaffCodeForDoc(currentUser.staffCode),
+              workDate: att.workDate,
+              shiftName: att.shiftName,
+              expectedStartTime: att.expectedStartTime,
+              expectedEndTime: att.expectedEndTime,
+              earlyMinutes: extra.earlyMinutes,
+              lateMinutes: extra.lateMinutes,
+              requestedMinutes,
+              scope,
+              reason,
+              status: 'pending',
+              approvedMinutes: 0,
+              multiplier: null,
+              reviewNote: '',
+              reviewedByUserId: '',
+              reviewedByUid: '',
+              reviewedByName: '',
+              reviewedAt: null,
+              managerUids,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }),
+        ];
+
+        for (const mgr of scopedManagers) {
+          const notifId = `ntf_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+          ops.push((batch) =>
+            batch.set(doc(db, 'notifications', notifId), {
+              id: notifId,
+              recipientUserId: mgr.id,
+              recipientUid: mgr.linkedUid || '',
+              actorUserId: currentUser.id,
+              actorUid: firebaseUser.uid,
+              openingId: '',
+              kioskId: att.kioskId,
+              type: 'overtime_request',
+              title: notifTitle,
+              message: notifMsg,
+              requiresConfirmation: false,
+              isRead: false,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+        }
+
+        await commitInChunks(ops);
+        dispatchPush(
+          scopedManagers.map((m) => m.id),
+          notifTitle,
+          notifMsg,
+          undefined,
+          false,
+          att.kioskId
+        );
+        void recordAuditLog({
+          module: 'takeaway',
+          actionType: 'overtime_request',
+          targetType: 'overtime_request',
+          targetId: reqId,
+          kioskId: att.kioskId,
+          ...(storeId ? { storeId } : {}),
+          targetLabel: `${unitLabel} · ${att.shiftName} (${formatDisplayDate(att.workDate)})`,
+          summary: `${currentUser.internalName} đề xuất tăng ca ${requestedMinutes}p (${overtimeScopeLabel(scope)}) cho ${att.shiftName} ngày ${formatDisplayDate(att.workDate)}`,
+        });
+        pushToast({
+          title: 'Đã gửi đề xuất tăng ca',
+          message: `${requestedMinutes} phút (${overtimeScopeLabel(scope)}) · Chờ quản lý duyệt và chọn hệ số.`,
+          tone: 'success',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `overtimeRequests/${reqId}`);
+      }
+    },
+    [
+      firebaseUser,
+      currentUser,
+      sessionCapabilities.role,
+      kioskAttendances,
+      overtimeRequests,
+      unifiedWorkLocations,
+      takeawayKiosks,
+      storeNameMap,
+      staffProfilesRaw,
+      computeDirectManagerUidsForTarget,
+      dispatchPush,
+      recordAuditLog,
+      pushToast,
+      assertPayrollPeriodUnlockedForDate,
+    ]
+  );
+
+  const reviewOvertimeRequest = useCallback(
+    async (
+      reqId: string,
+      decision: 'approved' | 'rejected',
+      options?: {
+        approvedMinutes?: number;
+        multiplier?: OvertimeMultiplier;
+        reviewNote?: string;
+      }
+    ) => {
+      if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      assertValidId(reqId, 'ID đề xuất tăng ca');
+      const req = overtimeRequests.find((r) => r.id === reqId);
+      if (!req) throw new Error('Không tìm thấy đề xuất tăng ca cần duyệt.');
+      if (req.status !== 'pending') {
+        throw new Error('Đề xuất tăng ca này đã được xử lý trước đó.');
+      }
+
+      const targetStaff = staffProfilesRaw.find((u) => u.id === req.userId);
+      const reqStoreId =
+        req.storeId || resolveStoreIdForLocation(req.kioskId, takeawayKiosks);
+      const canReview = canActorSuperviseTargetStaff({
+        actorUserId: currentUser.id,
+        actorUid: firebaseUser.uid,
+        actorRole: sessionCapabilities.role,
+        actorStoreId: currentUser.storeId,
+        actorDepartment: currentUser.department,
+        actorAssignedStoreIds: sessionCapabilities.assignedStoreIds,
+        actorAssignedKioskIds: sessionCapabilities.assignedKioskIds,
+        target: targetStaff || {
+          id: req.userId,
+          role: 'staff',
+          storeId: reqStoreId,
+          assignedStoreIds: reqStoreId ? [reqStoreId] : [],
+        },
+        kioskStoreId: reqStoreId || undefined,
+      });
+      if (!canReview) {
+        throw new Error('Bạn không có quyền duyệt đề xuất tăng ca của nhân viên này.');
+      }
+
+      assertPayrollPeriodUnlockedForDate(
+        req.workDate,
+        reqStoreId,
+        req.kioskId,
+        'duyệt/từ chối tăng ca trong tháng đã chốt'
+      );
+
+      const cleanNote = clampString(options?.reviewNote || '', 500);
+      if (decision === 'rejected' && cleanNote.length < 3) {
+        throw new Error('Vui lòng nhập lý do từ chối tăng ca (tối thiểu 3 ký tự).');
+      }
+
+      const maxExtra = Math.max(1, (req.earlyMinutes || 0) + (req.lateMinutes || 0));
+      const approvedMinutes =
+        decision === 'approved'
+          ? Math.min(maxExtra, Math.max(1, Math.round(Number(options?.approvedMinutes ?? req.requestedMinutes))))
+          : 0;
+      const multiplier: OvertimeMultiplier = sanitizeOvertimeMultiplier(options?.multiplier ?? 1.5);
+      const unitLabel = kioskNameMap.get(req.kioskId) || storeNameMap.get(reqStoreId) || 'Điểm làm việc';
+
+      const notifTitle = clampString(
+        decision === 'approved'
+          ? `Đã duyệt tăng ca (${multiplier}x)`
+          : 'Từ chối đề xuất tăng ca',
+        200
+      );
+      const notifMsg = clampString(
+        decision === 'approved'
+          ? `${currentUser.internalName} đã duyệt ${approvedMinutes} phút tăng ca (hệ số ${multiplier}x) cho ${req.shiftName} ngày ${formatDisplayDate(req.workDate)} tại ${unitLabel}.${cleanNote ? ` Ghi chú: ${cleanNote}` : ''}`
+          : `${currentUser.internalName} từ chối đề xuất tăng ca cho ${req.shiftName} ngày ${formatDisplayDate(req.workDate)} tại ${unitLabel}. Lý do: ${cleanNote}`,
+        1000
+      );
+
+      try {
+        const reqRef = doc(db, 'overtimeRequests', req.id);
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(reqRef);
+          if (!snap.exists()) throw new ConcurrentReviewError('Đề xuất tăng ca không còn tồn tại.');
+          if (snap.data()?.status !== 'pending') {
+            throw new ConcurrentReviewError('Đề xuất tăng ca này vừa được quản lý khác xử lý.');
+          }
+          tx.update(reqRef, {
+            status: decision,
+            approvedMinutes,
+            multiplier: decision === 'approved' ? multiplier : null,
+            reviewNote: cleanNote,
+            reviewedByUserId: currentUser.id,
+            reviewedByUid: firebaseUser.uid,
+            reviewedByName: clampString(currentUser.internalName, 120),
+            reviewedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        });
+
+        const notifId = `ntf_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+        await setDoc(doc(db, 'notifications', notifId), {
+          id: notifId,
+          recipientUserId: req.userId,
+          recipientUid: req.userUid || targetStaff?.linkedUid || '',
+          actorUserId: currentUser.id,
+          actorUid: firebaseUser.uid,
+          openingId: '',
+          kioskId: req.kioskId,
+          type: 'overtime_result',
+          title: notifTitle,
+          message: notifMsg,
+          requiresConfirmation: false,
+          isRead: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        dispatchPush([req.userId], notifTitle, notifMsg, undefined, false, req.kioskId);
+        void recordAuditLog({
+          module: 'takeaway',
+          actionType: 'overtime_review',
+          targetType: 'overtime_request',
+          targetId: req.id,
+          kioskId: req.kioskId,
+          ...(reqStoreId ? { storeId: reqStoreId } : {}),
+          targetLabel: `${req.userName} · ${req.shiftName} (${formatDisplayDate(req.workDate)})`,
+          changes: [
+            createAuditChange(
+              'overtime',
+              'Duyệt tăng ca',
+              `Chờ duyệt (${req.requestedMinutes}p)`,
+              decision === 'approved'
+                ? `Đã duyệt ${approvedMinutes}p · Hệ số ${multiplier}x`
+                : `Từ chối (${cleanNote})`
+            )!,
+          ],
+          summary:
+            decision === 'approved'
+              ? `${currentUser.internalName} duyệt tăng ca ${approvedMinutes}p (${multiplier}x) cho ${req.userName} (${req.shiftName}, ${formatDisplayDate(req.workDate)})`
+              : `${currentUser.internalName} từ chối tăng ca của ${req.userName} (${req.shiftName}, ${formatDisplayDate(req.workDate)}): ${cleanNote}`,
+        });
+        pushToast({
+          title: decision === 'approved' ? `Đã duyệt tăng ca (${multiplier}x)` : 'Đã từ chối đề xuất tăng ca',
+          message:
+            decision === 'approved'
+              ? `${req.userName} · ${approvedMinutes} phút × ${multiplier}x đã tự động tính vào bảng lương.`
+              : `${req.userName} đã nhận thông báo từ chối.`,
+          tone: decision === 'approved' ? 'success' : 'info',
+        });
+      } catch (err) {
+        if (err instanceof ConcurrentReviewError) {
+          throw err;
+        }
+        handleFirestoreError(err, OperationType.UPDATE, `overtimeRequests/${req.id}`);
+      }
+    },
+    [
+      firebaseUser,
+      currentUser,
+      overtimeRequests,
+      staffProfilesRaw,
+      takeawayKiosks,
+      sessionCapabilities.role,
+      sessionCapabilities.assignedStoreIds,
+      sessionCapabilities.assignedKioskIds,
+      kioskNameMap,
+      storeNameMap,
+      dispatchPush,
+      recordAuditLog,
+      pushToast,
+      assertPayrollPeriodUnlockedForDate,
+    ]
+  );
+
+  const cancelOvertimeRequest = useCallback(
+    async (reqId: string) => {
+      if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
+      assertValidId(reqId, 'ID đề xuất tăng ca');
+      const req = overtimeRequests.find((r) => r.id === reqId);
+      if (!req) throw new Error('Không tìm thấy đề xuất tăng ca cần hủy.');
+      if (req.userUid !== firebaseUser.uid && req.userId !== currentUser.id) {
+        throw new Error('Bạn chỉ có thể hủy đề xuất tăng ca của chính mình.');
+      }
+      if (req.status !== 'pending') {
+        throw new Error('Đề xuất tăng ca này đã được xử lý trước đó.');
+      }
+      assertPayrollPeriodUnlockedForDate(
+        req.workDate,
+        req.storeId,
+        req.kioskId,
+        'hủy đề xuất tăng ca trong tháng đã chốt'
+      );
+
+      try {
+        await updateDoc(doc(db, 'overtimeRequests', req.id), {
+          status: 'cancelled',
+          updatedAt: serverTimestamp(),
+        });
+        void recordAuditLog({
+          module: 'takeaway',
+          actionType: 'overtime_cancel',
+          targetType: 'overtime_request',
+          targetId: req.id,
+          kioskId: req.kioskId,
+          ...(req.storeId ? { storeId: req.storeId } : {}),
+          targetLabel: `${req.shiftName} (${formatDisplayDate(req.workDate)})`,
+          summary: `${currentUser.internalName} tự hủy đề xuất tăng ca ${req.shiftName} (${formatDisplayDate(req.workDate)})`,
+        });
+        pushToast({
+          title: 'Đã hủy đề xuất tăng ca',
+          message: `${req.shiftName} (${formatDisplayDate(req.workDate)}) đã được hủy.`,
+          tone: 'info',
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `overtimeRequests/${req.id}`);
+      }
+    },
+    [
+      firebaseUser,
+      currentUser,
+      overtimeRequests,
       recordAuditLog,
       pushToast,
       assertPayrollPeriodUnlockedForDate,
@@ -13999,7 +15672,12 @@ export function useRealtimeSync() {
   );
 
   const saveStaffPayrollRate = useCallback(
-    async (input: { userId: string; shiftRates: PayrollShiftRateSlot[]; note: string }) => {
+    async (input: {
+      userId: string;
+      shiftRates: PayrollShiftRateSlot[];
+      hourlyRateVnd?: number;
+      note: string;
+    }) => {
       if (!firebaseUser || !currentUser) throw new Error('Bạn chưa đăng nhập.');
       if (!canManagePayrollConfigRole(sessionCapabilities.role)) {
         throw new Error('Chỉ cấp Quản lý trở lên mới có quyền cấu hình mức lương nhân sự.');
@@ -14036,6 +15714,7 @@ export function useRealtimeSync() {
           amount: validatePayrollAmount(slot.amount, `Mức lương ${slot.shiftName || `Ca ${slot.slotIndex}`}`),
         }))
       );
+      const hourlyRateVnd = sanitizeHourlyRateVnd(input.hourlyRateVnd);
       const cleanNote = clampString(input.note || '', 300);
       const managerUids = resolvePayrollScopedManagerUids(targetStaff, primaryStoreId);
 
@@ -14047,6 +15726,7 @@ export function useRealtimeSync() {
             userName: clampString(targetStaff.internalName, 120),
             storeId: primaryStoreId,
             shiftRates: cleanedSlots,
+            hourlyRateVnd,
             note: cleanNote,
             managerUids,
             updatedByUserId: currentUser.id,
@@ -14061,6 +15741,7 @@ export function useRealtimeSync() {
             userName: clampString(targetStaff.internalName, 120),
             storeId: primaryStoreId,
             shiftRates: cleanedSlots,
+            hourlyRateVnd,
             note: cleanNote,
             managerUids,
             updatedByUserId: currentUser.id,
@@ -14071,12 +15752,14 @@ export function useRealtimeSync() {
           });
         }
 
-        const rateSummary = cleanedSlots
-          .map(
-            (s) =>
-              `${s.shiftName}: ${formatCurrencyVND(s.amount)}/${s.unitType === 'per_hour' ? 'giờ' : 'ca'}`
-          )
-          .join(' · ');
+        const rateSummaryParts = cleanedSlots.map(
+          (s) =>
+            `${s.shiftName}: ${formatCurrencyVND(s.amount)}/${s.unitType === 'per_hour' ? 'giờ' : 'ca'}`
+        );
+        if (hourlyRateVnd > 0) {
+          rateSummaryParts.push(`Lương giờ: ${formatCurrencyVND(hourlyRateVnd)}/giờ`);
+        }
+        const rateSummary = rateSummaryParts.join(' · ');
 
         void recordAuditLog({
           module: 'takeaway',
@@ -14085,13 +15768,13 @@ export function useRealtimeSync() {
           targetId: targetStaff.id,
           ...(primaryStoreId ? { storeId: primaryStoreId } : {}),
           targetLabel: targetStaff.internalName,
-          changes: [createAuditChange('shiftRates', 'Mức lương theo ca', '', rateSummary)!],
-          summary: `${currentUser.internalName} cấu hình mức lương theo ca cho ${targetStaff.internalName} (${rateSummary})`,
+          changes: [createAuditChange('shiftRates', 'Mức lương theo ca & giờ', '', rateSummary)!],
+          summary: `${currentUser.internalName} cấu hình mức lương cho ${targetStaff.internalName} (${rateSummary})`,
         });
 
         pushToast({
-          title: 'Đã lưu mức lương theo ca',
-          message: `${targetStaff.internalName} · ${cleanedSlots.length} ca làm việc`,
+          title: 'Đã lưu mức lương nhân sự',
+          message: `${targetStaff.internalName} · ${cleanedSlots.length} ca${hourlyRateVnd > 0 ? ` · ${formatCurrencyVND(hourlyRateVnd)}/giờ` : ''}`,
           tone: 'success',
         });
       } catch (err) {
@@ -14380,8 +16063,8 @@ export function useRealtimeSync() {
         throw new Error(sourceElig.reason || 'Ca làm này không đủ điều kiện đổi/nhường.');
       }
 
-      const kiosk = takeawayKiosks.find((k) => k.id === sourceShift.kioskId);
-      if (!kiosk) throw new Error('Không tìm thấy thông tin quầy của ca làm.');
+      const kiosk = unifiedWorkLocations.find((k) => k.id === sourceShift.kioskId);
+      if (!kiosk) throw new Error('Không tìm thấy thông tin điểm làm việc của ca làm.');
 
       const targetPeer = staffProfilesRaw.find((u) => u.id === input.targetUserId);
       if (!targetPeer) throw new Error('Không tìm thấy hồ sơ đồng nghiệp được chọn.');
@@ -14393,10 +16076,10 @@ export function useRealtimeSync() {
         sourceStoreId: kiosk.storeId || '',
         requester: currentUser,
         peer: targetPeer,
-        kiosks: takeawayKiosks,
+        kiosks: unifiedWorkLocations,
       });
       if (!inSameScope) {
-        throw new Error('Đồng nghiệp phải thuộc cùng cửa hàng hoặc quầy được phân công.');
+        throw new Error('Đồng nghiệp phải thuộc cùng cửa hàng/quán hoặc điểm làm việc được phân công.');
       }
 
       let targetShift: KioskShift | null = null;
@@ -14432,13 +16115,13 @@ export function useRealtimeSync() {
         shifts: kioskShifts,
         attendances: kioskAttendances,
         dayOffs,
-        kiosks: takeawayKiosks,
+        kiosks: unifiedWorkLocations,
       });
       if (!feasibility.valid) {
         throw new Error(feasibility.reason || 'Không thể đổi ca do xung đột lịch làm việc.');
       }
 
-      const targetKiosk = targetShift ? takeawayKiosks.find((k) => k.id === targetShift.kioskId) : null;
+      const targetKiosk = targetShift ? unifiedWorkLocations.find((k) => k.id === targetShift.kioskId) : null;
       const storeId = kiosk.storeId || targetKiosk?.storeId || '';
       assertPayrollPeriodUnlockedForDate(
         sourceShift.workDate,
@@ -14558,7 +16241,7 @@ export function useRealtimeSync() {
       kioskShifts,
       kioskAttendances,
       kioskShiftSwaps,
-      takeawayKiosks,
+      unifiedWorkLocations,
       staffProfilesRaw,
       dayOffs,
       computeDirectManagerUidsForTarget,
@@ -14599,17 +16282,17 @@ export function useRealtimeSync() {
           shifts: kioskShifts,
           attendances: kioskAttendances,
           dayOffs,
-          kiosks: takeawayKiosks,
+          kiosks: unifiedWorkLocations,
         });
         if (!feasibility.valid) {
           throw new Error(feasibility.reason || 'Lịch ca đã thay đổi, không thể nhận ca.');
         }
       }
 
-      const kiosk = takeawayKiosks.find((k) => k.id === swap.kioskId);
+      const kiosk = unifiedWorkLocations.find((k) => k.id === swap.kioskId);
       const requesterProfile = staffProfilesRaw.find((u) => u.id === swap.requesterUserId);
       const targetKiosk = swap.targetKioskId
-        ? takeawayKiosks.find((k) => k.id === swap.targetKioskId)
+        ? unifiedWorkLocations.find((k) => k.id === swap.targetKioskId)
         : null;
       assertPayrollPeriodUnlockedForDate(
         swap.workDate,
@@ -14771,7 +16454,7 @@ export function useRealtimeSync() {
       kioskShifts,
       kioskAttendances,
       dayOffs,
-      takeawayKiosks,
+      unifiedWorkLocations,
       staffProfilesRaw,
       dispatchPush,
       recordAuditLog,
@@ -14851,7 +16534,7 @@ export function useRealtimeSync() {
         throw new Error('Chỉ có thể duyệt phiếu đang ở trạng thái Chờ quản lý duyệt.');
       }
 
-      const kiosk = takeawayKiosks.find((k) => k.id === swap.kioskId);
+      const kiosk = unifiedWorkLocations.find((k) => k.id === swap.kioskId);
       const reqProfile = staffProfilesRaw.find((u) => u.id === swap.requesterUserId);
       const peerProfile = staffProfilesRaw.find((u) => u.id === swap.targetUserId);
       const canReview = canManagerReviewShiftSwap({
@@ -14865,7 +16548,7 @@ export function useRealtimeSync() {
         requester: reqProfile || { id: swap.requesterUserId, role: 'staff', storeId: swap.storeId },
         targetPeer: peerProfile || { id: swap.targetUserId, role: 'staff', storeId: swap.storeId },
         kioskStoreId: kiosk?.storeId || swap.storeId,
-        kiosks: takeawayKiosks,
+        kiosks: unifiedWorkLocations,
       });
       if (!canReview) {
         throw new Error('Bạn không có quyền duyệt phiếu đổi/nhường ca của đơn vị này.');
@@ -14877,7 +16560,7 @@ export function useRealtimeSync() {
       }
 
       const targetKiosk = swap.targetKioskId
-        ? takeawayKiosks.find((k) => k.id === swap.targetKioskId)
+        ? unifiedWorkLocations.find((k) => k.id === swap.targetKioskId)
         : null;
       assertPayrollPeriodUnlockedForDate(
         swap.workDate,
@@ -15066,7 +16749,7 @@ export function useRealtimeSync() {
       sessionCapabilities.assignedStoreIds,
       sessionCapabilities.assignedKioskIds,
       kioskShiftSwaps,
-      takeawayKiosks,
+      unifiedWorkLocations,
       staffProfilesRaw,
       kioskShifts,
       kioskAttendances,
@@ -15106,9 +16789,9 @@ export function useRealtimeSync() {
         }
       }
 
-      const kiosk = !isGlobal ? takeawayKiosks.find((k) => k.id === templateId) : undefined;
+      const kiosk = !isGlobal ? unifiedWorkLocations.find((k) => k.id === templateId) : undefined;
       if (!isGlobal && !kiosk) {
-        throw new Error('Không tìm thấy quầy takeaway cần cấu hình checklist.');
+        throw new Error('Không tìm thấy điểm làm việc cần cấu hình checklist.');
       }
 
       const useGlobalDefault = isGlobal ? false : Boolean(input.useGlobalDefault);
@@ -15200,7 +16883,7 @@ export function useRealtimeSync() {
       sessionCapabilities.assignedKioskIds,
       sessionCapabilities.canManageTakeawayChain,
       isAssignedStoreManagerForKiosk,
-      takeawayKiosks,
+      unifiedWorkLocations,
       kioskChecklistTemplates,
       recordAuditLog,
       pushToast,
@@ -15304,9 +16987,10 @@ export function useRealtimeSync() {
           actorAssignedKioskIds: sessionCapabilities.assignedKioskIds,
           users: fullUsersForPayroll,
           stores,
-          kiosks: takeawayKiosks,
+          kiosks: unifiedWorkLocations,
           shifts: kioskShifts,
           attendances: kioskAttendances,
+          overtimeRequests,
           openings,
           assignments,
           openingAttendances,
@@ -15323,7 +17007,8 @@ export function useRealtimeSync() {
         const previewWithRev = { ...preview, nextRevision };
         const snapshots = buildOfficialPayslipSnapshots({
           preview: previewWithRev,
-          kiosks: takeawayKiosks,
+          kiosks: unifiedWorkLocations,
+          stores,
           openings,
         });
 
@@ -15401,6 +17086,8 @@ export function useRealtimeSync() {
               plannedHoursTotal: snap.plannedHoursTotal,
               workedHoursTotal: snap.workedHoursTotal,
               workedShiftPayVnd: snap.workedShiftPayVnd,
+              overtimeMinutesTotal: snap.overtimeMinutesTotal,
+              overtimePayVnd: snap.overtimePayVnd,
               allowancesVnd: snap.allowancesVnd,
               bonusesVnd: snap.bonusesVnd,
               deductionsVnd: snap.deductionsVnd,
@@ -15514,7 +17201,8 @@ export function useRealtimeSync() {
       sessionCapabilities.assignedKioskIds,
       staffProfilesRaw,
       stores,
-      takeawayKiosks,
+      unifiedWorkLocations,
+      overtimeRequests,
       kioskShifts,
       kioskAttendances,
       openings,
@@ -17070,6 +18758,9 @@ export function useRealtimeSync() {
       notifications,
       dayOffs,
       stores,
+      shiftCatalogs,
+      jobTitles,
+      leaveTypes,
       takeawayKiosks,
       kioskShifts,
       kioskAttendances,
@@ -17095,6 +18786,9 @@ export function useRealtimeSync() {
     notifications,
     dayOffs,
     stores,
+    shiftCatalogs,
+    jobTitles,
+    leaveTypes,
     takeawayKiosks,
     kioskShifts,
     kioskAttendances,
@@ -17136,12 +18830,15 @@ export function useRealtimeSync() {
       );
 
       try {
-        // 0. Upsert stores if included in backup
-        if (Array.isArray(payload.stores) && payload.stores.length > 0) {
+        // 0. Upsert stores & catalogs if included in backup
+        if (sessionCapabilities.canManageCatalogs && Array.isArray(payload.stores) && payload.stores.length > 0) {
           const existingStoreSet = new Set(stores.map((s) => s.id));
           const storeOps: Array<(batch: WriteBatch) => void> = payload.stores.map((st) => {
             const storeId = sanitizeId(st.id, 'str');
             const unitType = normalizeUnitType(st.unitType);
+            const lat = unitType === 'department' ? null : clampCoord(st.lat, -90, 90);
+            const lng = unitType === 'department' ? null : clampCoord(st.lng, -180, 180);
+            const mapsUrl = unitType === 'department' ? '' : sanitizeSafeHttpUrl(st.mapsUrl, 1000);
             return (batch) => {
               if (existingStoreSet.has(storeId)) {
                 batch.update(doc(db, 'stores', storeId), {
@@ -17149,6 +18846,9 @@ export function useRealtimeSync() {
                   name: clampString(st.name || 'Cửa hàng', 120),
                   unitType,
                   address: clampString(st.address, 400),
+                  lat,
+                  lng,
+                  mapsUrl,
                   notes: clampString(st.notes, 1000),
                   isActive: st.isActive !== false,
                   teamUids,
@@ -17161,6 +18861,9 @@ export function useRealtimeSync() {
                   name: clampString(st.name || 'Cửa hàng', 120),
                   unitType,
                   address: clampString(st.address, 400),
+                  lat,
+                  lng,
+                  mapsUrl,
                   notes: clampString(st.notes, 1000),
                   isActive: st.isActive !== false,
                   createdBy: clampString(st.createdBy || currentUser?.id || 'usr_admin_1', 128),
@@ -17173,6 +18876,111 @@ export function useRealtimeSync() {
             };
           });
           await commitInChunks(storeOps);
+        }
+
+        if (sessionCapabilities.canManageCatalogs && Array.isArray(payload.shiftCatalogs) && payload.shiftCatalogs.length > 0) {
+          const existingShiftSet = new Set(shiftCatalogs.map((s) => s.id));
+          const shiftOps: Array<(batch: WriteBatch) => void> = payload.shiftCatalogs.map((sc) => {
+            const scId = sanitizeId(sc.id, 'shc');
+            const startTime = validateTimeHHmm(sc.startTime || '08:00');
+            const endTime = validateTimeHHmm(sc.endTime || '12:00');
+            return (batch) => {
+              if (existingShiftSet.has(scId)) {
+                batch.update(doc(db, 'shiftCatalogs', scId), {
+                  code: clampString(sc.code, 40).toUpperCase(),
+                  name: clampString(sc.name || 'Ca làm việc', 80),
+                  startTime,
+                  endTime,
+                  earlyCheckInMinutes: Math.max(0, Math.min(180, Math.round(Number(sc.earlyCheckInMinutes) || 0))),
+                  lateGraceMinutes: Math.max(0, Math.min(180, Math.round(Number(sc.lateGraceMinutes) || 0))),
+                  notes: clampString(sc.notes, 500),
+                  isActive: sc.isActive !== false,
+                  updatedAt: serverTimestamp(),
+                });
+              } else {
+                batch.set(doc(db, 'shiftCatalogs', scId), {
+                  id: scId,
+                  code: clampString(sc.code, 40).toUpperCase(),
+                  name: clampString(sc.name || 'Ca làm việc', 80),
+                  startTime,
+                  endTime,
+                  earlyCheckInMinutes: Math.max(0, Math.min(180, Math.round(Number(sc.earlyCheckInMinutes) || 0))),
+                  lateGraceMinutes: Math.max(0, Math.min(180, Math.round(Number(sc.lateGraceMinutes) || 0))),
+                  notes: clampString(sc.notes, 500),
+                  isActive: sc.isActive !== false,
+                  createdBy: clampString(sc.createdBy || currentUser?.id || 'usr_admin_1', 128),
+                  createdByUid: firebaseUser.uid,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            };
+          });
+          await commitInChunks(shiftOps);
+        }
+
+        if (sessionCapabilities.canManageCatalogs && Array.isArray(payload.jobTitles) && payload.jobTitles.length > 0) {
+          const existingJobSet = new Set(jobTitles.map((j) => j.id));
+          const jobOps: Array<(batch: WriteBatch) => void> = payload.jobTitles.map((jt) => {
+            const jtId = sanitizeId(jt.id, 'job');
+            return (batch) => {
+              if (existingJobSet.has(jtId)) {
+                batch.update(doc(db, 'jobTitles', jtId), {
+                  code: clampString(jt.code, 40).toUpperCase(),
+                  name: clampString(jt.name || 'Chức danh', 120),
+                  notes: clampString(jt.notes, 500),
+                  isActive: jt.isActive !== false,
+                  updatedAt: serverTimestamp(),
+                });
+              } else {
+                batch.set(doc(db, 'jobTitles', jtId), {
+                  id: jtId,
+                  code: clampString(jt.code, 40).toUpperCase(),
+                  name: clampString(jt.name || 'Chức danh', 120),
+                  notes: clampString(jt.notes, 500),
+                  isActive: jt.isActive !== false,
+                  createdBy: clampString(jt.createdBy || currentUser?.id || 'usr_admin_1', 128),
+                  createdByUid: firebaseUser.uid,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            };
+          });
+          await commitInChunks(jobOps);
+        }
+
+        if (sessionCapabilities.canManageCatalogs && Array.isArray(payload.leaveTypes) && payload.leaveTypes.length > 0) {
+          const existingLeaveSet = new Set(leaveTypes.map((lt) => lt.id));
+          const leaveOps: Array<(batch: WriteBatch) => void> = payload.leaveTypes.map((lt) => {
+            const ltId = sanitizeId(lt.id, 'lvt');
+            return (batch) => {
+              if (existingLeaveSet.has(ltId)) {
+                batch.update(doc(db, 'leaveTypes', ltId), {
+                  code: clampString(lt.code, 40).toUpperCase(),
+                  name: clampString(lt.name || 'Loại ngày nghỉ', 120),
+                  isPaid: Boolean(lt.isPaid),
+                  notes: clampString(lt.notes, 500),
+                  isActive: lt.isActive !== false,
+                  updatedAt: serverTimestamp(),
+                });
+              } else {
+                batch.set(doc(db, 'leaveTypes', ltId), {
+                  id: ltId,
+                  code: clampString(lt.code, 40).toUpperCase(),
+                  name: clampString(lt.name || 'Loại ngày nghỉ', 120),
+                  isPaid: Boolean(lt.isPaid),
+                  notes: clampString(lt.notes, 500),
+                  isActive: lt.isActive !== false,
+                  createdBy: clampString(lt.createdBy || currentUser?.id || 'usr_admin_1', 128),
+                  createdByUid: firebaseUser.uid,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            };
+          });
+          await commitInChunks(leaveOps);
         }
 
         // 1. Upsert users -> staffProfiles + staffPrivate + members/admins access sync
@@ -17211,6 +19019,9 @@ export function useRealtimeSync() {
           resolvedUidMap.set(staffId, linkedUid);
           mergedProfilesForDayOff.set(staffId, { id: staffId, role, isActive, linkedUid });
 
+          const canViewCatalogs = resolveCanViewCatalogs(role, u.canViewCatalogs);
+          const jobTitleId = clampString(u.jobTitleId || '', 128);
+          const jobTitleName = clampString(u.jobTitleName || '', 120);
           const importedStaffCode = u.staffCode ? clampString(u.staffCode, 32).toUpperCase() : '';
           userOps.push((batch) => {
             if (prev) {
@@ -17221,12 +19032,14 @@ export function useRealtimeSync() {
                 role,
                 canScheduleOpenings,
                 canGoOpening,
+                canViewCatalogs,
                 allowedWorkspaces,
                 defaultWorkspace,
                 assignedStoreIds,
                 assignedKioskIds,
                 storeId: primaryStoreId,
                 department: clampString(u.department, 120),
+                ...(u.jobTitleId !== undefined ? { jobTitleId, jobTitleName } : {}),
                 isActive,
                 linkedUid,
                 teamUids,
@@ -17241,12 +19054,15 @@ export function useRealtimeSync() {
                 role,
                 canScheduleOpenings,
                 canGoOpening,
+                canViewCatalogs,
                 allowedWorkspaces,
                 defaultWorkspace,
                 assignedStoreIds,
                 assignedKioskIds,
                 storeId: primaryStoreId,
                 department: clampString(u.department, 120),
+                ...(jobTitleId ? { jobTitleId } : {}),
+                ...(jobTitleName ? { jobTitleName } : {}),
                 isActive,
                 linkedUid,
                 createdByUid: clampString(u.createdByUid || firebaseUser.uid, 128),
@@ -17304,6 +19120,7 @@ export function useRealtimeSync() {
                     staffId,
                     role,
                     canScheduleOpenings,
+                    canViewCatalogs,
                     allowedWorkspaces,
                     defaultWorkspace,
                     assignedStoreIds,
@@ -17317,6 +19134,7 @@ export function useRealtimeSync() {
                     staffId,
                     role,
                     canScheduleOpenings,
+                    canViewCatalogs,
                     allowedWorkspaces,
                     defaultWorkspace,
                     assignedStoreIds,
@@ -17450,6 +19268,8 @@ export function useRealtimeSync() {
             const userId = sanitizeId(off.userId, 'usr');
             const workDate = validateDateYMD(off.workDate);
             const session: WorkSession = VALID_SESSIONS.includes(off.session) ? off.session : 'full_day';
+            const leaveTypeId = clampString(off.leaveTypeId || '', 128);
+            const leaveTypeName = clampString(off.leaveTypeName || '', 120);
             const reason = clampString(off.reason, 300);
             const offTeamUids = resolveDayOffTeamUids({
               staffProfiles: mergedProfilesList,
@@ -17461,6 +19281,7 @@ export function useRealtimeSync() {
                 batch.update(doc(db, 'staffDayOffs', offId), {
                   workDate,
                   session,
+                  ...(off.leaveTypeId !== undefined ? { leaveTypeId, leaveTypeName } : {}),
                   reason,
                   teamUids: offTeamUids,
                   updatedAt: serverTimestamp(),
@@ -17471,6 +19292,8 @@ export function useRealtimeSync() {
                   userId,
                   workDate,
                   session,
+                  ...(leaveTypeId ? { leaveTypeId } : {}),
+                  ...(leaveTypeName ? { leaveTypeName } : {}),
                   reason,
                   createdByUserId: clampString(off.createdByUserId || currentUser?.id || 'usr_admin_1', 128),
                   createdByUid: firebaseUser.uid,
@@ -17558,9 +19381,13 @@ export function useRealtimeSync() {
     },
     [
       firebaseUser,
+      sessionCapabilities.canManageCatalogs,
       staffProfilesRaw,
       staffPrivateMap,
       stores,
+      shiftCatalogs,
+      jobTitles,
+      leaveTypes,
       openings,
       assignments,
       dayOffs,
@@ -17620,13 +19447,18 @@ export function useRealtimeSync() {
     currentUser,
     snapshot,
     stores,
+    shiftCatalogs,
+    jobTitles,
+    leaveTypes,
     takeawayKiosks,
+    unifiedWorkLocations,
     kioskShifts,
     kioskAttendances,
     openingAttendances,
     kioskFeedbacks,
     staffCodeConfig,
     attendanceAdjustmentRequests,
+    overtimeRequests,
     salaryAdvanceRequests,
     payrollStandardDays,
     staffPayrollRates,
@@ -17687,6 +19519,18 @@ export function useRealtimeSync() {
     updateStore,
     toggleStoreActive,
     deleteStore,
+    createShiftCatalog,
+    updateShiftCatalog,
+    toggleShiftCatalogActive,
+    deleteShiftCatalog,
+    createJobTitle,
+    updateJobTitle,
+    toggleJobTitleActive,
+    deleteJobTitle,
+    createLeaveType,
+    updateLeaveType,
+    toggleLeaveTypeActive,
+    deleteLeaveType,
     createKiosk,
     updateKiosk,
     toggleKioskActive,
@@ -17703,6 +19547,9 @@ export function useRealtimeSync() {
     submitAttendanceAdjustment,
     reviewAttendanceAdjustment,
     cancelAttendanceAdjustment,
+    submitOvertimeRequest,
+    reviewOvertimeRequest,
+    cancelOvertimeRequest,
     submitSalaryAdvance,
     reviewSalaryAdvance,
     markSalaryAdvanceDisbursed,

@@ -1,5 +1,6 @@
 import path from 'node:path';
 import {
+  canManageCatalogRole,
   hasGlobalTakeawayAccessRole,
   inferAuditModuleFromAction,
   isChainOperatorRole,
@@ -436,6 +437,8 @@ const STAFF_SELF_SERVICE_ACTIONS = new Set<AuditLogActionType>([
   'kiosk_checkout',
   'attendance_adjust_request',
   'attendance_adjust_cancel',
+  'overtime_request',
+  'overtime_cancel',
   'salary_advance_request',
   'salary_advance_cancel',
   'official_payslip_ack',
@@ -468,12 +471,36 @@ const TAKEAWAY_MANAGER_ACTIONS = new Set<AuditLogActionType>([
   'kiosk_shift_swap_review',
   'kiosk_checklist_template_save',
   'attendance_adjust_review',
+  'overtime_review',
   'salary_advance_review',
   'salary_advance_disburse',
+  'payroll_standard_days_save',
+  'payroll_shift_rate_save',
+  'payroll_entry_save',
+  'payroll_entry_delete',
   'payroll_period_close',
   'payroll_period_reopen',
   'official_payslip_resolve',
   'feedback_update',
+]);
+
+const CATALOG_MANAGER_ACTIONS = new Set<AuditLogActionType>([
+  'unit_create',
+  'unit_update',
+  'unit_toggle',
+  'unit_delete',
+  'shift_catalog_create',
+  'shift_catalog_update',
+  'shift_catalog_toggle',
+  'shift_catalog_delete',
+  'job_title_create',
+  'job_title_update',
+  'job_title_toggle',
+  'job_title_delete',
+  'leave_type_create',
+  'leave_type_update',
+  'leave_type_toggle',
+  'leave_type_delete',
 ]);
 
 export interface ValidatedAuditLogInput {
@@ -578,7 +605,7 @@ export function canActorRecordAuditAction(
   actionType: AuditLogActionType
 ): boolean {
   if (actionType === 'staff_code_config' || actionType === 'staff_code_backfill') {
-    return caller.role === 'admin' || caller.canApproveGoogleLink;
+    return caller.role === 'admin';
   }
   if (caller.role === 'admin' || caller.role === 'owner') return true;
   if (STAFF_SELF_SERVICE_ACTIONS.has(actionType)) return true;
@@ -592,13 +619,24 @@ export function canActorRecordAuditAction(
   if (OPENING_MANAGER_ACTIONS.has(actionType)) {
     return caller.canScheduleOpenings || caller.role === 'chain_manager';
   }
+  if (actionType === 'salary_advance_review' || actionType === 'salary_advance_disburse') {
+    return (
+      caller.canManageTakeawayChain ||
+      caller.role === 'chain_manager' ||
+      caller.role === 'store_manager'
+    );
+  }
   if (TAKEAWAY_MANAGER_ACTIONS.has(actionType)) {
     return (
       caller.canManageTakeawayChain ||
       caller.canManageAssignedKiosks ||
       caller.role === 'chain_manager' ||
-      caller.role === 'store_manager'
+      caller.role === 'store_manager' ||
+      caller.role === 'shop_manager'
     );
+  }
+  if (CATALOG_MANAGER_ACTIONS.has(actionType)) {
+    return canManageCatalogRole(caller.role);
   }
   return caller.canCreateStaff || caller.canApproveGoogleLink;
 }
@@ -625,7 +663,6 @@ export function canActorWriteScopedAuditTarget(input: {
   if (
     caller.role === 'admin' ||
     caller.role === 'owner' ||
-    caller.canApproveGoogleLink ||
     caller.canManageTakeawayChain
   ) {
     return true;
@@ -653,6 +690,10 @@ export function canActorWriteScopedAuditTarget(input: {
     if (kioskId && callerKiosks.includes(kioskId)) return true;
     if (storeId && callerStores.includes(storeId)) return true;
     return false;
+  }
+
+  if (CATALOG_MANAGER_ACTIONS.has(actionType) && canManageCatalogRole(caller.role)) {
+    return true;
   }
 
   if (actionType.startsWith('unit_') && storeId) {
@@ -712,7 +753,7 @@ export function canCallerViewAuditEntry(
   caller: AuditViewerContext,
   entry: AuditScopeTarget
 ): boolean {
-  if (caller.role === 'admin' || caller.role === 'owner' || caller.canApproveGoogleLink) {
+  if (caller.role === 'admin' || caller.role === 'owner') {
     return true;
   }
   if (!canCallerViewAuditLogs(caller)) {
@@ -731,12 +772,16 @@ export function canCallerViewAuditEntry(
   const managedOpenings = new Set(caller.managedOpeningIds || []);
   const managedStaff = new Set(caller.managedStaffIds || []);
 
+  if (caller.role === 'chain_manager' && entry.module === 'catalog') {
+    return true;
+  }
+
   // Unscoped chain_manager sees chain-wide opening & takeaway operations
   if (
     caller.role === 'chain_manager' &&
     stores.length === 0 &&
     directKiosks.length === 0 &&
-    (entry.module === 'opening' || entry.module === 'takeaway')
+    (entry.module === 'opening' || entry.module === 'takeaway' || entry.module === 'catalog')
   ) {
     return true;
   }

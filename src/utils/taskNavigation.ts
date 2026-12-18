@@ -17,6 +17,7 @@ import { canUserManageKiosk } from './takeawayUtils.ts';
 export type TakeawayAttendanceTriggerKind =
   | 'default'
   | 'adjustment_queue'
+  | 'overtime_queue'
   | 'supplemental_scheduled'
   | 'supplemental_unscheduled'
   | 'monthly_punctuality'
@@ -183,7 +184,7 @@ export type NotificationTakeawayRoute =
     };
 
 /**
- * Chuẩn hóa đích đến chính xác cho từng loại thông báo thuộc phân hệ Quầy Takeaway / Chấm công / Ứng lương.
+ * Chuẩn hóa đích đến chính xác cho từng loại thông báo thuộc phân hệ HRM / Chấm công / Ứng lương.
  */
 export function resolveNotificationTakeawayRoute(
   notif: Pick<AppNotification, 'type' | 'kioskId'>
@@ -202,13 +203,25 @@ export function resolveNotificationTakeawayRoute(
       return {
         target: 'attendance',
         mode: 'shift_swap',
-        label: 'Mở Đổi / Nhường ca',
+        label: 'Mở Đổi / Thay ca',
       };
     case 'attendance_adjustment_request':
       return {
         target: 'attendance',
         mode: 'adjustment_queue',
         label: 'Duyệt bổ sung công',
+      };
+    case 'overtime_request':
+      return {
+        target: 'attendance',
+        mode: 'overtime_queue',
+        label: 'Duyệt tăng ca (OT)',
+      };
+    case 'overtime_result':
+      return {
+        target: 'attendance',
+        mode: 'overtime_queue',
+        label: 'Xem tăng ca (OT)',
       };
     case 'attendance_adjustment_result':
     case 'kiosk_shift_assigned':
@@ -234,7 +247,7 @@ export function resolveNotificationTakeawayRoute(
         return {
           target: 'attendance',
           mode: 'default',
-          label: 'Mở Quầy Takeaway',
+          label: 'Mở HRM',
         };
       }
       return null;

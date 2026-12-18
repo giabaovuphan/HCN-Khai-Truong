@@ -61,7 +61,7 @@ import {
   isConversationUnread,
   summarizeMessagesHubCounts,
 } from '../utils/chatUtils';
-import { roleLabel } from '../utils/scheduleUtils';
+import { formatDateDMY, formatDateTime24h, formatTime24h, roleLabel } from '../utils/scheduleUtils';
 import { ClearableInput } from './ClearableFields';
 import {
   NotificationsView,
@@ -169,7 +169,7 @@ function formatDayDivider(iso: string): string {
   ) {
     return 'Hôm qua';
   }
-  return d.toLocaleDateString('vi-VN');
+  return formatDateDMY(d);
 }
 
 export const MessagesHubView: React.FC<MessagesHubViewProps> = ({
@@ -1354,7 +1354,7 @@ export const MessagesHubView: React.FC<MessagesHubViewProps> = ({
                               </span>
                               <span aria-hidden="true">·</span>
                               <span className="tabular-nums">
-                                {new Date(b.createdAt).toLocaleString('vi-VN')}
+                                {formatDateTime24h(b.createdAt)}
                               </span>
                               {b.priority === 'important' && (
                                 <>
@@ -1636,12 +1636,7 @@ export const MessagesHubView: React.FC<MessagesHubViewProps> = ({
                     const prevDayLabel = prev ? formatDayDivider(prev.createdAt) : '';
                     const showDayDivider = dayLabel && dayLabel !== prevDayLabel;
                     const isMine = msg.senderUid === currentUid || msg.senderUserId === currentUser.id;
-                    const timeStr = msg.createdAt
-                      ? new Date(msg.createdAt).toLocaleTimeString('vi-VN', {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })
-                      : '';
+                    const timeStr = msg.createdAt ? formatTime24h(msg.createdAt) : '';
 
                     return (
                       <React.Fragment key={msg.id}>

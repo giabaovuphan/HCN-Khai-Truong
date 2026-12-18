@@ -112,11 +112,18 @@ export const StoreConfigModal: React.FC<StoreConfigModalProps> = ({
     setErrorMsg(null);
     setSaving(true);
     try {
+      const existingStore = editingStoreId ? stores.find((s) => s.id === editingStoreId) : undefined;
       const payload: TakeawayStorePayloadInput = {
         unitType,
         code: code.trim().toUpperCase(),
         name: name.trim(),
         address: address.trim(),
+        lat: unitType === 'department' ? null : existingStore?.lat ?? null,
+        lng: unitType === 'department' ? null : existingStore?.lng ?? null,
+        mapsUrl: unitType === 'department' ? '' : existingStore?.mapsUrl ?? '',
+        radiusMeters: unitType === 'department' ? 150 : existingStore?.radiusMeters ?? 150,
+        checkInNotice: unitType === 'department' ? '' : existingStore?.checkInNotice ?? '',
+        shiftTemplates: unitType === 'department' ? [] : existingStore?.shiftTemplates ?? [],
         notes: notes.trim(),
         isActive,
       };
@@ -181,10 +188,10 @@ export const StoreConfigModal: React.FC<StoreConfigModalProps> = ({
                 id="store-config-title"
                 className="text-base font-bold text-zinc-900 dark:text-zinc-100 truncate"
               >
-                Cấu hình Đơn vị (Quán / Cửa hàng / Bộ phận)
+                Đơn vị (Quán / Cửa hàng / Bộ phận)
               </h2>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Danh mục Đơn vị dùng chung để quản lý Quầy Takeaway, Quán khai trương, Bộ phận và gán nhân sự.
+                Đơn vị dùng chung để quản lý Quầy Takeaway, Quán khai trương, Bộ phận và gán nhân sự.
               </p>
             </div>
           </div>

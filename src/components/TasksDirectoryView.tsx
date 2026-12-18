@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { TASK_VISUALS, type TaskActionId } from '../shared/taskVisuals';
 import { ClearableInput } from './ClearableFields';
+import type { CatalogSubTab } from './CatalogWorkspaceView';
 import type { ConfigSectionId } from './ConfigWorkspaceView';
 
 export interface TaskDirectoryActionItem {
@@ -32,6 +33,7 @@ interface TasksDirectoryViewProps {
   canAccessOpening: boolean;
   canAccessTakeaway: boolean;
   canAccessConfigTab: boolean;
+  canViewCatalogs?: boolean;
   canConfigureUnits?: boolean;
   canAccessSystemConfig?: boolean;
   canScheduleOpenings?: boolean;
@@ -69,6 +71,7 @@ interface TasksDirectoryViewProps {
   onOpenDayOff?: () => void;
   onOpenRemind24h?: () => void;
   onOpenNotifications: () => void;
+  onOpenCatalog?: (tab?: CatalogSubTab) => void;
   onOpenConfig: (section?: ConfigSectionId) => void;
   onOpenPayrollConfig?: () => void;
   onOpenPayrollEstimate?: (options?: { ackFilter?: 'all' | 'disputed' }) => void;
@@ -102,7 +105,7 @@ export const TasksDirectoryView: React.FC<TasksDirectoryViewProps> = ({
   canAccessOpening,
   canAccessTakeaway,
   canAccessConfigTab,
-  canConfigureUnits = false,
+  canViewCatalogs = false,
   canAccessSystemConfig = false,
   canScheduleOpenings = false,
   canApproveAdjustments,
@@ -131,6 +134,7 @@ export const TasksDirectoryView: React.FC<TasksDirectoryViewProps> = ({
   onOpenDayOff,
   onOpenRemind24h,
   onOpenNotifications,
+  onOpenCatalog,
   onOpenConfig,
   onOpenPayrollConfig,
   onOpenPayrollEstimate,
@@ -220,7 +224,7 @@ export const TasksDirectoryView: React.FC<TasksDirectoryViewProps> = ({
           buildTaskItem(
             'unified_schedule',
             'Lịch tổng hợp',
-            'Gộp Khai Trương, ca Quầy Takeaway & Lịch OFF',
+            'Gộp Khai Trương, ca làm việc & Lịch OFF',
             onOpenUnifiedSchedule
           )
         );
@@ -230,7 +234,7 @@ export const TasksDirectoryView: React.FC<TasksDirectoryViewProps> = ({
           buildTaskItem(
             'tk_checkin',
             'Chấm công GPS',
-            'Check-in / Check-out ca Quầy Takeaway',
+            'Check-in / Check-out ca làm việc',
             () => onOpenTakeawayAttendance('default'),
             attendancePendingCount > 0 ? attendancePendingCount : undefined
           ),
@@ -242,21 +246,21 @@ export const TasksDirectoryView: React.FC<TasksDirectoryViewProps> = ({
           ),
           buildTaskItem(
             'tk_shift_swap',
-            'Đổi / Nhường ca',
-            'Nhường ca hoặc đổi ca 2 chiều cùng quầy/cửa hàng',
+            'Đổi / Thay ca',
+            'Thay ca hoặc đổi ca 2 chiều cùng quầy/cửa hàng',
             () => onOpenTakeawayAttendance('shift_swap'),
             shiftSwapPendingCount > 0 ? shiftSwapPendingCount : undefined
           ),
           buildTaskItem(
             'tk_kiosks',
-            'Quầy & Phân ca',
-            'Lịch trực quầy và điểm bán Takeaway',
+            'Phân ca',
+            'Xếp lịch trực & quản lý ca làm việc theo tuần',
             onOpenTakeawayKiosks
           ),
           buildTaskItem(
             'tk_map',
-            'Bản đồ Quầy',
-            'Vị trí GPS & bán kính các quầy',
+            'Bản đồ',
+            'Vị trí GPS các Quán, Cửa hàng & Quầy',
             onOpenTakeawayMap
           )
         );
@@ -264,7 +268,7 @@ export const TasksDirectoryView: React.FC<TasksDirectoryViewProps> = ({
       if (scheduleItems.length > 0) {
         result.push({
           id: 'schedule',
-          title: 'Chấm công & Lịch làm việc',
+          title: 'Công việc',
           items: scheduleItems,
         });
       }
@@ -407,6 +411,39 @@ export const TasksDirectoryView: React.FC<TasksDirectoryViewProps> = ({
       items: commsItems,
     });
 
+    if (canViewCatalogs && onOpenCatalog) {
+      result.push({
+        id: 'catalog',
+        title: 'Danh mục',
+        items: [
+          buildTaskItem(
+            'cat_units',
+            'Đơn vị',
+            'Quản lý Quán, Cửa hàng, Quầy (GPS) & Bộ phận',
+            () => onOpenCatalog('units')
+          ),
+          buildTaskItem(
+            'cat_shifts',
+            'Ca làm việc',
+            'Danh mục khung giờ ca dùng chung khi phân ca',
+            () => onOpenCatalog('shifts')
+          ),
+          buildTaskItem(
+            'cat_job_titles',
+            'Chức danh',
+            'Danh mục chức danh dùng trong hồ sơ nhân sự',
+            () => onOpenCatalog('job_titles')
+          ),
+          buildTaskItem(
+            'cat_leave_types',
+            'Loại ngày nghỉ',
+            'Danh mục loại nghỉ phép dùng khi báo lịch off',
+            () => onOpenCatalog('leave_types')
+          ),
+        ],
+      });
+    }
+
     if (canAccessConfigTab) {
       const adminItems: TaskDirectoryActionItem[] = [
         buildTaskItem(
@@ -415,26 +452,14 @@ export const TasksDirectoryView: React.FC<TasksDirectoryViewProps> = ({
           'Quản lý nhân sự, phân quyền & mã tự tăng',
           () => onOpenConfig('users')
         ),
-      ];
-      if (canConfigureUnits) {
-        adminItems.push(
-          buildTaskItem(
-            'cfg_units',
-            'Cửa hàng & Đơn vị',
-            'Thiết lập danh mục chi nhánh / kho',
-            () => onOpenConfig('units')
-          )
-        );
-      }
-      adminItems.push(
         buildTaskItem(
           'cfg_approvals',
           'Duyệt Google & Nhật ký',
           'Duyệt liên kết Google và tra cứu nhật ký hệ thống',
           () => onOpenConfig('approvals'),
           joinRequestsCount > 0 ? joinRequestsCount : undefined
-        )
-      );
+        ),
+      ];
       if (canAccessSystemConfig) {
         adminItems.push(
           buildTaskItem(
@@ -457,7 +482,7 @@ export const TasksDirectoryView: React.FC<TasksDirectoryViewProps> = ({
     canAccessOpening,
     canAccessTakeaway,
     canAccessConfigTab,
-    canConfigureUnits,
+    canViewCatalogs,
     canAccessSystemConfig,
     canScheduleOpenings,
     canApproveAdjustments,
@@ -486,6 +511,7 @@ export const TasksDirectoryView: React.FC<TasksDirectoryViewProps> = ({
     onOpenDayOff,
     onOpenRemind24h,
     onOpenNotifications,
+    onOpenCatalog,
     onOpenConfig,
     onOpenPayrollConfig,
     onOpenPayrollEstimate,

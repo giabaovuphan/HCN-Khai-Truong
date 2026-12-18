@@ -355,11 +355,13 @@ export function buildUnifiedScheduleItems(
       userCode: staff?.staffCode || '',
       storeId: primaryStoreId,
       storeName: primaryStore?.name || 'Nghỉ phép / OFF',
-      title: `Nghỉ OFF (${sessionLabel(off.session)})`,
+      title: off.leaveTypeName
+        ? `${off.leaveTypeName} (${sessionLabel(off.session)})`
+        : `Nghỉ OFF (${sessionLabel(off.session)})`,
       subtitle: off.reason || 'Đã đăng ký lịch nghỉ',
       timeLabel: sessionLabel(off.session),
       session: off.session,
-      statusLabel: 'Ngày nghỉ OFF',
+      statusLabel: off.leaveTypeName || 'Ngày nghỉ OFF',
       statusTone: 'neutral',
       activeForConflict: true,
     });

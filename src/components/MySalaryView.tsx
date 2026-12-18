@@ -24,6 +24,7 @@ import type {
   OfficialPayslip,
   OpeningAttendance,
   OpeningEvent,
+  OvertimeRequest,
   PayrollAdjustmentEntry,
   PayrollEntryKind,
   PayrollPeriod,
@@ -39,13 +40,16 @@ import {
   doesPayrollEntryApplyToMonth,
   payslipAckStatusLabel,
   resolveEffectiveUserStoreIds,
+  sanitizeHourlyRateVnd,
   sanitizePayrollShiftRates,
 } from '../lib/firestoreValidation';
 import {
   buildOpeningPayrollEntities,
   calculateShiftEstimatedPay,
 } from '../utils/payrollUtils';
+import { formatDateDMY, formatDateTime24h, formatMonthMY } from '../utils/scheduleUtils';
 import { formatCurrencyVND, salaryAdvanceStatusLabel } from '../utils/takeawayUtils';
+import { MonthInputMY } from './DateTimeInputs';
 import type { MySalaryTrigger } from '../utils/taskNavigation';
 
 interface MySalaryViewProps {
@@ -54,6 +58,7 @@ interface MySalaryViewProps {
   kiosks?: TakeawayKiosk[];
   shifts?: KioskShift[];
   attendances?: KioskAttendance[];
+  overtimeRequests?: OvertimeRequest[];
   openings?: OpeningEvent[];
   assignments?: Assignment[];
   openingAttendances?: OpeningAttendance[];
@@ -84,6 +89,7 @@ export const MySalaryView: React.FC<MySalaryViewProps> = ({
   kiosks = [],
   shifts = [],
   attendances = [],
+  overtimeRequests = [],
   openings = [],
   assignments = [],
   openingAttendances = [],
@@ -309,6 +315,17 @@ export const MySalaryView: React.FC<MySalaryViewProps> = ({
     return map;
   }, [attendances, openingEntities.openingAttendancesAsKiosk]);
 
+  const approvedOvertimeByShiftOrAtt = useMemo(() => {
+    const byShift = new Map<string, OvertimeRequest>();
+    const byAtt = new Map<string, OvertimeRequest>();
+    for (const ot of overtimeRequests) {
+      if (ot.status !== 'approved' || ot.userId !== currentUser.id) continue;
+      if (ot.shiftId) byShift.set(ot.shiftId, ot);
+      if (ot.attendanceId) byAtt.set(ot.attendanceId, ot);
+    }
+    return { byShift, byAtt };
+  }, [overtimeRequests, currentUser.id]);
+
   const myShiftSummary = useMemo(() => {
     const myMonthShifts = [...shifts, ...openingEntities.openingShifts]
       .filter(
@@ -323,28 +340,38 @@ export const MySalaryView: React.FC<MySalaryViewProps> = ({
     let workedShiftCount = 0;
     let workedHoursTotal = 0;
     let workedShiftPayVnd = 0;
+    let overtimeMinutesTotal = 0;
+    let overtimePayVnd = 0;
     let projectedShiftPayVnd = 0;
     let anomalyCount = 0;
 
     const details = myMonthShifts.map((shift) => {
       const idx = dateIdxMap.get(shift.workDate) || 0;
       dateIdxMap.set(shift.workDate, idx + 1);
+      const att = attendanceByShift.get(shift.id);
+      const approvedOvertime =
+        (att ? approvedOvertimeByShiftOrAtt.byAtt.get(att.id) : undefined) ||
+        approvedOvertimeByShiftOrAtt.byShift.get(shift.id);
       const res = calculateShiftEstimatedPay({
         shift,
-        attendance: attendanceByShift.get(shift.id),
+        attendance: att,
         rateConfig: myRateDoc || undefined,
         dayShiftIndex: idx,
+        approvedOvertime,
       });
       if (res.hasCheckedIn) workedShiftCount += 1;
       if (res.hasTimeAnomaly) anomalyCount += 1;
       workedHoursTotal += res.workedHours;
       workedShiftPayVnd += res.accruedToNowPayVnd;
+      overtimeMinutesTotal += res.overtimeMinutes;
+      overtimePayVnd += res.overtimePayVnd;
       projectedShiftPayVnd += res.projectedPayVnd;
       return res;
     });
 
     const netEstimatedToDate =
       workedShiftPayVnd +
+      overtimePayVnd +
       entriesByKind.allowanceTotal +
       entriesByKind.bonusTotal -
       entriesByKind.deductionTotal -
@@ -352,6 +379,7 @@ export const MySalaryView: React.FC<MySalaryViewProps> = ({
 
     const netProjectedMonthly =
       projectedShiftPayVnd +
+      overtimePayVnd +
       entriesByKind.allowanceTotal +
       entriesByKind.bonusTotal -
       entriesByKind.deductionTotal -
@@ -363,6 +391,8 @@ export const MySalaryView: React.FC<MySalaryViewProps> = ({
       workedShiftCount,
       workedHoursTotal: Math.round(workedHoursTotal * 100) / 100,
       workedShiftPayVnd,
+      overtimeMinutesTotal,
+      overtimePayVnd,
       projectedShiftPayVnd,
       anomalyCount,
       netEstimatedToDate,
@@ -374,6 +404,7 @@ export const MySalaryView: React.FC<MySalaryViewProps> = ({
     currentUser.id,
     selectedMonth,
     attendanceByShift,
+    approvedOvertimeByShiftOrAtt,
     myRateDoc,
     entriesByKind.allowanceTotal,
     entriesByKind.bonusTotal,
@@ -527,13 +558,12 @@ export const MySalaryView: React.FC<MySalaryViewProps> = ({
             <label htmlFor="my-salary-month" className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
               Kỳ tháng:
             </label>
-            <input
+            <MonthInputMY
               id="my-salary-month"
-              type="month"
               value={selectedMonth}
-              onChange={(e) => setSelectedMonth(e.target.value || getCurrentYearMonth())}
-              aria-label="Chọn tháng xem cấu hình lương"
-              className="h-10 px-3 rounded-xl border border-[#dfd5c5] dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs font-mono font-semibold tabular-nums text-zinc-900 dark:text-zinc-100"
+              onChange={(ym) => setSelectedMonth(ym || getCurrentYearMonth())}
+              ariaLabel="Chọn tháng xem cấu hình lương"
+              className="w-[140px] h-10 px-3 rounded-xl border border-[#dfd5c5] dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs font-mono font-semibold tabular-nums text-zinc-900 dark:text-zinc-100"
             />
           </div>
         </div>
@@ -618,7 +648,7 @@ export const MySalaryView: React.FC<MySalaryViewProps> = ({
                         <span aria-hidden="true">·</span>
                         <span className="tabular-nums">
                           Chốt bởi {payslip.closedByName} lúc{' '}
-                          {new Date(payslip.closedAt).toLocaleString('vi-VN')}
+                          {formatDateTime24h(payslip.closedAt)}
                         </span>
                       </div>
                     </div>
@@ -633,14 +663,22 @@ export const MySalaryView: React.FC<MySalaryViewProps> = ({
                     </div>
                   </div>
 
-                  {/* 5-item breakdown */}
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 pt-3 border-t border-[#efe8dc] dark:border-zinc-800 text-xs">
+                  {/* Breakdown */}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 pt-3 border-t border-[#efe8dc] dark:border-zinc-800 text-xs">
                     <div>
                       <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
                         Lương ca ({payslip.workedShiftCount}/{payslip.scheduledShiftCount} ca · {payslip.workedHoursTotal}h)
                       </div>
                       <div className="font-mono font-bold tabular-nums text-zinc-900 dark:text-zinc-100 mt-0.5">
                         +{formatCurrencyVND(payslip.workedShiftPayVnd)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                        Tăng ca ({payslip.overtimeMinutesTotal || 0}p)
+                      </div>
+                      <div className="font-mono font-bold tabular-nums text-amber-700 dark:text-amber-400 mt-0.5">
+                        +{formatCurrencyVND(payslip.overtimePayVnd || 0)}
                       </div>
                     </div>
                     <div>
@@ -840,6 +878,9 @@ export const MySalaryView: React.FC<MySalaryViewProps> = ({
           </div>
           <div className="text-[11px] text-orange-100/90 mt-1 tabular-nums">
             Lương ca: {formatCurrencyVND(myShiftSummary.workedShiftPayVnd)} ({myShiftSummary.workedShiftCount}/{myShiftSummary.scheduledCount} ca · {myShiftSummary.workedHoursTotal}h)
+            {myShiftSummary.overtimePayVnd > 0
+              ? ` · Tăng ca: +${formatCurrencyVND(myShiftSummary.overtimePayVnd)} (${myShiftSummary.overtimeMinutesTotal}p)`
+              : ''}
           </div>
         </div>
 
@@ -892,15 +933,15 @@ export const MySalaryView: React.FC<MySalaryViewProps> = ({
       </div>
       </div>
 
-      {/* 3-Shift Salary Rates */}
+      {/* Dynamic Shift & Hourly Salary Rates */}
       <section className="rounded-2xl bg-[#fdfcfa] dark:bg-[#28292c] border border-[#e6dfd3] dark:border-zinc-800 p-4 sm:p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-50">
-              Đơn giá lương theo ca của tôi
+              Đơn giá lương theo ca &amp; giờ của tôi
             </h3>
             <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-              Cấu hình đơn giá tối đa 3 ca/ngày do quản lý trực tiếp hoặc quản trị viên thiết lập
+              Cấu hình đơn giá theo các ca chính thức và lương giờ chuẩn do quản lý thiết lập
             </p>
           </div>
           {myRateDoc?.updatedByName && (
@@ -937,6 +978,21 @@ export const MySalaryView: React.FC<MySalaryViewProps> = ({
               </div>
             </div>
           ))}
+          {sanitizeHourlyRateVnd(myRateDoc?.hourlyRateVnd) > 0 && (
+            <div className="rounded-xl border border-amber-200 dark:border-amber-800/50 bg-amber-50/50 dark:bg-amber-950/20 p-3.5 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                  Lương giờ chuẩn / OT
+                </span>
+                <span className="text-[11px] text-amber-700 dark:text-amber-400">
+                  Theo giờ
+                </span>
+              </div>
+              <div className="text-base font-bold font-mono tabular-nums text-amber-800 dark:text-amber-300">
+                {formatCurrencyVND(sanitizeHourlyRateVnd(myRateDoc?.hourlyRateVnd))}/h
+              </div>
+            </div>
+          )}
         </div>
 
         {myRateDoc?.note && (
@@ -998,8 +1054,8 @@ export const MySalaryView: React.FC<MySalaryViewProps> = ({
                       </div>
                       <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
                         {item.recurrence === 'monthly_fixed'
-                          ? `Cố định hàng tháng (từ ${item.targetMonth})`
-                          : `Phát sinh tháng ${item.targetMonth}`}
+                          ? `Cố định hàng tháng (từ ${formatMonthMY(item.targetMonth)})`
+                          : `Phát sinh tháng ${formatMonthMY(item.targetMonth)}`}
                       </div>
                       {item.note && (
                         <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
@@ -1020,7 +1076,7 @@ export const MySalaryView: React.FC<MySalaryViewProps> = ({
         <div className="px-4 py-3.5 border-b border-[#e6dfd3] dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
-              Yêu cầu ứng lương kỳ {selectedMonth}
+              Yêu cầu ứng lương kỳ {formatMonthMY(selectedMonth)}
             </h3>
             <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
               Tổng đã duyệt / giải ngân: <strong className="font-mono tabular-nums text-zinc-900 dark:text-zinc-100">{formatCurrencyVND(myMonthAdvanceApprovedTotal)}</strong>
@@ -1040,7 +1096,7 @@ export const MySalaryView: React.FC<MySalaryViewProps> = ({
 
         {myMonthAdvances.length === 0 ? (
           <div className="p-6 text-center text-xs text-zinc-500 dark:text-zinc-400">
-            Chưa có yêu cầu ứng lương nào trong tháng {selectedMonth}.
+            Chưa có yêu cầu ứng lương nào trong tháng {formatMonthMY(selectedMonth)}.
           </div>
         ) : (
           <div className="divide-y divide-[#efe8dc] dark:divide-zinc-800">
@@ -1074,10 +1130,16 @@ export const MySalaryView: React.FC<MySalaryViewProps> = ({
           <div className="px-4 py-3.5 border-b border-[#e6dfd3] dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
-                Bảng kê lương theo ca kỳ {selectedMonth}
+                Bảng kê lương theo ca kỳ {formatMonthMY(selectedMonth)}
               </h3>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
-                Đã chấm: <strong className="text-zinc-900 dark:text-zinc-100">{formatCurrencyVND(myShiftSummary.workedShiftPayVnd)}</strong> · Dự kiến đủ lịch: <strong className="text-zinc-900 dark:text-zinc-100">{formatCurrencyVND(myShiftSummary.projectedShiftPayVnd)}</strong>
+                Đã chấm: <strong className="text-zinc-900 dark:text-zinc-100">{formatCurrencyVND(myShiftSummary.workedShiftPayVnd)}</strong>
+                {myShiftSummary.overtimePayVnd > 0 && (
+                  <span className="ml-1.5 font-semibold text-amber-700 dark:text-amber-400">
+                    · Tăng ca: +{formatCurrencyVND(myShiftSummary.overtimePayVnd)} ({myShiftSummary.overtimeMinutesTotal}p)
+                  </span>
+                )}
+                {' · '}Dự kiến đủ lịch: <strong className="text-zinc-900 dark:text-zinc-100">{formatCurrencyVND(myShiftSummary.projectedShiftPayVnd)}</strong>
                 {myShiftSummary.anomalyCount > 0 && (
                   <span className="ml-2 font-semibold text-red-600 dark:text-red-400">
                     · {myShiftSummary.anomalyCount} ca lỗi giờ vào/ra (tạm giữ 0h)
@@ -1094,10 +1156,10 @@ export const MySalaryView: React.FC<MySalaryViewProps> = ({
               <div key={s.shiftId} className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="min-w-0">
                   <div className="font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
-                    {s.workDate} · {s.shiftName} ({s.startTime}–{s.endTime})
+                    {formatDateDMY(s.workDate)} · {s.shiftName} ({s.startTime}–{s.endTime})
                   </div>
                   <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                    {kioskNameMap.get(s.kioskId) || 'Quầy Takeaway'} ·{' '}
+                    {kioskNameMap.get(s.kioskId) || 'Điểm làm việc'} ·{' '}
                     {s.hasTimeAnomaly ? (
                       <span className="font-semibold text-red-600 dark:text-red-400">
                         Giờ vào/ra bất thường — tạm giữ 0h chờ quản lý kiểm tra
@@ -1112,13 +1174,18 @@ export const MySalaryView: React.FC<MySalaryViewProps> = ({
                       'Chưa chấm công'
                     )}
                   </div>
+                  {s.overtimePayVnd > 0 && (
+                    <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 tabular-nums mt-0.5">
+                      Tăng ca đã duyệt: {s.overtimeMinutes}p × {s.overtimeMultiplier}x (+{formatCurrencyVND(s.overtimePayVnd)})
+                    </div>
+                  )}
                 </div>
                 <div className="text-right font-mono tabular-nums shrink-0">
                   <div className="font-bold text-zinc-900 dark:text-zinc-100">
-                    {formatCurrencyVND(s.accruedToNowPayVnd)}
+                    {formatCurrencyVND(s.accruedToNowPayVnd + (s.overtimePayVnd || 0))}
                   </div>
                   <div className="text-[10px] text-zinc-400">
-                    Dự kiến: {formatCurrencyVND(s.projectedPayVnd)}
+                    Dự kiến: {formatCurrencyVND(s.projectedPayVnd + (s.overtimePayVnd || 0))}
                   </div>
                 </div>
               </div>
@@ -1141,7 +1208,7 @@ export const MySalaryView: React.FC<MySalaryViewProps> = ({
                   id="my-official-payslip-detail-title"
                   className="text-base font-bold text-zinc-900 dark:text-zinc-50 truncate"
                 >
-                  Chi tiết phiếu lương tháng {detailPayslip.targetMonth} ·{' '}
+                  Chi tiết phiếu lương tháng {formatMonthMY(detailPayslip.targetMonth)} ·{' '}
                   {detailPayslip.storeName || detailPayslip.storeId}
                 </h3>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 tabular-nums">
@@ -1258,7 +1325,7 @@ export const MySalaryView: React.FC<MySalaryViewProps> = ({
                       {detailPayslip.shiftSummaries.map((s) => (
                         <tr key={s.shiftId}>
                           <td className="py-2 px-3 font-mono tabular-nums text-zinc-800 dark:text-zinc-200 whitespace-nowrap">
-                            {s.workDate}
+                            {formatDateDMY(s.workDate)}
                           </td>
                           <td className="py-2 px-3">
                             <div className="font-semibold text-zinc-900 dark:text-zinc-100">

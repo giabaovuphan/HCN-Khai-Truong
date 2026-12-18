@@ -49,6 +49,9 @@ import type {
   KioskShiftSwapStatus,
   OpeningAttendance,
   OpeningEvent,
+  OvertimeMultiplier,
+  OvertimeRequest,
+  OvertimeRequestPayloadInput,
   PayrollPeriod,
   TakeawayKiosk,
   TakeawayStore,
@@ -72,6 +75,7 @@ import {
   isDateInLockedPayrollPeriod,
   isSelfAttendanceRole,
   normalizeUserRole,
+  overtimeStatusLabel,
   resolveEffectiveChecklistItems,
   resolveEffectiveUserStoreIds,
   shiftSwapModeLabel,
@@ -83,6 +87,7 @@ import {
   attendanceAdjustmentTypeLabel,
   attendanceCheckInStatusLabel,
   attendanceCheckOutStatusLabel,
+  computeAttendanceExtraMinutes,
   computeMonthlyPunctualityReport,
   evaluateGpsRadius,
   evaluateSwapExecutionFeasibility,
@@ -97,8 +102,10 @@ import {
   type MonthlyPunctualityViolationKind,
 } from '../utils/takeawayUtils';
 import { ClearableInput } from './ClearableFields';
+import { DateInputDMY, MonthInputMY, TimeInput24h } from './DateTimeInputs';
 import { KioskChecklistPrompt } from './KioskChecklistPrompt';
 import { ChecklistSubmissionDetailModal } from './ChecklistSubmissionDetailModal';
+import { OvertimeProposalModal, OvertimeQueueSection } from './OvertimePanel';
 import type { TakeawayAttendanceTrigger } from '../utils/taskNavigation';
 import {
   filterQueueByStore,
@@ -121,6 +128,7 @@ interface TakeawayAttendanceViewProps {
   assignments?: Assignment[];
   openingAttendances?: OpeningAttendance[];
   adjustmentRequests: AttendanceAdjustmentRequest[];
+  overtimeRequests?: OvertimeRequest[];
   kioskShiftSwaps?: KioskShiftSwapRequest[];
   kioskChecklistTemplates?: KioskChecklistTemplate[];
   kioskChecklistSubmissions?: KioskChecklistSubmission[];
@@ -159,6 +167,17 @@ interface TakeawayAttendanceViewProps {
     note?: string
   ) => Promise<void>;
   onCancelAdjustment: (reqId: string) => Promise<void>;
+  onSubmitOvertimeRequest?: (input: OvertimeRequestPayloadInput) => Promise<void>;
+  onReviewOvertimeRequest?: (
+    reqId: string,
+    decision: 'approved' | 'rejected',
+    opts?: {
+      approvedMinutes?: number;
+      multiplier?: OvertimeMultiplier;
+      reviewNote?: string;
+    }
+  ) => Promise<void>;
+  onCancelOvertimeRequest?: (reqId: string) => Promise<void>;
   onCreateShiftSwap?: (input: KioskShiftSwapPayloadInput) => Promise<void>;
   onRespondShiftSwap?: (
     swapId: string,
@@ -208,6 +227,7 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
   assignments = [],
   openingAttendances = [],
   adjustmentRequests,
+  overtimeRequests = [],
   kioskShiftSwaps = [],
   kioskChecklistTemplates = [],
   kioskChecklistSubmissions = [],
@@ -227,6 +247,9 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
   onSubmitAdjustment,
   onReviewAdjustment,
   onCancelAdjustment,
+  onSubmitOvertimeRequest,
+  onReviewOvertimeRequest,
+  onCancelOvertimeRequest,
   onCreateShiftSwap,
   onRespondShiftSwap,
   onCancelShiftSwap,
@@ -242,8 +265,14 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
   const maxUpcomingYMD = useMemo(() => addDays(todayYMD, 14), [todayYMD]);
   const minAdjScheduledYMD = useMemo(() => addDays(todayYMD, -30), [todayYMD]);
 
-  // Section tab ('daily' | 'shift_swap' | 'monthly_punctuality')
-  const [sectionTab, setSectionTab] = useState<'daily' | 'shift_swap' | 'monthly_punctuality'>('daily');
+  // Section tab ('daily' | 'overtime' | 'shift_swap' | 'monthly_punctuality')
+  const [sectionTab, setSectionTab] = useState<'daily' | 'overtime' | 'shift_swap' | 'monthly_punctuality'>('daily');
+  const [overtimeProposalTarget, setOvertimeProposalTarget] = useState<{
+    shift: KioskShift;
+    attendance: KioskAttendance;
+    locationName: string;
+    extra: { earlyMinutes: number; lateMinutes: number; totalExtraMinutes: number };
+  } | null>(null);
   const [monthlyMonthYM, setMonthlyMonthYM] = useState<string>(() => todayYMD.slice(0, 7));
   const [monthlyStoreFilter, setMonthlyStoreFilter] = useState<string>('all');
   const [monthlyKioskFilter, setMonthlyKioskFilter] = useState<string>('all');
@@ -264,6 +293,17 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
     () => new Map(attendances.map((a) => [a.shiftId, a])),
     [attendances]
   );
+  const overtimeByAttendanceId = useMemo(() => {
+    const map = new Map<string, OvertimeRequest>();
+    for (const ot of overtimeRequests) {
+      if (ot.status === 'cancelled') continue;
+      const existing = map.get(ot.attendanceId);
+      if (!existing || ot.status === 'approved' || ot.status === 'pending') {
+        map.set(ot.attendanceId, ot);
+      }
+    }
+    return map;
+  }, [overtimeRequests]);
   const openingAttByAssignmentId = useMemo(
     () => new Map(openingAttendances.map((a) => [a.assignmentId, a])),
     [openingAttendances]
@@ -565,6 +605,32 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
     ]
   );
 
+  const canSuperviseOvertimeRequest = useCallback(
+    (req: OvertimeRequest) => {
+      const targetUser = userMap.get(req.userId);
+      return canSuperviseAttendanceTarget(
+        targetUser || {
+          id: req.userId,
+          role: 'staff',
+          linkedUid: req.userUid,
+          storeId: req.storeId || kioskMap.get(req.kioskId)?.storeId,
+          assignedKioskIds: req.kioskId ? [req.kioskId] : [],
+        }
+      );
+    },
+    [userMap, kioskMap, canSuperviseAttendanceTarget]
+  );
+
+  const pendingOvertimeCount = useMemo(() => {
+    return overtimeRequests.filter((req) => {
+      if (req.status !== 'pending') return false;
+      if (canApproveAdjustments && req.userId !== currentUser.id) {
+        return canSuperviseOvertimeRequest(req);
+      }
+      return req.userId === currentUser.id;
+    }).length;
+  }, [overtimeRequests, canApproveAdjustments, currentUser.id, canSuperviseOvertimeRequest]);
+
   const scopedStaffForManualAdd = useMemo(() => {
     if (!canManageAttendance) return [];
     return users
@@ -838,6 +904,10 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
           setMonthlyMonthYM(initialAdjustmentTrigger.monthYM);
         }
       }
+      return;
+    }
+    if (initialAdjustmentTrigger.kind === 'overtime_queue') {
+      setSectionTab('overtime');
       return;
     }
     if (initialAdjustmentTrigger.kind === 'shift_swap') {
@@ -2043,7 +2113,7 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Segmented Switcher (Chấm công | Đổi / Nhường ca | Chuyên cần tháng | Ứng lương) + Primary Action */}
+      {/* Segmented Switcher (Chấm công | Đổi / Thay ca | Chuyên cần tháng | Ứng lương) + Primary Action */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-2.5">
         <div
           role="tablist"
@@ -2073,6 +2143,26 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
           <button
             type="button"
             role="tab"
+            aria-selected={sectionTab === 'overtime'}
+            onClick={() => setSectionTab('overtime')}
+            className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap shrink-0 transition-colors ${
+              sectionTab === 'overtime'
+                ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
+                : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
+            }`}
+          >
+            <Clock className="w-3.5 h-3.5" />
+            <span>Tăng ca (OT)</span>
+            {pendingOvertimeCount > 0 && (
+              <span className="font-mono tabular-nums text-[11px] text-orange-500 dark:text-orange-400 font-bold">
+                ({pendingOvertimeCount})
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
             aria-selected={sectionTab === 'shift_swap'}
             onClick={() => setSectionTab('shift_swap')}
             className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap shrink-0 transition-colors ${
@@ -2082,7 +2172,7 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
             }`}
           >
             <ArrowLeftRight className="w-3.5 h-3.5" />
-            <span>Đổi / Nhường ca</span>
+            <span>Đổi / Thay ca</span>
             {shiftSwapTabBadgeCount > 0 && (
               <span className="font-mono tabular-nums text-[11px] text-orange-500 dark:text-orange-400 font-bold">
                 ({shiftSwapTabBadgeCount})
@@ -2171,7 +2261,19 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
         ) : null}
       </div>
 
-      {sectionTab === 'shift_swap' ? (
+      {sectionTab === 'overtime' ? (
+        <OvertimeQueueSection
+          currentUser={currentUser}
+          isStaffSelfAttendance={isStaffSelfAttendance}
+          canApprove={canApproveAdjustments}
+          overtimeRequests={overtimeRequests}
+          kioskMap={kioskMap}
+          storeMap={storeMap}
+          onReviewOvertime={onReviewOvertimeRequest}
+          onCancelOvertime={onCancelOvertimeRequest}
+          canSuperviseOvertime={canSuperviseOvertimeRequest}
+        />
+      ) : sectionTab === 'shift_swap' ? (
         <div className="space-y-4">
           {swapActionError && (
             <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/40 text-xs text-red-700 dark:text-red-300">
@@ -2806,11 +2908,10 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                 <label className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1">
                   Tháng thống kê
                 </label>
-                <input
-                  type="month"
+                <MonthInputMY
                   value={monthlyMonthYM}
-                  onChange={(e) => setMonthlyMonthYM(e.target.value || currentMonthYM)}
-                  aria-label="Chọn tháng thống kê chuyên cần"
+                  onChange={(ym) => setMonthlyMonthYM(ym || currentMonthYM)}
+                  ariaLabel="Chọn tháng thống kê chuyên cần"
                   className="w-full h-9 px-2.5 text-xs font-mono tabular-nums bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
                 />
               </div>
@@ -3414,6 +3515,17 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
               const isCompleted = Boolean(att?.checkInAt && att?.checkOutAt);
               const canRequestAdjustmentForShift = isPastOrToday && !isCompleted;
               const shiftLocked = isWorkDateLocked(shift.workDate, shift.kioskId).locked;
+              const extraMins =
+                isCompleted && att
+                  ? computeAttendanceExtraMinutes({
+                      workDate: shift.workDate,
+                      expectedStartTime: shift.startTime,
+                      expectedEndTime: shift.endTime,
+                      checkInAt: att.checkInAt,
+                      checkOutAt: att.checkOutAt,
+                    })
+                  : null;
+              const existingOt = att ? overtimeByAttendanceId.get(att.id) || null : null;
 
               return (
                 <div
@@ -3429,7 +3541,7 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                       </span>
                       <span aria-hidden="true" className="text-zinc-400">·</span>
                       <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-                        {kiosk?.name || 'Quầy Takeaway'}
+                        {kiosk?.name || 'Điểm làm việc'}
                       </span>
                       {isToday && (
                         <>
@@ -3520,6 +3632,20 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                         )}
                       </div>
                     )}
+
+                    {extraMins && extraMins.totalExtraMinutes > 0 && (
+                      <div className="text-[11px] font-medium text-amber-700 dark:text-amber-400 tabular-nums">
+                        Giờ dư ngoài ca: Vào sớm {extraMins.earlyMinutes}p · Ra trễ {extraMins.lateMinutes}p (Tổng dư {extraMins.totalExtraMinutes}p)
+                        {existingOt && (
+                          <span className="ml-2 font-semibold text-zinc-700 dark:text-zinc-200">
+                            · OT: {overtimeStatusLabel(existingOt.status)}
+                            {existingOt.status === 'approved' && existingOt.approvedMinutes && existingOt.multiplier
+                              ? ` (${existingOt.approvedMinutes}p × ${existingOt.multiplier}x)`
+                              : ''}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -3572,11 +3698,34 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                               className="min-h-[44px] px-3.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 hover:border-orange-500 text-zinc-700 dark:text-zinc-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
                             >
                               <ArrowLeftRight className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
-                              <span>Đổi / Nhường ca</span>
+                              <span>Đổi / Thay ca</span>
                             </button>
                           )}
                       </>
                     )}
+                    {isCompleted &&
+                      att &&
+                      extraMins &&
+                      extraMins.totalExtraMinutes > 0 &&
+                      !shiftLocked &&
+                      onSubmitOvertimeRequest &&
+                      (!existingOt || existingOt.status === 'rejected') && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOvertimeProposalTarget({
+                              shift,
+                              attendance: att,
+                              locationName: kiosk?.name || 'Điểm làm việc',
+                              extra: extraMins,
+                            })
+                          }
+                          className="min-h-[40px] px-3.5 rounded-xl border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/30 hover:border-amber-500 text-amber-800 dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+                        >
+                          <Clock className="w-3.5 h-3.5" />
+                          <span>Đề xuất tăng ca ({extraMins.totalExtraMinutes}p)</span>
+                        </button>
+                      )}
                     {isCompleted && (
                       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
                         <CheckCircle2 className="w-4 h-4" />
@@ -4088,12 +4237,11 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                 ))}
               </select>
 
-              <input
-                type="date"
+              <DateInputDMY
                 value={logDateFilter}
-                onChange={(e) => setLogDateFilter(e.target.value)}
-                aria-label="Lọc theo ngày"
-                className="h-9 px-2.5 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-800 dark:text-zinc-100"
+                onChange={(ymd) => setLogDateFilter(ymd)}
+                ariaLabel="Lọc theo ngày"
+                className="w-[155px] h-9 px-2.5 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-800 dark:text-zinc-100"
               />
               {logDateFilter && (
                 <button
@@ -5012,12 +5160,12 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                       <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
                         Ngày làm việc *
                       </label>
-                      <input
-                        type="date"
+                      <DateInputDMY
                         required
                         value={adjWorkDate}
                         max={addDays(todayYMD, 1)}
-                        onChange={(e) => setAdjWorkDate(e.target.value)}
+                        onChange={(ymd) => setAdjWorkDate(ymd)}
+                        ariaLabel="Ngày làm việc"
                         className="w-full h-10 px-3 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
                       />
                     </div>
@@ -5047,13 +5195,13 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                   adjTarget === 'both') && (
                   <div>
                     <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
-                      Giờ vào thực tế (HH:mm) *
+                      Giờ vào thực tế (24h HH:mm) *
                     </label>
-                    <input
-                      type="time"
+                    <TimeInput24h
                       required
                       value={adjCheckInTime}
-                      onChange={(e) => setAdjCheckInTime(e.target.value)}
+                      onChange={(val) => setAdjCheckInTime(val)}
+                      ariaLabel="Giờ vào thực tế"
                       className="w-full h-10 px-3 text-xs font-mono tabular-nums bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
                     />
                   </div>
@@ -5064,13 +5212,13 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                   adjTarget === 'both') && (
                   <div>
                     <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
-                      Giờ ra thực tế (HH:mm) *
+                      Giờ ra thực tế (24h HH:mm) *
                     </label>
-                    <input
-                      type="time"
+                    <TimeInput24h
                       required
                       value={adjCheckOutTime}
-                      onChange={(e) => setAdjCheckOutTime(e.target.value)}
+                      onChange={(val) => setAdjCheckOutTime(val)}
+                      ariaLabel="Giờ ra thực tế"
                       className="w-full h-10 px-3 text-xs font-mono tabular-nums bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
                     />
                   </div>
@@ -5335,11 +5483,11 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                         <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
                           Ngày làm việc *
                         </label>
-                        <input
-                          type="date"
+                        <DateInputDMY
                           required
                           value={manualWorkDate}
-                          onChange={(e) => setManualWorkDate(e.target.value)}
+                          onChange={(ymd) => setManualWorkDate(ymd)}
+                          ariaLabel="Ngày làm việc"
                           className="w-full h-10 px-3 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
                         />
                       </div>
@@ -5413,25 +5561,25 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                           </div>
                           <div>
                             <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
-                              Giờ đầu ca
+                              Giờ đầu ca (24h)
                             </label>
-                            <input
-                              type="time"
+                            <TimeInput24h
                               required
                               value={manualExpectedStart}
-                              onChange={(e) => setManualExpectedStart(e.target.value)}
+                              onChange={(val) => setManualExpectedStart(val)}
+                              ariaLabel="Giờ đầu ca"
                               className="w-full h-10 px-2.5 text-xs font-mono tabular-nums bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg"
                             />
                           </div>
                           <div>
                             <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
-                              Giờ cuối ca
+                              Giờ cuối ca (24h)
                             </label>
-                            <input
-                              type="time"
+                            <TimeInput24h
                               required
                               value={manualExpectedEnd}
-                              onChange={(e) => setManualExpectedEnd(e.target.value)}
+                              onChange={(val) => setManualExpectedEnd(val)}
+                              ariaLabel="Giờ cuối ca"
                               className="w-full h-10 px-2.5 text-xs font-mono tabular-nums bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg"
                             />
                           </div>
@@ -5443,24 +5591,24 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
-                        Giờ Check-in (HH:mm) *
+                        Giờ Check-in (24h HH:mm) *
                       </label>
-                      <input
-                        type="time"
+                      <TimeInput24h
                         required
                         value={manualCheckInTime}
-                        onChange={(e) => setManualCheckInTime(e.target.value)}
+                        onChange={(val) => setManualCheckInTime(val)}
+                        ariaLabel="Giờ Check-in"
                         className="w-full h-10 px-3 text-xs font-mono tabular-nums bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
                       />
                     </div>
                     <div>
                       <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
-                        Giờ Check-out (tuỳ chọn)
+                        Giờ Check-out (tuỳ chọn, 24h)
                       </label>
-                      <input
-                        type="time"
+                      <TimeInput24h
                         value={manualCheckOutTime}
-                        onChange={(e) => setManualCheckOutTime(e.target.value)}
+                        onChange={(val) => setManualCheckOutTime(val)}
+                        ariaLabel="Giờ Check-out"
                         className="w-full h-10 px-3 text-xs font-mono tabular-nums bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
                       />
                     </div>
@@ -5636,7 +5784,7 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
                           : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'
                       }`}
                     >
-                      Nhường ca (1 chiều)
+                      Thay ca (1 chiều)
                     </button>
                     <button
                       type="button"
@@ -5987,6 +6135,18 @@ export const TakeawayAttendanceView: React.FC<TakeawayAttendanceViewProps> = ({
         }
         onClose={() => setChecklistDetailAtt(null)}
       />
+
+      {/* Overtime Proposal Modal */}
+      {overtimeProposalTarget && onSubmitOvertimeRequest && (
+        <OvertimeProposalModal
+          shift={overtimeProposalTarget.shift}
+          attendance={overtimeProposalTarget.attendance}
+          locationName={overtimeProposalTarget.locationName}
+          extra={overtimeProposalTarget.extra}
+          onSubmit={onSubmitOvertimeRequest}
+          onClose={() => setOvertimeProposalTarget(null)}
+        />
+      )}
     </div>
   );
 };

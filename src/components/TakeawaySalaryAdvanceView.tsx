@@ -30,9 +30,10 @@ import {
   MAX_SALARY_ADVANCE_VND,
   MIN_SALARY_ADVANCE_VND,
 } from '../lib/firestoreValidation';
-import { formatFullDisplayDate, formatYMD } from '../utils/scheduleUtils';
+import { formatFullDisplayDate, formatMonthMY, formatYMD } from '../utils/scheduleUtils';
 import { formatCurrencyVND, salaryAdvanceStatusLabel } from '../utils/takeawayUtils';
 import { ClearableInput } from './ClearableFields';
+import { DateInputDMY, MonthInputMY } from './DateTimeInputs';
 import type { SalaryAdvanceTrigger } from '../utils/taskNavigation';
 import {
   filterQueueByStore,
@@ -976,12 +977,11 @@ export const TakeawaySalaryAdvanceView: React.FC<TakeawaySalaryAdvanceViewProps>
                 </option>
               ))}
             </select>
-            <input
-              type="month"
+            <MonthInputMY
               value={monthFilter}
-              onChange={(e) => setMonthFilter(e.target.value)}
-              aria-label="Lọc theo kỳ lương"
-              className="h-9 px-2.5 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-800 dark:text-zinc-100"
+              onChange={(next) => setMonthFilter(next)}
+              ariaLabel="Lọc theo kỳ lương"
+              buttonClassName="h-9 px-2.5 text-xs font-mono tabular-nums bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-800 dark:text-zinc-100 inline-flex items-center justify-between gap-2"
             />
           </div>
         </div>
@@ -1321,24 +1321,25 @@ export const TakeawaySalaryAdvanceView: React.FC<TakeawaySalaryAdvanceViewProps>
                   <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
                     Khấu trừ vào kỳ lương *
                   </label>
-                  <input
-                    type="month"
-                    required
+                  <MonthInputMY
                     value={formTargetMonth}
-                    onChange={(e) => setFormTargetMonth(e.target.value)}
-                    className="w-full h-10 px-3 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                    onChange={(next) => setFormTargetMonth(next)}
+                    ariaLabel="Khấu trừ vào kỳ lương"
+                    className="w-full"
+                    buttonClassName="w-full h-10 px-3 text-xs font-mono tabular-nums bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100 inline-flex items-center justify-between gap-2"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
                     Ngày mong muốn nhận tiền *
                   </label>
-                  <input
-                    type="date"
+                  <DateInputDMY
                     required
                     value={formNeededDate}
-                    onChange={(e) => setFormNeededDate(e.target.value)}
-                    className="w-full h-10 px-3 text-xs font-mono bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
+                    onChange={(next) => setFormNeededDate(next)}
+                    ariaLabel="Ngày mong muốn nhận tiền"
+                    className="w-full"
+                    inputClassName="w-full h-10 pl-3 pr-9 text-xs font-mono tabular-nums bg-white dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-zinc-100"
                   />
                 </div>
               </div>
@@ -1360,7 +1361,7 @@ export const TakeawaySalaryAdvanceView: React.FC<TakeawaySalaryAdvanceViewProps>
                 <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/70 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
                   <Lock className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>
-                    Kỳ lương tháng <strong>{formTargetMonth}</strong> của đơn vị này đã chốt chính thức. Vui lòng chọn kỳ lương chưa chốt để gửi đề xuất ứng lương.
+                    Kỳ lương tháng <strong>{formatMonthMY(formTargetMonth)}</strong> của đơn vị này đã chốt chính thức. Vui lòng chọn kỳ lương chưa chốt để gửi đề xuất ứng lương.
                   </span>
                 </div>
               )}

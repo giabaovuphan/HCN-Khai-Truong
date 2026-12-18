@@ -360,7 +360,7 @@ export const RoleUserGuideModal: React.FC<RoleUserGuideModalProps> = ({
                     : wf.workspace === 'opening'
                     ? 'Khai Trương'
                     : wf.workspace === 'takeaway'
-                    ? 'Quầy Takeaway'
+                    ? 'HRM'
                     : 'Cấu hình';
 
                 return (

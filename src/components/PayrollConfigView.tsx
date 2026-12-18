@@ -5,6 +5,7 @@ import {
   Calculator,
   CalendarDays,
   Check,
+  Clock,
   Coins,
   Lock,
   MinusCircle,
@@ -28,6 +29,7 @@ import type {
   PayrollSalaryUnitType,
   PayrollShiftRateSlot,
   PayrollStandardDaysConfig,
+  ShiftCatalogItem,
   StaffPayrollRateConfig,
   TakeawayKiosk,
   TakeawayStore,
@@ -35,6 +37,7 @@ import type {
   UserRole,
 } from '../shared/types';
 import {
+  MAX_PAYROLL_SHIFT_RATE_SLOTS,
   buildDefaultPayrollShiftRates,
   buildDefaultStandardWorkDaysYear,
   canActorEditStaffPayroll,
@@ -45,11 +48,13 @@ import {
   normalizeStandardWorkDaysMap,
   normalizeUserRole,
   resolveEffectiveUserStoreIds,
+  sanitizeHourlyRateVnd,
   sanitizePayrollShiftRates,
 } from '../lib/firestoreValidation';
 import { formatCurrencyVND } from '../utils/takeawayUtils';
-import { roleLabel } from '../utils/scheduleUtils';
+import { formatMonthMY, roleLabel } from '../utils/scheduleUtils';
 import { ClearableInput } from './ClearableFields';
+import { MonthInputMY } from './DateTimeInputs';
 
 type PayrollConfigSubTab =
   | 'standard_days'
@@ -65,6 +70,7 @@ interface PayrollConfigViewProps {
   assignedKioskIds: string[];
   stores: TakeawayStore[];
   kiosks: TakeawayKiosk[];
+  shiftCatalogs?: ShiftCatalogItem[];
   users: UserProfile[];
   standardDaysConfigs: PayrollStandardDaysConfig[];
   staffPayrollRates: StaffPayrollRateConfig[];
@@ -78,6 +84,7 @@ interface PayrollConfigViewProps {
   onSaveStaffRate: (input: {
     userId: string;
     shiftRates: PayrollShiftRateSlot[];
+    hourlyRateVnd?: number;
     note: string;
   }) => Promise<void>;
   onSavePayrollEntry: (input: PayrollAdjustmentEntryInput) => Promise<void>;
@@ -128,6 +135,7 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
   assignedKioskIds,
   stores,
   kiosks,
+  shiftCatalogs = [],
   users,
   standardDaysConfigs,
   staffPayrollRates,
@@ -143,16 +151,42 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
   const normalizedRole = normalizeUserRole(sessionRole);
   const isGlobalManager = normalizedRole === 'admin' || normalizedRole === 'owner';
 
+  const effectiveActorStoreIds = useMemo(() => {
+    const set = new Set<string>([
+      ...assignedStoreIds,
+      ...resolveEffectiveUserStoreIds({
+        assignedStoreIds: currentUser.assignedStoreIds,
+        storeId: currentUser.storeId,
+      }),
+    ]);
+    if (set.size === 0 && normalizedRole === 'shop_manager' && currentUser.department?.trim()) {
+      const normDept = currentUser.department.trim().toLowerCase();
+      for (const s of stores) {
+        if (s.name.trim().toLowerCase() === normDept) {
+          set.add(s.id);
+        }
+      }
+    }
+    return Array.from(set);
+  }, [
+    assignedStoreIds,
+    currentUser.assignedStoreIds,
+    currentUser.storeId,
+    currentUser.department,
+    normalizedRole,
+    stores,
+  ]);
+
   const scopedStores = useMemo(() => {
     return stores.filter((s) =>
       canActorManageUnitScope({
         actorRole: sessionRole,
-        actorAssignedStoreIds: assignedStoreIds,
+        actorAssignedStoreIds: effectiveActorStoreIds,
         actorAssignedKioskIds: assignedKioskIds,
         storeId: s.id,
       })
     );
-  }, [stores, sessionRole, assignedStoreIds, assignedKioskIds]);
+  }, [stores, sessionRole, effectiveActorStoreIds, assignedKioskIds]);
 
   const storeNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -172,7 +206,7 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
           actorUserId: currentUser.id,
           actorUid: currentUser.linkedUid,
           actorRole: sessionRole,
-          actorAssignedStoreIds: assignedStoreIds,
+          actorAssignedStoreIds: effectiveActorStoreIds,
           actorAssignedKioskIds: assignedKioskIds,
           actorStoreId: currentUser.storeId,
           actorDepartment: currentUser.department,
@@ -188,27 +222,33 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
     currentUser.storeId,
     currentUser.department,
     sessionRole,
-    assignedStoreIds,
+    effectiveActorStoreIds,
     assignedKioskIds,
     kiosks,
   ]);
 
   const shiftTemplateSuggestions = useMemo(() => {
-    const set = new Set<string>(['Ca Sáng', 'Ca Chiều', 'Ca Tối', 'Ca 1', 'Ca 2', 'Ca 3']);
+    const set = new Set<string>();
+    for (const sc of shiftCatalogs) {
+      if (sc.isActive && sc.name?.trim()) set.add(sc.name.trim());
+    }
     for (const k of kiosks) {
       for (const tpl of k.shiftTemplates || []) {
         if (tpl.name?.trim()) set.add(tpl.name.trim());
       }
     }
+    for (const fallback of ['Ca Sáng', 'Ca Chiều', 'Ca Tối', 'Ca 1', 'Ca 2', 'Ca 3']) {
+      set.add(fallback);
+    }
     return Array.from(set);
-  }, [kiosks]);
+  }, [shiftCatalogs, kiosks]);
 
   const [activeTab, setActiveTab] = useState<PayrollConfigSubTab>('standard_days');
   const [formError, setFormError] = useState('');
 
   // ---------------- 1. Standard Working Days ----------------
   const [stdScopeKey, setStdScopeKey] = useState<string>(() =>
-    isGlobalManager ? 'global' : scopedStores[0]?.id || 'global'
+    isGlobalManager ? 'global' : scopedStores[0]?.id || ''
   );
   const [stdYear, setStdYear] = useState<number>(() => new Date().getFullYear());
   const [stdMonthsDraft, setStdMonthsDraft] = useState<Record<string, number>>(() =>
@@ -217,7 +257,7 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
   const [savingStdDays, setSavingStdDays] = useState(false);
 
   useEffect(() => {
-    if (!isGlobalManager && stdScopeKey === 'global' && scopedStores[0]?.id) {
+    if (!isGlobalManager && (!stdScopeKey || stdScopeKey === 'global') && scopedStores[0]?.id) {
       setStdScopeKey(scopedStores[0].id);
     }
   }, [isGlobalManager, stdScopeKey, scopedStores]);
@@ -260,6 +300,10 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
 
   const handleSaveStandardDays = async () => {
     setFormError('');
+    if (!stdScopeKey || (!isGlobalManager && stdScopeKey === 'global')) {
+      setFormError('Tài khoản của bạn chưa được gán đơn vị/quán cụ thể để cấu hình ngày công chuẩn.');
+      return;
+    }
     for (const [idx, mKey] of MONTH_KEYS.entries()) {
       const val = Number(stdMonthsDraft[mKey]);
       const maxDays = daysInMonthUTC(stdYear, idx + 1);
@@ -284,7 +328,7 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
     }
   };
 
-  // ---------------- 2. Shift Rates (Up to 3 shifts/day per staff) ----------------
+  // ---------------- 2. Shift Rates (Dynamic official shifts + Hourly rate) ----------------
   const [rateStoreFilter, setRateStoreFilter] = useState<string>('all');
   const [rateRoleFilter, setRateRoleFilter] = useState<'all' | UserRole>('all');
   const [rateSearch, setRateSearch] = useState('');
@@ -292,8 +336,18 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
   const [rateSlotsDraft, setRateSlotsDraft] = useState<PayrollShiftRateSlot[]>(() =>
     buildDefaultPayrollShiftRates()
   );
+  const [hourlyRateVndDraft, setHourlyRateVndDraft] = useState<number>(0);
   const [rateNoteDraft, setRateNoteDraft] = useState('');
+  const [addCatalogShiftId, setAddCatalogShiftId] = useState('');
   const [savingRate, setSavingRate] = useState(false);
+
+  const activeShiftCatalogs = useMemo(
+    () =>
+      shiftCatalogs
+        .filter((sc) => sc.isActive)
+        .sort((a, b) => a.startTime.localeCompare(b.startTime) || a.name.localeCompare(b.name, 'vi')),
+    [shiftCatalogs]
+  );
 
   const staffRateMap = useMemo(() => {
     const map = new Map<string, StaffPayrollRateConfig>();
@@ -333,23 +387,141 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
     });
   }, [scopedStaff, rateStoreFilter, rateRoleFilter, rateSearch]);
 
+  const buildUnitSeededSlotsForStaff = (staff: UserProfile): PayrollShiftRateSlot[] => {
+    const staffStoreIds = resolveEffectiveUserStoreIds({
+      assignedStoreIds: staff.assignedStoreIds,
+      storeId: staff.storeId,
+    });
+    const matchedStores = stores.filter((s) => staffStoreIds.includes(s.id));
+    const templates: Array<{ id?: string; name: string }> = [];
+    const seen = new Set<string>();
+    for (const st of matchedStores) {
+      for (const tpl of st.shiftTemplates || []) {
+        const cleanName = tpl.name?.trim();
+        if (!cleanName) continue;
+        const key = cleanName.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const cat = activeShiftCatalogs.find(
+          (c) => c.id === tpl.id || c.name.trim().toLowerCase() === key
+        );
+        templates.push({ id: cat?.id || tpl.id, name: cleanName });
+      }
+    }
+    if (templates.length === 0) {
+      for (const k of kiosks) {
+        if (
+          staff.assignedKioskIds?.includes(k.id) ||
+          (k.storeId && staffStoreIds.includes(k.storeId))
+        ) {
+          for (const tpl of k.shiftTemplates || []) {
+            const cleanName = tpl.name?.trim();
+            if (!cleanName) continue;
+            const key = cleanName.toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const cat = activeShiftCatalogs.find(
+              (c) => c.id === tpl.id || c.name.trim().toLowerCase() === key
+            );
+            templates.push({ id: cat?.id || tpl.id, name: cleanName });
+          }
+        }
+      }
+    }
+    if (templates.length > 0) {
+      return templates.slice(0, MAX_PAYROLL_SHIFT_RATE_SLOTS).map((tpl, idx) => ({
+        slotIndex: idx + 1,
+        shiftCatalogId: tpl.id,
+        shiftName: tpl.name,
+        unitType: 'per_shift',
+        amount: 0,
+      }));
+    }
+    if (activeShiftCatalogs.length > 0) {
+      return activeShiftCatalogs.slice(0, MAX_PAYROLL_SHIFT_RATE_SLOTS).map((cat, idx) => ({
+        slotIndex: idx + 1,
+        shiftCatalogId: cat.id,
+        shiftName: cat.name,
+        unitType: 'per_shift',
+        amount: 0,
+      }));
+    }
+    return buildDefaultPayrollShiftRates();
+  };
+
   const openEditStaffRate = (staff: UserProfile) => {
     setFormError('');
     const existing = staffRateMap.get(staff.id);
     setRateSlotsDraft(
-      existing ? sanitizePayrollShiftRates(existing.shiftRates) : buildDefaultPayrollShiftRates()
+      existing ? sanitizePayrollShiftRates(existing.shiftRates) : buildUnitSeededSlotsForStaff(staff)
     );
+    setHourlyRateVndDraft(sanitizeHourlyRateVnd(existing?.hourlyRateVnd));
     setRateNoteDraft(existing?.note || '');
+    setAddCatalogShiftId('');
     setEditingRateStaff(staff);
   };
 
   const handleUpdateSlotDraft = (
-    slotIndex: 1 | 2 | 3,
+    slotIndex: number,
     patch: Partial<PayrollShiftRateSlot>
   ) => {
     setRateSlotsDraft((prev) =>
       prev.map((slot) => (slot.slotIndex === slotIndex ? { ...slot, ...patch } : slot))
     );
+  };
+
+  const handleAddShiftSlot = (catalogId?: string) => {
+    setRateSlotsDraft((prev) => {
+      if (prev.length >= MAX_PAYROLL_SHIFT_RATE_SLOTS) return prev;
+      const cat = catalogId ? activeShiftCatalogs.find((c) => c.id === catalogId) : undefined;
+      const nextIndex = prev.length + 1;
+      return [
+        ...prev,
+        {
+          slotIndex: nextIndex,
+          shiftCatalogId: cat?.id,
+          shiftName: cat?.name || `Ca ${nextIndex}`,
+          unitType: 'per_shift',
+          amount: 0,
+        },
+      ];
+    });
+    setAddCatalogShiftId('');
+  };
+
+  const handleRemoveShiftSlot = (slotIndex: number) => {
+    setRateSlotsDraft((prev) => {
+      if (prev.length <= 1) return prev;
+      return prev
+        .filter((s) => s.slotIndex !== slotIndex)
+        .map((s, idx) => ({ ...s, slotIndex: idx + 1 }));
+    });
+  };
+
+  const handleSyncUnitShiftsIntoDraft = () => {
+    if (!editingRateStaff) return;
+    const seeded = buildUnitSeededSlotsForStaff(editingRateStaff);
+    setRateSlotsDraft((prev) => {
+      const merged = [...prev];
+      const existingNames = new Set(merged.map((s) => s.shiftName.trim().toLowerCase()));
+      const existingCatIds = new Set(
+        merged.map((s) => s.shiftCatalogId).filter(Boolean) as string[]
+      );
+      for (const slot of seeded) {
+        if (merged.length >= MAX_PAYROLL_SHIFT_RATE_SLOTS) break;
+        const nameKey = slot.shiftName.trim().toLowerCase();
+        if (
+          existingNames.has(nameKey) ||
+          (slot.shiftCatalogId && existingCatIds.has(slot.shiftCatalogId))
+        ) {
+          continue;
+        }
+        merged.push({ ...slot, slotIndex: merged.length + 1 });
+        existingNames.add(nameKey);
+        if (slot.shiftCatalogId) existingCatIds.add(slot.shiftCatalogId);
+      }
+      return merged.map((s, idx) => ({ ...s, slotIndex: idx + 1 }));
+    });
   };
 
   const handleSaveStaffRate = async (e: React.FormEvent) => {
@@ -361,6 +533,7 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
       await onSaveStaffRate({
         userId: editingRateStaff.id,
         shiftRates: rateSlotsDraft,
+        hourlyRateVnd: sanitizeHourlyRateVnd(hourlyRateVndDraft),
         note: rateNoteDraft,
       });
       setEditingRateStaff(null);
@@ -412,7 +585,7 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
         actorUserId: currentUser.id,
         actorUid: currentUser.linkedUid,
         actorRole: sessionRole,
-        actorAssignedStoreIds: assignedStoreIds,
+        actorAssignedStoreIds: effectiveActorStoreIds,
         actorAssignedKioskIds: assignedKioskIds,
         actorStoreId: currentUser.storeId,
         actorDepartment: currentUser.department,
@@ -432,7 +605,7 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
     currentUser.storeId,
     currentUser.department,
     sessionRole,
-    assignedStoreIds,
+    effectiveActorStoreIds,
     assignedKioskIds,
     kiosks,
   ]);
@@ -852,9 +1025,9 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
               </button>
               <button
                 type="button"
-                disabled={savingStdDays}
+                disabled={savingStdDays || !stdScopeKey || (!isGlobalManager && stdScopeKey === 'global')}
                 onClick={() => void handleSaveStandardDays()}
-                className="min-h-[40px] px-4 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:bg-orange-400 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
+                className="min-h-[40px] px-4 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:bg-orange-400 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer touch-manipulation"
               >
                 <Save className="w-3.5 h-3.5" />
                 <span>{savingStdDays ? 'Đang lưu...' : 'Lưu ngày công chuẩn'}</span>
@@ -980,7 +1153,7 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
               )}
             </div>
             <div className="text-xs text-zinc-500 dark:text-zinc-400">
-              Cấu hình độc lập <strong className="text-zinc-900 dark:text-zinc-100">Ca 1 · Ca 2 · Ca 3</strong> (Theo ca hoặc Theo giờ) cho kỳ lương chưa chốt
+              Chọn ca từ <strong className="text-zinc-900 dark:text-zinc-100">Danh mục Ca làm việc</strong> (tối đa {MAX_PAYROLL_SHIFT_RATE_SLOTS} ca) và thiết lập <strong className="text-zinc-900 dark:text-zinc-100">Lương giờ chuẩn</strong> cho kỳ lương chưa chốt
             </div>
           </div>
 
@@ -993,6 +1166,7 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
               {filteredRateStaff.map((staff) => {
                 const rateDoc = staffRateMap.get(staff.id);
                 const slots = sanitizePayrollShiftRates(rateDoc?.shiftRates);
+                const hourlyRateVnd = sanitizeHourlyRateVnd(rateDoc?.hourlyRateVnd);
                 const staffStoreIds = resolveEffectiveUserStoreIds({
                   assignedStoreIds: staff.assignedStoreIds,
                   storeId: staff.storeId,
@@ -1065,6 +1239,17 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
                             </span>
                           </div>
                         ))}
+                        {hourlyRateVnd > 0 && (
+                          <div className="px-3 py-2 flex items-center justify-between gap-2 text-xs bg-amber-50/40 dark:bg-amber-950/15">
+                            <span className="font-semibold text-amber-800 dark:text-amber-300 inline-flex items-center gap-1">
+                              <Clock className="w-3.5 h-3.5" />
+                              Lương giờ chuẩn / OT
+                            </span>
+                            <span className="font-mono font-bold tabular-nums text-amber-900 dark:text-amber-200 shrink-0">
+                              {formatCurrencyVND(hourlyRateVnd)}/h
+                            </span>
+                          </div>
+                        )}
                       </div>
 
                       {rateDoc?.note && (
@@ -1077,7 +1262,7 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
                     <div className="text-[11px] text-zinc-400 dark:text-zinc-500 flex items-center justify-between">
                       <span>
                         {rateDoc
-                          ? `Cập nhật bởi ${rateDoc.updatedByName}`
+                          ? `${slots.length} ca · Cập nhật bởi ${rateDoc.updatedByName}`
                           : 'Chưa thiết lập đơn giá ca'}
                       </span>
                     </div>
@@ -1096,7 +1281,7 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="rounded-2xl bg-[#fdfcfa] dark:bg-[#28292c] border border-[#e6dfd3] dark:border-zinc-800 p-4">
               <div className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">
-                Tổng áp dụng tháng {entryMonthFilter}
+                Tổng áp dụng tháng {formatMonthMY(entryMonthFilter)}
               </div>
               <div
                 className={`text-xl font-bold font-mono tabular-nums mt-1 ${kindMeta[activeEntryKind].amountTone}`}
@@ -1146,7 +1331,7 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
             <div className="rounded-xl bg-amber-50/75 dark:bg-amber-950/25 border border-amber-300 dark:border-amber-800/70 px-4 py-2.5 flex items-start gap-2 text-xs text-amber-800 dark:text-amber-200">
               <Lock className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
-                Kỳ lương tháng <strong>{entryMonthFilter}</strong> đã chốt chính thức tại{' '}
+                Kỳ lương tháng <strong>{formatMonthMY(entryMonthFilter)}</strong> đã chốt chính thức tại{' '}
                 <strong>{lockedStoresForEntryMonth.join(', ')}</strong>. Không thể thêm, sửa hoặc xóa các khoản {kindMeta[activeEntryKind].label.toLowerCase()} gắn với tháng đã chốt.
               </span>
             </div>
@@ -1206,12 +1391,11 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
               <option value="monthly_adhoc">Phát sinh theo tháng</option>
             </select>
 
-            <input
-              type="month"
+            <MonthInputMY
               value={entryMonthFilter}
-              onChange={(e) => setEntryMonthFilter(e.target.value || currentYearMonth())}
-              aria-label="Chọn tháng xem tổng áp dụng"
-              className="h-10 px-3 rounded-xl border border-[#dfd5c5] dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs font-mono font-semibold tabular-nums text-zinc-900 dark:text-zinc-100"
+              onChange={(ym) => setEntryMonthFilter(ym || currentYearMonth())}
+              ariaLabel="Chọn tháng xem tổng áp dụng"
+              className="w-full h-10 px-3 rounded-xl border border-[#dfd5c5] dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs font-mono font-semibold tabular-nums text-zinc-900 dark:text-zinc-100"
             />
           </div>
 
@@ -1258,7 +1442,7 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
                           </span>
                           {entryLocked && (
                             <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 inline-flex items-center gap-1">
-                              · <Lock className="w-3 h-3" /> Đã chốt kỳ {entry.targetMonth}
+                              · <Lock className="w-3 h-3" /> Đã chốt kỳ {formatMonthMY(entry.targetMonth)}
                             </span>
                           )}
                         </div>
@@ -1272,8 +1456,8 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
                           <span aria-hidden="true">·</span>
                           <span className="font-medium text-zinc-700 dark:text-zinc-300">
                             {entry.recurrence === 'monthly_fixed'
-                              ? `Cố định hàng tháng (từ ${entry.targetMonth})`
-                              : `Phát sinh tháng ${entry.targetMonth}`}
+                              ? `Cố định hàng tháng (từ ${formatMonthMY(entry.targetMonth)})`
+                              : `Phát sinh tháng ${formatMonthMY(entry.targetMonth)}`}
                           </span>
                           <span aria-hidden="true">·</span>
                           <span
@@ -1288,8 +1472,8 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
                             {!entry.isActive
                               ? 'Đang tạm ngưng'
                               : appliesSelectedMonth
-                              ? `Áp dụng tháng ${entryMonthFilter}`
-                              : `Ngoài kỳ ${entryMonthFilter}`}
+                              ? `Áp dụng tháng ${formatMonthMY(entryMonthFilter)}`
+                              : `Ngoài kỳ ${formatMonthMY(entryMonthFilter)}`}
                           </span>
                         </div>
 
@@ -1342,7 +1526,7 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
         </section>
       )}
 
-      {/* MODAL: EDIT STAFF 3-SHIFT PAYROLL RATES */}
+      {/* MODAL: EDIT STAFF DYNAMIC SHIFT & HOURLY PAYROLL RATES */}
       {editingRateStaff && (
         <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
           <form
@@ -1356,10 +1540,10 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
                 </div>
                 <div className="min-w-0">
                   <h3 className="text-base font-bold text-zinc-900 dark:text-zinc-50 truncate">
-                    Mức lương theo ca · {editingRateStaff.internalName}
+                    Mức lương ca &amp; giờ · {editingRateStaff.internalName}
                   </h3>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    Cấu hình đơn giá riêng cho tối đa 3 ca làm việc/ngày (Theo ca hoặc Theo giờ)
+                    Cấu hình lương theo từng ca chính thức từ Danh mục Ca (tối đa {MAX_PAYROLL_SHIFT_RATE_SLOTS} ca) và mức lương giờ chuẩn
                   </p>
                 </div>
               </div>
@@ -1379,6 +1563,80 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
               ))}
             </datalist>
 
+            {/* Standalone Hourly Rate (used for hourly staff & OT multiplier base) */}
+            <div className="rounded-xl border border-amber-200/80 dark:border-amber-800/50 bg-amber-50/45 dark:bg-amber-950/20 p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-bold text-amber-900 dark:text-amber-200 inline-flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  Lương giờ chuẩn (VNĐ / giờ)
+                </label>
+                {hourlyRateVndDraft > 0 && (
+                  <span className="text-xs font-mono font-bold tabular-nums text-amber-800 dark:text-amber-300">
+                    {formatCurrencyVND(hourlyRateVndDraft)}/giờ
+                  </span>
+                )}
+              </div>
+              <input
+                type="number"
+                min={0}
+                max={500000000}
+                step={1000}
+                inputMode="numeric"
+                value={hourlyRateVndDraft}
+                onChange={(e) =>
+                  setHourlyRateVndDraft(Math.max(0, Math.round(Number(e.target.value || 0))))
+                }
+                placeholder="VD: 30000"
+                className="w-full h-10 px-3 rounded-xl border border-amber-300/80 dark:border-amber-800 bg-white dark:bg-zinc-950 text-xs font-mono font-bold tabular-nums text-zinc-900 dark:text-zinc-100"
+              />
+              <p className="text-[11px] text-amber-800/90 dark:text-amber-300/80">
+                Áp dụng cho nhân viên Cửa hàng/Quầy tính lương theo giờ, đồng thời dùng làm đơn giá giờ gốc khi nhân hệ số tăng ca (1.5x / 2x / 3x). Để 0 nếu tính tăng ca theo tỷ lệ đơn giá từng ca.
+              </p>
+            </div>
+
+            {/* Add / Sync Official Shifts toolbar */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-zinc-800 dark:text-zinc-100">
+                Danh sách ca cấu hình ({rateSlotsDraft.length}/{MAX_PAYROLL_SHIFT_RATE_SLOTS})
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSyncUnitShiftsIntoDraft}
+                  className="min-h-[34px] px-2.5 rounded-lg border border-[#dfd5c5] dark:border-zinc-700 bg-white dark:bg-zinc-950 hover:border-orange-500 text-[11px] font-semibold text-zinc-700 dark:text-zinc-200 cursor-pointer"
+                >
+                  Lấy ca từ Quán / Cửa hàng
+                </button>
+                {activeShiftCatalogs.length > 0 && rateSlotsDraft.length < MAX_PAYROLL_SHIFT_RATE_SLOTS && (
+                  <select
+                    value={addCatalogShiftId}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      if (id) handleAddShiftSlot(id);
+                    }}
+                    aria-label="Thêm ca từ Danh mục Ca"
+                    className="h-[34px] px-2.5 rounded-lg border border-[#dfd5c5] dark:border-zinc-700 bg-white dark:bg-zinc-950 text-[11px] font-semibold text-zinc-800 dark:text-zinc-100 cursor-pointer"
+                  >
+                    <option value="">+ Chọn từ Danh mục Ca...</option>
+                    {activeShiftCatalogs.map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        {cat.name} ({cat.startTime}–{cat.endTime})
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  disabled={rateSlotsDraft.length >= MAX_PAYROLL_SHIFT_RATE_SLOTS}
+                  onClick={() => handleAddShiftSlot()}
+                  className="min-h-[34px] px-2.5 rounded-lg bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Thêm ca</span>
+                </button>
+              </div>
+            </div>
+
             <div className="space-y-3">
               {rateSlotsDraft.map((slot) => (
                 <div
@@ -1386,39 +1644,76 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
                   className="rounded-xl border border-[#e6dfd3] dark:border-zinc-800 bg-white dark:bg-zinc-950 p-3.5 space-y-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[#c2410c] dark:text-orange-400">
-                      Ca làm số {slot.slotIndex}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-[#c2410c] dark:text-orange-400">
+                        Ca #{slot.slotIndex}
+                      </span>
+                      {activeShiftCatalogs.length > 0 && (
+                        <select
+                          value={slot.shiftCatalogId || ''}
+                          onChange={(e) => {
+                            const catId = e.target.value;
+                            const cat = activeShiftCatalogs.find((c) => c.id === catId);
+                            handleUpdateSlotDraft(slot.slotIndex, {
+                              shiftCatalogId: catId || undefined,
+                              ...(cat ? { shiftName: cat.name } : {}),
+                            });
+                          }}
+                          aria-label={`Liên kết Danh mục Ca cho Ca ${slot.slotIndex}`}
+                          className="h-7 px-2 rounded-lg border border-[#dfd5c5] dark:border-zinc-700 bg-[#fdfcfa] dark:bg-zinc-900 text-[11px] font-medium text-zinc-700 dark:text-zinc-200"
+                        >
+                          <option value="">Tùy chỉnh</option>
+                          {activeShiftCatalogs.map((cat) => (
+                            <option key={cat.id} value={cat.id}>
+                              {cat.name} ({cat.startTime}–{cat.endTime})
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
 
-                    <div
-                      role="group"
-                      aria-label={`Kiểu tính lương Ca ${slot.slotIndex}`}
-                      className="inline-flex rounded-lg border border-[#dfd5c5] dark:border-zinc-700 p-0.5 bg-[#f6f1e8] dark:bg-zinc-900"
-                    >
-                      {(
-                        [
-                          { id: 'per_shift', label: 'Theo ca (VNĐ/ca)' },
-                          { id: 'per_hour', label: 'Theo giờ (VNĐ/giờ)' },
-                        ] as Array<{ id: PayrollSalaryUnitType; label: string }>
-                      ).map((opt) => {
-                        const active = slot.unitType === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() =>
-                              handleUpdateSlotDraft(slot.slotIndex, { unitType: opt.id })
-                            }
-                            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
-                              active
-                                ? 'bg-orange-600 text-white'
-                                : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        );
-                      })}
+                    <div className="flex items-center gap-2">
+                      <div
+                        role="group"
+                        aria-label={`Kiểu tính lương Ca ${slot.slotIndex}`}
+                        className="inline-flex rounded-lg border border-[#dfd5c5] dark:border-zinc-700 p-0.5 bg-[#f6f1e8] dark:bg-zinc-900"
+                      >
+                        {(
+                          [
+                            { id: 'per_shift', label: 'Theo ca (VNĐ/ca)' },
+                            { id: 'per_hour', label: 'Theo giờ (VNĐ/giờ)' },
+                          ] as Array<{ id: PayrollSalaryUnitType; label: string }>
+                        ).map((opt) => {
+                          const active = slot.unitType === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() =>
+                                handleUpdateSlotDraft(slot.slotIndex, { unitType: opt.id })
+                              }
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                                active
+                                  ? 'bg-orange-600 text-white'
+                                  : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {rateSlotsDraft.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveShiftSlot(slot.slotIndex)}
+                          aria-label={`Xóa Ca ${slot.slotIndex}`}
+                          className="min-w-[30px] min-h-[30px] rounded-lg border border-rose-200 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -1625,11 +1920,11 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
                     ? 'Tháng bắt đầu áp dụng'
                     : 'Tháng phát sinh'}
                 </label>
-                <input
-                  type="month"
+                <MonthInputMY
                   required
                   value={entryFormTargetMonth}
-                  onChange={(e) => setEntryFormTargetMonth(e.target.value)}
+                  onChange={(ym) => setEntryFormTargetMonth(ym)}
+                  ariaLabel="Chọn tháng áp dụng"
                   className="w-full h-10 px-3 rounded-xl border border-[#dfd5c5] dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs font-mono font-semibold tabular-nums text-zinc-900 dark:text-zinc-100"
                 />
               </div>
@@ -1706,7 +2001,7 @@ export const PayrollConfigView: React.FC<PayrollConfigViewProps> = ({
               <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/70 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
                 <Lock className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>
-                  Kỳ lương tháng <strong>{entryFormTargetMonth}</strong> của đơn vị này đã chốt chính thức. Vui lòng chọn tháng khác hoặc mở khóa kỳ lương trước khi lưu.
+                  Kỳ lương tháng <strong>{formatMonthMY(entryFormTargetMonth)}</strong> của đơn vị này đã chốt chính thức. Vui lòng chọn tháng khác hoặc mở khóa kỳ lương trước khi lưu.
                 </span>
               </div>
             )}

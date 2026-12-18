@@ -16,6 +16,7 @@ import type {
   AuditLogTargetType,
   AuditLogTimeframePreset,
   BackupPayload,
+  JobTitleItem,
   JoinRequestItem,
   OpeningEvent,
   SessionCapabilities,
@@ -31,6 +32,7 @@ import {
   canApproveGoogleLinkRole,
   canCreateStaffRole,
   inferAuditModuleFromAction,
+  isFullAdminRole,
   normalizeUserRole,
 } from '../lib/firestoreValidation';
 import {
@@ -41,9 +43,8 @@ import {
 import { AdminUsersView } from './AdminUsersView';
 import { AuditHistoryTimeline } from './AuditHistoryTimeline';
 import { ClearableInput } from './ClearableFields';
-import { UnitsManagerPanel } from './UnitsManagerPanel';
 
-export type ConfigSectionId = 'users' | 'units' | 'approvals' | 'system';
+export type ConfigSectionId = 'users' | 'approvals' | 'system';
 
 interface ConfigWorkspaceViewProps {
   currentUser: UserProfile;
@@ -53,6 +54,7 @@ interface ConfigWorkspaceViewProps {
   assignments: Assignment[];
   stores: TakeawayStore[];
   kiosks: TakeawayKiosk[];
+  jobTitles?: JobTitleItem[];
   joinRequests: JoinRequestItem[];
   auditLogs: AuditLogEntry[];
   auditTimeframe?: AuditLogTimeframePreset;
@@ -72,13 +74,17 @@ interface ConfigWorkspaceViewProps {
     role: UserRole;
     canScheduleOpenings?: boolean;
     canGoOpening?: boolean;
+    canViewCatalogs?: boolean;
     allowedWorkspaces?: AppModuleId[];
     defaultWorkspace?: AppModuleId;
     assignedStoreIds?: string[];
     assignedKioskIds?: string[];
+    directManagerId?: string;
     phone: string;
     storeId?: string;
     department: string;
+    jobTitleId?: string;
+    jobTitleName?: string;
     linkedEmail?: string;
   }) => Promise<void>;
   onUpdateUser: (
@@ -90,13 +96,17 @@ interface ConfigWorkspaceViewProps {
       role: UserRole;
       canScheduleOpenings: boolean;
       canGoOpening: boolean;
+      canViewCatalogs: boolean;
       allowedWorkspaces: AppModuleId[];
       defaultWorkspace: AppModuleId;
       assignedStoreIds: string[];
       assignedKioskIds: string[];
+      directManagerId: string;
       phone: string;
       storeId: string;
       department: string;
+      jobTitleId: string;
+      jobTitleName: string;
       isActive: boolean;
       linkedEmail: string;
     }>
@@ -111,7 +121,8 @@ interface ConfigWorkspaceViewProps {
     assignedKioskIds?: string[],
     assignedStoreIds?: string[],
     allowedWorkspaces?: AppModuleId[],
-    defaultWorkspace?: AppModuleId
+    defaultWorkspace?: AppModuleId,
+    canViewCatalogs?: boolean
   ) => Promise<void>;
   onApproveAndCreateUser: (data: {
     uid: string;
@@ -122,12 +133,16 @@ interface ConfigWorkspaceViewProps {
     role: UserRole;
     canScheduleOpenings?: boolean;
     canGoOpening?: boolean;
+    canViewCatalogs?: boolean;
     allowedWorkspaces?: AppModuleId[];
     defaultWorkspace?: AppModuleId;
     assignedStoreIds?: string[];
     assignedKioskIds?: string[];
+    directManagerId?: string;
     storeId?: string;
     department: string;
+    jobTitleId?: string;
+    jobTitleName?: string;
     phone: string;
   }) => Promise<void>;
   onDismissJoinRequest: (uid: string) => Promise<void>;
@@ -158,6 +173,7 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
   assignments,
   stores,
   kiosks,
+  jobTitles = [],
   joinRequests,
   auditLogs,
   auditTimeframe = '90d',
@@ -185,12 +201,10 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
   onImportBackup,
   onRefreshAuditLogs,
 }) => {
-  const actorRole = normalizeUserRole(currentUser.role);
-  const isAdmin = canApproveGoogleLinkRole(actorRole);
+  const actorRole = normalizeUserRole(sessionCapabilities.role || currentUser.role);
+  const isFullAdmin = isFullAdminRole(actorRole);
+  const canApproveGoogleLink = canApproveGoogleLinkRole(actorRole);
   const canCreateStaff = canCreateStaffRole(actorRole);
-  const canConfigureUnits = Boolean(
-    isAdmin || actorRole === 'chain_manager' || sessionCapabilities.canManageTakeawayChain
-  );
 
   const sections = useMemo(() => {
     const items: Array<{
@@ -202,22 +216,19 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
     if (canCreateStaff) {
       items.push({ id: 'users', label: 'Người dùng', icon: TASK_VISUALS.cfg_users.icon });
     }
-    if (canConfigureUnits) {
-      items.push({ id: 'units', label: 'Đơn vị', icon: TASK_VISUALS.cfg_units.icon });
-    }
     if (canCreateStaff) {
       items.push({
         id: 'approvals',
         label: 'Duyệt Google & Nhật ký',
         icon: TASK_VISUALS.cfg_approvals.icon,
-        badge: isAdmin && joinRequests.length > 0 ? joinRequests.length : undefined,
+        badge: canApproveGoogleLink && joinRequests.length > 0 ? joinRequests.length : undefined,
       });
     }
-    if (isAdmin) {
+    if (isFullAdmin) {
       items.push({ id: 'system', label: 'Hệ thống & Sao lưu', icon: TASK_VISUALS.cfg_system.icon });
     }
     return items;
-  }, [canCreateStaff, canConfigureUnits, isAdmin, joinRequests.length]);
+  }, [canCreateStaff, canApproveGoogleLink, isFullAdmin, joinRequests.length]);
 
   const [activeSection, setActiveSection] = useState<ConfigSectionId>(() => {
     if (requestedSection && sections.some((s) => s.id === requestedSection)) {
@@ -248,15 +259,18 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
       { id: 'opening', label: 'Lịch khai trương', mod: 'opening' },
       { id: 'assignment', label: 'Phân công & Xác nhận', mod: 'opening' },
       { id: 'dayoff', label: 'Lịch off', mod: 'opening' },
-      { id: 'kiosk', label: 'Quầy Takeaway', mod: 'takeaway' },
-      { id: 'kiosk_shift', label: 'Ca Takeaway', mod: 'takeaway' },
+      { id: 'kiosk', label: 'Quầy', mod: 'takeaway' },
+      { id: 'kiosk_shift', label: 'Phân ca', mod: 'takeaway' },
       { id: 'attendance', label: 'Chấm công GPS', mod: 'takeaway' },
       { id: 'attendance_adjustment', label: 'Đề xuất bổ sung công', mod: 'takeaway' },
       { id: 'salary_advance', label: 'Đề xuất ứng lương', mod: 'takeaway' },
       { id: 'feedback', label: 'Phản hồi điểm bán', mod: 'takeaway' },
+      { id: 'unit', label: 'Đơn vị', mod: 'catalog' },
+      { id: 'shift_catalog', label: 'Ca làm việc', mod: 'catalog' },
+      { id: 'job_title', label: 'Chức danh', mod: 'catalog' },
+      { id: 'leave_type', label: 'Loại ngày nghỉ', mod: 'catalog' },
       { id: 'user', label: 'Nhân sự', mod: 'config' },
       { id: 'staff_code_config', label: 'Mã nhân sự', mod: 'config' },
-      { id: 'unit', label: 'Đơn vị', mod: 'config' },
       { id: 'google_request', label: 'Duyệt Google', mod: 'config' },
       { id: 'system', label: 'Hệ thống', mod: 'config' },
     ];
@@ -382,11 +396,16 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
           assignments={assignments}
           stores={stores}
           kiosks={kiosks}
+          jobTitles={jobTitles}
           joinRequests={joinRequests}
           staffCodeConfig={staffCodeConfig}
           configSectionMode="users"
           showStoreConfigButton={false}
-          onGoToSection={(sec) => setActiveSection(sec)}
+          onGoToSection={(sec) => {
+            if (sec === 'approvals' || sec === 'system') {
+              setActiveSection(sec);
+            }
+          }}
           onUpdateStaffCodeConfig={onUpdateStaffCodeConfig}
           onBackfillStaffCodes={onBackfillStaffCodes}
           onCreateUser={onCreateUser}
@@ -405,29 +424,10 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
         />
       )}
 
-      {/* Section 2: Đơn vị (Quán / Cửa hàng / Bộ phận) */}
-      {activeSection === 'units' && canConfigureUnits && (
-        <UnitsManagerPanel
-          stores={
-            actorRole === 'chain_manager'
-              ? stores.filter((s) => sessionCapabilities.assignedStoreIds?.includes(s.id))
-              : stores
-          }
-          kiosks={kiosks}
-          users={users}
-          canCreateUnit={isAdmin || sessionCapabilities.canManageTakeawayChain}
-          canDeleteUnit={isAdmin || sessionCapabilities.canManageTakeawayChain}
-          onCreateStore={onCreateStore}
-          onUpdateStore={onUpdateStore}
-          onToggleStoreActive={onToggleStoreActive}
-          onDeleteStore={onDeleteStore}
-        />
-      )}
-
-      {/* Section 3: Duyệt Google & Nhật ký thao tác */}
+      {/* Section 2: Duyệt Google & Nhật ký thao tác */}
       {activeSection === 'approvals' && canCreateStaff && (
         <div className="space-y-4">
-          {isAdmin && (
+          {canApproveGoogleLink && (
             <AdminUsersView
               currentUser={currentUser}
               users={users}
@@ -435,6 +435,7 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
               assignments={assignments}
               stores={stores}
               kiosks={kiosks}
+              jobTitles={jobTitles}
               joinRequests={joinRequests}
               staffCodeConfig={staffCodeConfig}
               configSectionMode="approvals"
@@ -468,7 +469,7 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
                   </div>
                   <div className="min-w-0">
                     <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
-                      {isAdmin
+                      {isFullAdmin
                         ? 'Nhật ký thao tác toàn hệ thống'
                         : 'Nhật ký thao tác trong phạm vi quản lý'}
                     </h3>
@@ -488,7 +489,8 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
                     [
                       { id: 'all', label: 'Tất cả' },
                       { id: 'opening', label: 'Khai Trương' },
-                      { id: 'takeaway', label: 'Quầy Takeaway' },
+                      { id: 'takeaway', label: 'Công việc' },
+                      { id: 'catalog', label: 'Danh mục' },
                       { id: 'config', label: 'Cấu hình' },
                     ] as const
                   ).map((mod) => (
@@ -589,7 +591,7 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
               showModuleLabel
               maxHeightClass="max-h-[540px]"
               emptyTitle="Chưa có nhật ký thao tác nào phù hợp"
-              emptyDescription="Mọi hoạt động tạo/sửa/xác nhận ở Khai Trương, Quầy Takeaway và Cấu hình đều được tự động lưu vĩnh viễn tại đây."
+              emptyDescription="Mọi hoạt động tạo/sửa/xác nhận ở Khai Trương, Công việc, Danh mục và Cấu hình đều được tự động lưu vĩnh viễn tại đây."
               hasActiveFilters={
                 auditModule !== 'all' || auditCategory !== 'all' || auditSearch.trim().length > 0
               }
@@ -650,8 +652,8 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
         </div>
       )}
 
-      {/* Section 4: Hệ thống & Sao lưu */}
-      {activeSection === 'system' && isAdmin && (
+      {/* Section 3: Hệ thống & Sao lưu */}
+      {activeSection === 'system' && isFullAdmin && (
         <AdminUsersView
           currentUser={currentUser}
           users={users}
@@ -659,6 +661,7 @@ export const ConfigWorkspaceView: React.FC<ConfigWorkspaceViewProps> = ({
           assignments={assignments}
           stores={stores}
           kiosks={kiosks}
+          jobTitles={jobTitles}
           joinRequests={joinRequests}
           configSectionMode="system"
           hideHeader

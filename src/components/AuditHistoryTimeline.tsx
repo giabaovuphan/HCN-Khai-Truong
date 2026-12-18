@@ -3,7 +3,7 @@ import { ArrowRight, History, RotateCcw } from 'lucide-react';
 import type { AuditLogEntry } from '../shared/types';
 import { normalizeUserRole } from '../lib/firestoreValidation';
 import { auditActionLabel, auditModuleLabel } from '../utils/auditUtils';
-import { roleLabel } from '../utils/scheduleUtils';
+import { formatDateTime24h, roleLabel } from '../utils/scheduleUtils';
 
 interface AuditHistoryTimelineProps {
   logs: AuditLogEntry[];
@@ -120,7 +120,7 @@ export const AuditHistoryTimeline: React.FC<AuditHistoryTimelineProps> = ({
             </div>
 
             <div className="text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400 shrink-0 whitespace-nowrap">
-              {log.createdAt ? new Date(log.createdAt).toLocaleString('vi-VN') : '—'}
+              {log.createdAt ? formatDateTime24h(log.createdAt) : '—'}
             </div>
           </div>
 

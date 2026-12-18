@@ -19,6 +19,7 @@ import type {
 import {
   evaluateOpeningConfirmAction,
   formatDateRunsSummary,
+  formatDateTime24h,
   getOpeningEffectiveDates,
   isUserPendingOpeningNoteConfirmation,
 } from '../utils/scheduleUtils';
@@ -262,7 +263,7 @@ export const NotificationPopupModal: React.FC<NotificationPopupModalProps> = ({
             </h3>
             <p className="text-sm text-zinc-700 dark:text-zinc-300 mt-1.5 leading-relaxed">{current.message}</p>
             <div className="text-[11px] font-mono tabular-nums text-zinc-400 dark:text-zinc-500 mt-1.5">
-              {new Date(current.createdAt).toLocaleString('vi-VN')}
+              {formatDateTime24h(current.createdAt)}
             </div>
           </div>
 

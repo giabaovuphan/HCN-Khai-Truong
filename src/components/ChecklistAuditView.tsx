@@ -45,6 +45,7 @@ import { exportChecklistComplianceToExcel } from '../utils/exportReports';
 import { ChecklistSubmissionDetailModal } from './ChecklistSubmissionDetailModal';
 import { ChecklistTemplateModal } from './ChecklistTemplateModal';
 import { ClearableInput } from './ClearableFields';
+import { DateInputDMY } from './DateTimeInputs';
 
 interface ChecklistAuditViewProps {
   currentUser: UserProfile;
@@ -366,20 +367,20 @@ export const ChecklistAuditView: React.FC<ChecklistAuditViewProps> = ({
 
             {datePreset === 'custom' && (
               <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="date"
+                <DateInputDMY
                   value={customFrom}
-                  onChange={(e) => setCustomFrom(e.target.value)}
-                  className="min-h-[40px] rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-3 text-xs font-mono tabular-nums text-zinc-900 dark:text-zinc-100"
-                  aria-label="Từ ngày"
+                  onChange={(next) => setCustomFrom(next)}
+                  className="w-36"
+                  inputClassName="w-full min-h-[40px] rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 pl-3 pr-9 text-xs font-mono tabular-nums text-zinc-900 dark:text-zinc-100"
+                  ariaLabel="Từ ngày"
                 />
                 <span className="text-xs text-zinc-400">→</span>
-                <input
-                  type="date"
+                <DateInputDMY
                   value={customTo}
-                  onChange={(e) => setCustomTo(e.target.value)}
-                  className="min-h-[40px] rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-3 text-xs font-mono tabular-nums text-zinc-900 dark:text-zinc-100"
-                  aria-label="Đến ngày"
+                  onChange={(next) => setCustomTo(next)}
+                  className="w-36"
+                  inputClassName="w-full min-h-[40px] rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 pl-3 pr-9 text-xs font-mono tabular-nums text-zinc-900 dark:text-zinc-100"
+                  ariaLabel="Đến ngày"
                 />
               </div>
             )}

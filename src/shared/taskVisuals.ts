@@ -1,12 +1,16 @@
 import {
+  AlarmClock,
   ArrowLeftRight,
   BadgePercent,
   Banknote,
   BookOpen,
+  Briefcase,
+  Building,
   Building2,
   Calculator,
   CalendarCheck2,
   CalendarDays,
+  CalendarMinus,
   CalendarOff,
   CalendarPlus,
   CalendarRange,
@@ -15,6 +19,7 @@ import {
   ClockAlert,
   Database,
   Flag,
+  FolderKanban,
   HandCoins,
   ListChecks,
   LocateFixed,
@@ -52,6 +57,10 @@ export type TaskActionId =
   | 'tk_feedback'
   | 'notifications'
   | 'help_guide'
+  | 'cat_units'
+  | 'cat_shifts'
+  | 'cat_job_titles'
+  | 'cat_leave_types'
   | 'cfg_users'
   | 'cfg_units'
   | 'cfg_approvals'
@@ -62,6 +71,7 @@ export type TaskBusinessGroupId =
   | 'schedule'
   | 'finance_requests'
   | 'comms'
+  | 'catalog'
   | 'admin';
 
 export interface TaskVisualMeta {
@@ -117,7 +127,7 @@ export const TASK_VISUALS: Record<TaskActionId, TaskVisualMeta> = {
     sidebarIconToneClass: 'text-rose-600 dark:text-rose-400',
   },
 
-  // ── Nhóm 2: Chấm công & Lịch làm việc (Tông xanh dương · Xanh ngọc lơ · Chàm) ──
+  // ── Nhóm 2: Công việc (Tông xanh dương · Xanh ngọc lơ · Chàm) ──
   unified_schedule: {
     icon: CalendarDays,
     iconName: 'CalendarDays',
@@ -251,7 +261,41 @@ export const TASK_VISUALS: Record<TaskActionId, TaskVisualMeta> = {
     sidebarIconToneClass: 'text-purple-600 dark:text-purple-400',
   },
 
-  // ── Nhóm 5: Quản trị & Cấu hình (Tông trung tính dịu: Xám xanh · Xám tro · Xám đá · Trung tính ấm) ──
+  // ── Nhóm 5: Danh mục (Tông ấm trầm · Hổ phách · Xanh cổ vịt · Lam đá) ──
+  cat_units: {
+    icon: Building2,
+    iconName: 'Building2',
+    group: 'catalog',
+    toneClass:
+      'bg-amber-50/95 dark:bg-amber-500/12 border border-amber-200/85 dark:border-amber-500/25 text-amber-700 dark:text-amber-300',
+    sidebarIconToneClass: 'text-amber-600 dark:text-amber-400',
+  },
+  cat_shifts: {
+    icon: AlarmClock,
+    iconName: 'AlarmClock',
+    group: 'catalog',
+    toneClass:
+      'bg-sky-50/95 dark:bg-sky-500/12 border border-sky-200/85 dark:border-sky-500/25 text-sky-700 dark:text-sky-300',
+    sidebarIconToneClass: 'text-sky-600 dark:text-sky-400',
+  },
+  cat_job_titles: {
+    icon: Briefcase,
+    iconName: 'Briefcase',
+    group: 'catalog',
+    toneClass:
+      'bg-indigo-50/95 dark:bg-indigo-500/12 border border-indigo-200/85 dark:border-indigo-500/25 text-indigo-700 dark:text-indigo-300',
+    sidebarIconToneClass: 'text-indigo-600 dark:text-indigo-400',
+  },
+  cat_leave_types: {
+    icon: CalendarMinus,
+    iconName: 'CalendarMinus',
+    group: 'catalog',
+    toneClass:
+      'bg-teal-50/95 dark:bg-teal-500/12 border border-teal-200/85 dark:border-teal-500/25 text-teal-700 dark:text-teal-300',
+    sidebarIconToneClass: 'text-teal-600 dark:text-teal-400',
+  },
+
+  // ── Nhóm 6: Quản trị & Cấu hình (Tông trung tính dịu: Xám xanh · Xám tro · Xám đá · Trung tính ấm) ──
   cfg_users: {
     icon: Users,
     iconName: 'Users',
@@ -261,8 +305,8 @@ export const TASK_VISUALS: Record<TaskActionId, TaskVisualMeta> = {
     sidebarIconToneClass: 'text-slate-600 dark:text-slate-300',
   },
   cfg_units: {
-    icon: Building2,
-    iconName: 'Building2',
+    icon: Building,
+    iconName: 'Building',
     group: 'admin',
     toneClass:
       'bg-zinc-100/95 dark:bg-zinc-700/40 border border-zinc-200/90 dark:border-zinc-600/40 text-zinc-700 dark:text-zinc-300',
@@ -292,8 +336,9 @@ export interface TaskGroupHeaderVisual {
 }
 
 /** Distinct parent-group icons on Desktop Sidebar & Workspace tabs so headers never duplicate child icons */
-export const TASK_GROUP_VISUALS: Record<'opening' | 'takeaway' | 'payroll', TaskGroupHeaderVisual> = {
+export const TASK_GROUP_VISUALS: Record<'opening' | 'takeaway' | 'payroll' | 'catalog', TaskGroupHeaderVisual> = {
   opening: { icon: Flag, iconName: 'Flag' },
   takeaway: { icon: Clock3, iconName: 'Clock3' },
   payroll: { icon: ReceiptText, iconName: 'ReceiptText' },
+  catalog: { icon: FolderKanban, iconName: 'FolderKanban' },
 };
